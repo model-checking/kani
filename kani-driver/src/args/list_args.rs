@@ -21,6 +21,10 @@ pub struct CargoListArgs {
     /// `<target-dir>/kani/`. Kani creates the directory if it does not exist.
     #[arg(long, value_name = "DIR")]
     pub output: Option<PathBuf>,
+
+    /// Directory for all generated artifacts.
+    #[arg(long)]
+    pub target_dir: Option<PathBuf>,
 }
 
 /// List information relevant to verification
