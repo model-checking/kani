@@ -1,6 +1,6 @@
 - **Feature Name:** ESBMC backend (`esbmc`)
 - **Feature Request Issue:** [#4773](https://github.com/model-checking/kani/issues/4773)
-- **RFC PR:** *TBD*
+- **RFC PR:** [#5246](https://github.com/model-checking/kani/pull/5246)
 - **Status:** Under Review
 - **Version:** 0
 - **Proof-of-concept:** [rafaelsamenezes/kani, branch `esbmc-backend-mvp`](https://github.com/rafaelsamenezes/kani/tree/esbmc-backend-mvp)
