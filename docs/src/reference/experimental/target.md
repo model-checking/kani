@@ -23,11 +23,6 @@ A target needs a CBMC machine model in Kani. These are the targets that have one
 Kani's compiler refuses any other target, so `cargo build-dev --lib-target` fails for one with an
 error that lists these.
 
-The bare-metal `riscv64gc-unknown-none-elf`, which kernels usually build for, is not supported.
-Verifying such a crate as `riscv64gc-unknown-linux-gnu` instead sets `target_os = "linux"` and
-makes `std` available, so code behind `cfg(target_os = "none")` is compiled out and the `linux`
-branch, if there is one, is what Kani verifies.
-
 ## Building the libraries
 
 Kani verifies against its own build of the standard library and of the `kani` crate, compiled for
