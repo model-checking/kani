@@ -53,7 +53,8 @@ cargo kani --target riscv64gc-unknown-linux-gnu -Z unstable-options
 * The `verify-std` subcommand and `autoharness --std` do not support `--target`.
 * `--c-lib` is rejected with a non-host `--target`. `goto-cc` compiles C sources with the host's
   C configuration, and a source compiled as part of the link would replace the target's machine
-  model in the linked program.
+  model in the linked program. For the same reason Kani compiles its own `kani_lib.c` on its own
+  and links it after the Rust code, which keeps the target's model.
 * Kani's machine model has no operating system, so `__CPROVER_architecture_os` in the linked
   program is the host's, as it is for a host run. A `riscv64gc-unknown-linux-gnu` run on macOS
   therefore has `os = "macos"`. CBMC reads this setting in a few places when it processes C, such
