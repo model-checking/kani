@@ -39,8 +39,8 @@ cargo build-dev --lib-target riscv64gc-unknown-linux-gnu
 ```
 
 The option may be repeated. Each target's libraries go to `targets/<TRIPLE>/lib/` beside the
-host's `lib/`, so one Kani installation can verify for several targets. A later `cargo build-dev`
-rebuilds every target already under `targets/`, named or not, so they stay in step with
+host's `lib/`, so one Kani installation can verify for several targets. A `cargo build-dev` that
+does not name a target leaves its libraries as they were, so name it again after changing
 `library/`. The rustup target itself does not need to be installed: the standard library is built
 from the `rust-src` component.
 
