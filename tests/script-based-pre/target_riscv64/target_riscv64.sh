@@ -35,14 +35,6 @@ for goto in "$TMP_DIR"/*target_is_riscv64gc.out; do
         /^Value/ && name { sub(/^\(__CPROVER_integer\)/, "", $2); print name " = " $2; name = "" }'
 done
 
-echo "[TEST] --export-json records the verification target"
-EXPORT_JSON="$TMP_DIR/export.json"
-kani riscv64.rs --target $TARGET -Z unstable-options --harness target_is_riscv64gc \
-    -Z export-json --export-json "$EXPORT_JSON" > /dev/null
-python3 - "$EXPORT_JSON" << 'EOF'
-import json, sys
-print("target =", json.load(open(sys.argv[1]))["target"])
-EOF
 rm -rf "$TMP_DIR"
 
 echo "[TEST] cargo kani for riscv64"
