@@ -20,7 +20,10 @@ use cbmc::goto_program::Location;
 use cbmc::{InternedString, MachineModel};
 use cbmc::{RoundingMode, WithInterner};
 use kani_metadata::artifact::convert_type;
-use kani_metadata::{ArtifactType, HarnessMetadata, KaniMetadata, UnsupportedFeature};
+use kani_metadata::{
+    ArtifactType, HarnessMetadata, KaniMetadata, SUPPORTED_TARGETS, UnsupportedFeature,
+    supported_targets_list,
+};
 use kani_metadata::{AssignsContract, CompilerArtifactStub};
 use rustc_abi::{Align, Endian};
 use rustc_codegen_ssa::back::archive::{
@@ -611,16 +614,6 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
     }
 }
 
-/// The rustc target tuples Kani can verify for, exactly as `rustc --target` spells them. Each one
-/// needs a CBMC machine model in `new_machine_model` and its features in `target_config`.
-const SUPPORTED_TARGETS: [&str; 5] = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "riscv64gc-unknown-linux-gnu",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-];
-
 fn check_target(session: &Session) {
     // `new_machine_model` in this file builds a CBMC machine model only for the targets
     // in `SUPPORTED_TARGETS`, and `target_config` hardcodes their features, so the session must
@@ -638,9 +631,8 @@ fn check_target(session: &Session) {
     };
     if !supported {
         let err_msg = format!(
-            "Kani requires the target platform to be `x86_64-unknown-linux-gnu`, \
-            `aarch64-unknown-linux-gnu`, `riscv64gc-unknown-linux-gnu`, `x86_64-apple-darwin` \
-            or `aarch64-apple-darwin`, but it is `{}` (LLVM target `{}`)",
+            "Kani requires the target platform to be {}, but it is `{}` (LLVM target `{}`)",
+            supported_targets_list(),
             session.opts.target_triple.tuple(),
             session.target.llvm_target
         );

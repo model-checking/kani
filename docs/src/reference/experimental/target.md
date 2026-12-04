@@ -20,8 +20,8 @@ A target needs a CBMC machine model in Kani. These are the targets that have one
 | `x86_64-apple-darwin` | |
 | `aarch64-apple-darwin` | |
 
-Kani's compiler refuses any other target, so `cargo build-dev --lib-target` fails for one with an
-error that lists these.
+Kani refuses any other `--target`, and `cargo build-dev --lib-target`, with an error that lists
+these.
 
 ## Building the libraries
 
