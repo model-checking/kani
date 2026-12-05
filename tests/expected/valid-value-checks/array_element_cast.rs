@@ -75,3 +75,18 @@ fn nonzero_array_to_wider_nonzero() {
     let element = arr_ptr as *mut NonZeroU16;
     std::hint::black_box(element);
 }
+
+#[repr(C)]
+struct S {
+    a: NonZeroU8,
+    b: bool,
+}
+
+/// Only arrays are accepted: a struct whose first field has the target type is still rejected.
+#[kani::proof]
+fn struct_prefix_to_nonzero() {
+    let mut value = S { a: NonZeroU8::MIN, b: false };
+    let struct_ptr: *mut S = &raw mut value;
+    let element = struct_ptr as *mut NonZeroU8;
+    std::hint::black_box(element);
+}

@@ -13,7 +13,10 @@ Failed Checks: Kani currently doesn't support checking validity of `mutable cast
 
 Failed Checks: Kani currently doesn't support checking validity of `mutable cast` for `*mut [std::num::NonZero<u8>; 4]`
 
+Failed Checks: Kani currently doesn't support checking validity of `mutable cast` for `*mut S`
+
 Verification failed for - ub_invalid_byte_through_elem_ptr
 Verification failed for - bool_array_to_nonzero
 Verification failed for - nonzero_array_to_wider_nonzero
-Complete - 3 successfully verified harnesses, 3 failures, 6 total.
+Verification failed for - struct_prefix_to_nonzero
+Complete - 3 successfully verified harnesses, 4 failures, 7 total.
