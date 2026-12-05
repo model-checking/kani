@@ -1843,12 +1843,11 @@ impl GotocCtx<'_, '_> {
         res_ty: Ty,
         is_float: bool,
     ) -> Expr {
-        let (left, right) =
-            if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Cmp) {
-                (cast_bool_for_ordering(left), cast_bool_for_ordering(right))
-            } else {
-                (left, right)
-            };
+        let (left, right) = if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            (cast_bool_for_ordering(left), cast_bool_for_ordering(right))
+        } else {
+            (left, right)
+        };
 
         match op {
             BinOp::Eq => {
