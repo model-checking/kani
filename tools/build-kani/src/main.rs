@@ -36,7 +36,7 @@ fn main() -> Result<()> {
 
             // Check everything is ready before we start copying files
             println!("-- Build release bundle {bundle_name}");
-            prebundle(dir)?;
+            prebundle(dir, bundle_parser.llbc)?;
 
             std::fs::create_dir(dir)?;
 
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
 
 /// Ensures everything is good to go before we begin to build the release bundle.
 /// Notably, builds Kani in release mode.
-fn prebundle(dir: &Path) -> Result<()> {
+fn prebundle(dir: &Path, llbc: bool) -> Result<()> {
     if !Path::new("kani-compiler").exists() {
         bail!("Run from project root directory. Couldn't find 'kani-compiler'.");
     }
@@ -77,7 +77,9 @@ fn prebundle(dir: &Path) -> Result<()> {
 
     // Before we begin, ensure Kani is built successfully in release mode.
     // And that libraries have been built too.
-    build_lib(&build_bin(&["--release"])?)
+    let args: &[&str] =
+        if llbc { &["--release", "--features", "kani-compiler/llbc"] } else { &["--release"] };
+    build_lib(&build_bin(args)?)
 }
 
 /// Copy Kani files into `dir`
