@@ -35,6 +35,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/charon_update.sh
 
+      - name: Install Nix
+        if: env.next_step == 'create_pr'
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Sync the Charon flake input with the updated submodule
+        if: env.next_step == 'create_pr'
+        run: |
+          sed -i "s/rev = \"$current_charon_commit\";/rev = \"$next_charon_commit\";/" flake.nix
+          nix flake lock
+          locked_rev=$(nix eval --raw --no-update-lock-file --impure --expr '(builtins.getFlake (toString ./.)).inputs.charon.rev')
+          test "$locked_rev" = "$(git -C charon rev-parse HEAD)"
+
       - name: Clean untracked files
         run: git clean -f
 
@@ -49,7 +61,7 @@ jobs:
           title: 'Automatic upgrade of Charon from ${{ env.current_charon }} to ${{ env.next_charon }}'
           body: |
             Update the Charon pin (used by the LLBC backend) from ${{ env.current_charon }} to its
-            latest tag, ${{ env.next_charon }}. Only the `charon` submodule and `Cargo.lock` change.
+            latest tag, ${{ env.next_charon }}, and synchronize the Cargo and Nix pins.
             `kani-llbc-regression.sh` passed in the
             [automated run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}).
 
