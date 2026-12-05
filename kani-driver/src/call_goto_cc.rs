@@ -25,6 +25,9 @@ impl KaniSession {
 
         // TODO get goto-cc path from self
         let mut cmd = Command::new("goto-cc");
+        // Darwin's C compiler is available as `cc`, not necessarily as `gcc`.
+        #[cfg(target_os = "macos")]
+        cmd.args(["--native-compiler", "cc"]);
         cmd.args(args);
 
         self.run_suppress(cmd)?;

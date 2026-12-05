@@ -22,7 +22,8 @@ cp -r dummy ${TMP_DIR}
 echo "[TEST] Copy standard library from the current toolchain"
 SYSROOT=$(rustc --print sysroot)
 STD_PATH="${SYSROOT}/lib/rustlib/src/rust/library"
-cp -r "${STD_PATH}" "${TMP_DIR}"
+cp -RL "${STD_PATH}" "${TMP_DIR}"
+chmod -R u+w "${TMP_DIR}/library"
 
 # Insert Kani definitions.
 CORE_CODE='

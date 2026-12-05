@@ -1,7 +1,7 @@
 # Copyright Kani Contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 name: Setup Kani Dependencies
-description: "Setup the machine to run Kani. Install rustup, dependencies and sync submodules."
+description: "Set up Kani with native dependencies or Nix and initialize submodules."
 inputs:
   os:
     description: In which Operating System is this running
@@ -10,11 +10,15 @@ inputs:
     description: Path to Kani's root directory
     required: false
     default: '.'
+  package_manager:
+    description: "How to install dependencies: 'system' (rustup and native dependencies) or 'nix'."
+    required: false
+    default: 'system'
 runs:
   using: composite
   steps:
       - name: Remove unnecessary software to free up disk space
-        if: contains(fromJSON('["ubuntu-20.04","ubuntu-22.04"]'), inputs.os)
+        if: inputs.package_manager == 'system' && contains(fromJSON('["ubuntu-20.04","ubuntu-22.04"]'), inputs.os)
         shell: bash
         run: |
           # inspired by https://github.com/easimon/maximize-build-space/blob/master/action.yml
@@ -23,6 +27,7 @@ runs:
           df -h
 
       - name: Install Rust toolchain
+        if: inputs.package_manager == 'system'
         run: |
           cd ${{ inputs.kani_dir }}
           ./scripts/setup/install_rustup.sh
@@ -30,8 +35,25 @@ runs:
         shell: bash
 
       - name: Install dependencies
+        if: inputs.package_manager == 'system'
         run: cd ${{ inputs.kani_dir }} && ./scripts/setup/${{ inputs.os }}/install_deps.sh
         shell: bash
+
+      - name: Prepare disk space for Nix
+        id: nix_space
+        if: inputs.package_manager == 'nix'
+        uses: step-security/nothing-but-nix@v10.0.0
+        with:
+          # In nix develop, Cargo and the regression suite still build in the checkout.
+          root-safe-haven: '20480'
+
+      - name: Install Nix
+        if: inputs.package_manager == 'nix'
+        uses: cachix/install-nix-action@v32.1.0
+        with:
+          extra_nix_config: |
+            sandbox = true
+            ${{ steps.nix_space.outcome == 'success' && 'build-dir = /nix/build' || '' }}
 
       - name: Update submodules
         run: |
