@@ -56,6 +56,16 @@ jobs:
             echo "next_step=create_pr" >> $GITHUB_ENV
           fi
 
+      - name: Install Nix
+        if: env.next_step == 'create_pr'
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Sync solver versions into the Nix flake
+        if: env.next_step == 'create_pr'
+        env:
+          NIX_CONFIG: "access-tokens = github.com=${{ github.token }}"
+        run: ./scripts/sync-flake-solvers.sh
+
       - name: Create Pull Request
         if: ${{ env.next_step == 'create_pr' }}
         uses: peter-evans/create-pull-request@v8
@@ -65,8 +75,8 @@ jobs:
           delete-branch: true
           title: 'Automatic upgrade of Z3 from ${{ env.Z3_VERSION }} to ${{ env.Z3_LATEST }}'
           body: >
-            Upgrade the Z3 release that the macOS CI jobs install to its latest version. The macOS
-            regression jobs on this PR are what test it.
+            Upgrade the Z3 release that the macOS CI jobs install to its latest version and sync the
+            Nix flake's Z3 pin. The CI jobs on this PR are what test it.
 
       - name: Create Issue
         if: ${{ env.next_step == 'create_issue' }}

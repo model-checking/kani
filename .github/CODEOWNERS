@@ -2,3 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 *   @model-checking/kani-devs @model-checking/kani-maintainers
+
+/flake.nix                 @model-checking/kani-devs @model-checking/kani-maintainers @xiaoxiangmoe
+/flake.lock                @model-checking/kani-devs @model-checking/kani-maintainers @xiaoxiangmoe
+/.github/workflows/nix.yml @model-checking/kani-devs @model-checking/kani-maintainers @xiaoxiangmoe
