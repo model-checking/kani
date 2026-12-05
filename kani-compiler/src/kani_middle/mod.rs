@@ -78,6 +78,7 @@ pub mod provide;
 pub mod reachability;
 pub mod resolve;
 pub mod stubbing;
+pub mod target;
 pub mod transform;
 
 /// Check that all crate items are supported and there's no misconfiguration.
