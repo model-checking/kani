@@ -278,7 +278,8 @@ impl GotocCtx<'_, '_> {
                         .queries
                         .args()
                         .unstable_features
-                        .contains(&"loop-contracts".to_string())
+                        .iter()
+                        .any(|arg| arg == "loop-contracts")
                     {
                         self.report_loop_decreases_without_loop_contracts(stmt.source_info.span);
                         return Stmt::skip(location);
@@ -520,7 +521,12 @@ impl GotocCtx<'_, '_> {
             TerminatorKind::Call { func, args, destination, target, .. } => {
                 if self.is_loop_decreases_binding(destination.local) {
                     let span = term.source_info.span;
-                    if self.queries.args().unstable_features.contains(&"loop-contracts".to_string())
+                    if self
+                        .queries
+                        .args()
+                        .unstable_features
+                        .iter()
+                        .any(|arg| arg == "loop-contracts")
                     {
                         // The measure of a decreases clause is the result of a call, which is
                         // only computed before the loop. Use the value of the binding as the
@@ -547,7 +553,7 @@ impl GotocCtx<'_, '_> {
                 let (msg, property_class) = match msg {
                     AssertMessage::BoundsCheck { .. } => (
                         "index out of bounds: the length is less than or equal to the given index",
-                        PropertyClass::Assertion,
+                        PropertyClass::Panic,
                     ),
                     AssertMessage::InvalidEnumConstruction { .. } => (
                         "invalid enum construction: value is not a valid discriminant for this enum",
@@ -570,7 +576,7 @@ impl GotocCtx<'_, '_> {
                     | AssertMessage::ResumedAfterReturn { .. }
                     | AssertMessage::ResumedAfterDrop { .. }
                     | AssertMessage::ResumedAfterPanic { .. } => {
-                        (msg.description().unwrap(), PropertyClass::Assertion)
+                        (msg.description().unwrap(), PropertyClass::Panic)
                     }
                 };
 
@@ -921,22 +927,15 @@ impl GotocCtx<'_, '_> {
         }
         if let Some(instance) = instance_opt
             && matches!(instance.kind, InstanceKind::Intrinsic)
+            && crate::intrinsics::uses_kani_model(&instance)
         {
-            let TyKind::RigidTy(RigidTy::FnDef(def, _)) = instance.ty().kind() else {
-                unreachable!("Expected function type for intrinsic: {instance:?}")
-            };
-            // The compiler is currently transitioning how to handle intrinsic fallback body.
-            // Until https://github.com/rust-lang/project-stable-mir/issues/79 is implemented
-            // we have to check `must_be_overridden` and `has_body`.
-            if def.as_intrinsic().unwrap().must_be_overridden() || !instance.has_body() {
-                return self.codegen_funcall_of_intrinsic(
-                    instance,
-                    args,
-                    destination,
-                    target.map(|bb| bb),
-                    span,
-                );
-            }
+            return self.codegen_funcall_of_intrinsic(
+                instance,
+                args,
+                destination,
+                target.map(|bb| bb),
+                span,
+            );
         }
 
         let loc = self.codegen_span_stable(span);
