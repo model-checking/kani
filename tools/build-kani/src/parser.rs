@@ -25,6 +25,9 @@ pub struct BuildDevParser {
 
 #[derive(Args, Debug, Eq, PartialEq)]
 pub struct BundleParser {
+    /// Include the experimental LLBC backend alongside CPROVER.
+    #[clap(long)]
+    pub llbc: bool,
     /// String version
     #[clap(value_name = "VERSION", default_value(env!("CARGO_PKG_VERSION")))]
     pub version: String,

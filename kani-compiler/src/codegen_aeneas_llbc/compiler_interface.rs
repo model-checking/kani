@@ -162,6 +162,20 @@ impl LlbcCodegenBackend {
 }
 
 impl CodegenBackend for LlbcCodegenBackend {
+    fn target_config(&self, sess: &rustc_session::EarlySession) -> rustc_codegen_ssa::TargetConfig {
+        use rustc_target::spec::{Arch, Os};
+
+        let config = rustc_interface::util::DummyCodegenBackend.target_config(sess);
+        match (&sess.target.arch, &sess.target.os) {
+            (Arch::AArch64, Os::Linux) => {
+                let mut config = config;
+                config.internal_target_features.insert(rustc_span::sym::neon);
+                config
+            }
+            _ => config,
+        }
+    }
+
     fn provide(&self, providers: &mut Providers) {
         QUERY_DB.with(|db| provide::provide(providers, &db.borrow()));
     }
