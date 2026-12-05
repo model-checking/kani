@@ -136,7 +136,7 @@ works in three phases; click a box to jump to its section:
 │ • one monomorphization only           │   │ codegen → CBMC → summary                 │
 │ • no aliasing between args (#4750)    │   │ (see the architecture diagram below)     │
 │ • bounded args only up to bound       │   └──────────────────────────────────────────┘
-│ • ctor may be vacuous (#4757)         │
+│ • ctor may reach only some inputs     │
 │ • mined-invariant heuristic (#4763)   │
 └───────────────────────────────────────┘
 </code></pre>
@@ -218,6 +218,7 @@ Autoharness records one skip reason per skipped function: the first failed check
 | `Generic Function: <detail>` | Kani could not find a supported instantiation satisfying the function's constraints. The detail provides the specific cause; see [Generic Functions](#generic-functions). |
 | `The function does not have a body` | There is no function body available to verify, as with a trait method without a default implementation. |
 | `Did not match provided filters` | The function was excluded by the include/exclude patterns. |
+| `Explicit tail calls are not supported` | The function's body contains an explicit tail call (`become`), which Kani does not support. |
 | `Unsupported variadic calling convention` | The function is a C-variadic function whose calling convention Kani cannot model (for example, `extern "sysv64"`). |
 | `Missing Arbitrary implementation for argument(s) x: T, y: U` | At least one argument cannot be generated using a supported argument model. The argument names and types depend on the function. |
 | `Requires --bounded-arguments for argument(s) x: T` | At least one argument requires opting into bounded generation. The argument names and types depend on the function. |
@@ -321,7 +322,11 @@ pointee and constructs a new smart pointer around it. These arguments require no
 
 The generation models require allocation support and use the default allocator. They cover
 the pointee's generated values; `Rc` and `Arc` start with one strong reference and no weak
-references, so states with existing owners or weak references are not explored. Unsized
+references, so states with existing owners or weak references are not explored. A harness
+whose generated values contain an `Rc` or `Arc`, directly or nested (e.g. `Box<Rc<T>>`,
+`(u8, Rc<T>)`, `&Arc<T>`, or a struct with an `Arc` field), is therefore marked "(refcount)"
+(see [Summary table and markers](#summary-table-and-markers) and
+[Reference counts](#reference-counts)). Unsized
 pointees such as `str` and `[T]` are outside these models; some types, such as `Box<[T]>`,
 can instead be generated through `BoundedArbitrary` with `--bounded-arguments`.
 
@@ -421,7 +426,7 @@ The bounds are configurable with `--slice-bound` and `--string-bound` (and
 accept positive bounds only. They apply only to bounded generators; the unbounded primitive
 slice and `Vec` models continue to use nondeterministic lengths. A larger bound covers more
 inputs at a higher solver cost. A bound that is not below the effective loop-unwinding bound
-(`--default-unwind`, 20 by default) leaves loops over such an argument only partially unwound, and Kani warns when a
+(`--default-unwind`, 20 by default for automatic harnesses) leaves loops over such an argument only partially unwound, and Kani warns when a
 configured bound reaches it. The note printed after the summary table reports the bounds a run
 actually used.
 
@@ -429,6 +434,26 @@ actually used.
 `any_formatter`: a `Formatter` over a sink that discards its output, with every formatting option
 nondeterministic and its width and precision bounded by the slice bound. The sink never fails, so
 paths that handle a write error are not reached.
+
+The `core::str::pattern` searchers `CharArraySearcher<'_, N>`, `CharArrayRefSearcher<'_, '_, N>`
+and `CharSliceSearcher<'_, '_>` (the searchers for `[char; N]`, `&[char; N]` and `&[char]`
+patterns) are also supported as arguments, by value or by reference (also requiring
+`--bounded-arguments`). The harness builds the searcher through the public `Pattern::into_searcher`
+API over a nondeterministic haystack (a `&str` bounded by the string bound), and then advances it
+a nondeterministic number of steps from each end, so that searchers in partially advanced states
+are also generated. Because the searcher is only ever constructed and advanced through the public
+API, it satisfies the library's internal invariants as long as its haystack is valid UTF-8. The
+haystack comes from the same generator as `&str` arguments, so it shares their current limitation:
+under verify-std it can be invalid UTF-8 and cause spurious failures (see
+[#5030](https://github.com/model-checking/kani/issues/5030)). The needle of a `CharArraySearcher` or
+`CharArrayRefSearcher` is a nondeterministic `[char; N]` whose length `N` is fixed by the type; the
+needle of a `CharSliceSearcher` is a nondeterministic `&[char]` of up to the slice bound. Since `N`
+is not bounded by any option, a function that takes such a searcher with a large `N` gets a large
+nondeterministic needle, which can make verification slow, just as for a `[T; N]` argument. (For a
+generic function, `N` is instantiated with the same small value as other `usize` const generic
+parameters.) The `Debug::fmt` methods of these searchers are verified as ordinary functions, with
+both the searcher and the `&mut Formatter` generated as bounded arguments, rather than through the
+approach described in [Formatting Trait Implementations](#formatting-trait-implementations).
 
 Additionally (also requiring `--bounded-arguments`), for arguments whose type implements
 [`BoundedArbitrary`](../bounded_arbitrary.md)
@@ -633,20 +658,28 @@ results arrive in nondeterministic order; the summary table printed at the end i
 
 ### Default settings
 
-Unless you pass them yourself, `kani autoharness` sets two verification options so that a
-single harness cannot hold up the whole run:
+Unless you pass them yourself, `kani autoharness` verifies the automatic harnesses with two
+defaults so that a single harness cannot hold up the whole run:
 
-- `--harness-timeout 60s`: a harness whose verification takes longer than 60 seconds is
-  stopped and reported as a failure.
-- `--default-unwind 20`: loops are unwound up to 20 times. Automatic harnesses carry no
-  `#[kani::unwind]` attribute, so this bound applies to every loop unless you pass
-  `--unwind`. Kani's unwinding checks stay enabled, so a loop that needs more iterations fails
-  an unwinding assertion instead of being silently cut short.
+- a timeout of 60 seconds (as if `--harness-timeout 60s` had been passed): a harness whose
+  verification takes longer is stopped and reported as a failure.
+- a loop-unwinding bound of 20 (as if `--default-unwind 20` had been passed): loops are unwound
+  up to 20 times. Automatic harnesses carry no `#[kani::unwind]` attribute, so this bound
+  applies to every loop unless you pass `--unwind`. Kani's unwinding checks stay enabled, so a
+  loop that needs more iterations fails an unwinding assertion instead of being silently cut
+  short.
 
-To change either value, pass the option explicitly. When any automatic harness fails, Kani
-prints a reminder of these two defaults after the summary table, because the failure may come
-from a timeout or an insufficient unwinding bound rather than from a bug in the function. In
-that case, try larger values or, where possible, add a [loop contract](./loop-contracts.md).
+These defaults apply only to automatic harnesses. Manual harnesses (`#[kani::proof]` or
+`#[kani::proof_for_contract]`) that `autoharness` also verifies get the same bounds they would
+get under `kani`/`cargo kani`.
+
+To change either value, pass the option explicitly. An explicit `--harness-timeout`,
+`--default-unwind` or `--unwind` applies to every harness, manual or automatic, and a manual
+harness's `#[kani::unwind]` attribute still takes precedence over `--default-unwind`.
+
+When any automatic harness fails, Kani prints a reminder of these two defaults after the
+summary table, because the failure may come from a timeout or an insufficient unwinding bound
+rather than from a bug in the function. In that case, try larger values or, where possible, add a [loop contract](./loop-contracts.md).
 The default bounds for [bounded arguments](#bounded-argument-generation) are
 chosen to stay below the unwinding bound, and Kani warns if a configured bound reaches it.
 
@@ -683,8 +716,14 @@ may carry one or both of these markers:
   Harnesses filtered only by the mined invariants of a type with its own `Arbitrary`
   implementation are currently not marked; see
   [Mined-invariant heuristic](#mined-invariant-heuristic).
+- **"(refcount)"**: some generated values contain an `Rc` or `Arc`, whose reference counts are
+  modeled with only finitely many states (see [Reference counts](#reference-counts)). Unlike
+  "(bounded)", this needs no option: `Rc`/`Arc` arguments are generated by default and set
+  `has_refcount_caveat`, not `is_bounded`. A note after the table repeats the limitation, the
+  per-function "Checking function ..." message qualifies "all possible inputs", and the
+  `--export-json` document sets `has_refcount_caveat` for the harness.
 
-A `Success` without either marker still has the limitations described in
+A `Success` without any of these markers still has the limitations described in
 [Soundness caveats](#soundness-caveats).
 
 ## Soundness caveats
@@ -731,15 +770,45 @@ or a larger `BoundedArbitrary` value, is not found. The bounds a run used are pr
 after the summary table. Arguments that are generated without bounds by default, such as slices
 and `Vec`s of primitive integers or floats, are not affected.
 
+### Reference counts
+
+Harnesses marked "(refcount)" generate `Rc`/`Arc` values whose reference counts are modeled with
+only finitely many states: currently every generated `Rc`/`Arc` is uniquely owned
+(`strong_count == 1`, `weak_count == 0`); [#4752](https://github.com/model-checking/kani/issues/4752)
+tracks generating shared states. What such a result does and does not cover:
+
+- **Exact counts.** A real caller can pass an `Rc` with any number of other strong and weak
+  references, but only the uniquely owned state is checked. In particular, the shared outcomes
+  of the uniqueness checks in `get_mut`, `try_unwrap`, `into_inner` and `make_mut` are never
+  reached, and code that reads `strong_count` or `weak_count` (e.g. `Rc::strong_count(&x) > 1`)
+  is only verified for the counts 1 and 0.
+- **No other holders.** Since no other strong or weak reference exists, nothing that another
+  holder could do is covered, e.g. keep a `RefCell` borrow active, upgrade a `Weak`, or access
+  the value from another thread.
+- **No aliasing between arguments.** Distinct `Rc`/`Arc` arguments never share an allocation
+  (`Rc::ptr_eq(&a, &b)` is never true).
+- **Detection** follows the argument types, including references, tuples, arrays, slices, `Box`,
+  struct and enum fields and generic arguments (skipping `PhantomData`), so it may also mark a
+  harness whose type mentions an `Rc`/`Arc` that the generated value never holds. Manual
+  harnesses calling `kani::any::<Rc<T>>()` are not marked.
+
 ### Vacuous constructors
 
 This applies to harnesses marked "(ctor)", i.e. runs with `--constructor-args` (see
 [Constructor-based generation](#constructor-based-generation)). If the chosen
 constructor is *unsatisfiable* for the generated type — an assert-guarded constructor every
 argument of which trips an assertion, or a checked constructor that always returns
-`None`/`Err` — the generated body assumes `false` on all paths and the harness becomes
-**vacuous**, reporting `Success` without checking anything. Kani does not yet detect this case;
-see [#4757](https://github.com/model-checking/kani/issues/4757).
+`None`/`Err` — the generated body assumes `false` on all paths. Mined conditions that no
+generated value satisfies have the same effect. If no generated input then reaches the function
+under test, the harness is **vacuous**: none of its checks can fail. Kani covers the call to that
+function (`` autoharness: a generated input reaches `...` ``) and reports such a harness as a
+failure, with the line `` Vacuous harness: no generated input reaches `...` ``. For a function
+with a contract, its `requires` clause is assumed inside the call, after the cover, so a
+precondition that excludes every generated input is not reported as vacuous. A harness that
+reaches the function with only some of its inputs, for example with `None` for an `Option`
+argument whose payload cannot be generated, is reported as usual; the excluded inputs, such as
+the `Some` path, are never checked. `--constructor-args` cannot be combined with
+`--output-format=old`, which cannot detect a vacuous harness.
 
 ### Mined-invariant heuristic
 
