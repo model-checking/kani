@@ -112,11 +112,11 @@ works in three phases; click a box to jump to its section:
 │ • skip reasons │            │   ├ raw pointers        │          │   unwind 20        │
 │ • generics:    │            │   ├ Box / Rc / Arc      │          │ • summary table    │
 │   pick one     │            │   ├ prim. slices / Vec  │          │ • (bounded) /      │
-│   instantiation│            │   ├ Fn-bound closures   │          │   (ctor) markers   │
-│   (Fn bounds,  │            │   └ fmt-trait impls     │          │ • bounds note      │
-│   SIMD, const) │            │   Opt-in (under-approx):│          └────────────────────┘
-└────────────────┘            │   ├ --bounded-arguments │
-                              │   └ --constructor-args  │
+│   instantiation│            │   ├ Fn-bound closures   │          │   (ctor) /         │
+│   (Fn bounds,  │            │   └ fmt-trait impls     │          │   (refcount)       │
+│   SIMD, const) │            │   Opt-in (under-approx):│          │   markers          │
+└────────────────┘            │   ├ --bounded-arguments │          │ • bounds note      │
+                              │   └ --constructor-args  │          └────────────────────┘
                               │ 2b. ASSUMPTIONS         │
                               │   ├ contracts (requires)│
                               │   ├ Invariant::is_safe  │
@@ -703,7 +703,7 @@ and `Verification Result`. Rows are sorted by function name, with successes list
 failures. For a generic function, `Selected Function` shows the verified instantiation, e.g.
 `foo::<i32>`. `Kind of Automatic Harness` is `#[kani::proof]`, or
 `#[kani::proof_for_contract]` when the function has a [function contract](contracts.md), and
-may carry one or both of these markers:
+may carry any of these markers:
 
 - **"(bounded)"**: some arguments were generated with bounded values under
   `--bounded-arguments`. A note after the table lists the bounds the run used (slice length,
@@ -890,7 +890,8 @@ compiles the crate:
    `automatic_harness_partition` decides for every function in the crate whether it gets a
    harness, choosing an instantiation for generic functions and otherwise recording one of the
    [skip reasons](#skip-reasons). It also records whether a harness will use bounded or
-   constructor-based values; these become the "(bounded)" and "(ctor)"
+   constructor-based values, and whether its generated values contain an `Rc` or `Arc`
+   (`has_refcount_caveat`); these become the "(bounded)", "(ctor)" and "(refcount)"
    [markers](#summary-table-and-markers). For each selected function,
    `get_all_automatic_harnesses` creates an instance of the `automatic_harness` intrinsic in
    `kani_core` (marked `AutomaticHarnessIntrinsic`), whose body is still a placeholder, and
