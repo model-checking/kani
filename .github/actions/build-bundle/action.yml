@@ -83,6 +83,30 @@ runs:
         rm -rf "$dir"
         exit $status
 
+    - name: Check maximum glibc version
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        # Every ELF file in the bundle must run on glibc 2.35 (Ubuntu 22.04), the oldest the bundles
+        # are built and tested on. A binary built on a newer runner requires that runner's glibc,
+        # and then fails to start on older systems (#5244).
+        newest=2.35
+        dir=$(mktemp -d)
+        tar -xzf "${{ env.BUNDLE }}" -C "$dir"
+        status=0
+        while IFS= read -r -d '' bin; do
+          file "$bin" | grep -q ELF || continue
+          glibc=$(readelf -V "$bin" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | cut -d_ -f2 | sort -uV | tail -1)
+          name=${bin#"$dir"/}
+          echo "$name: glibc ${glibc:-none}"
+          if [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$newest" | sort -V | tail -1)" != "$newest" ]; then
+            echo "::error::$name requires glibc $glibc, but the bundle must run on glibc $newest"
+            status=1
+          fi
+        done < <(find "$dir" -type f -print0)
+        rm -rf "$dir"
+        exit $status
+
     - name: Build package
       shell: bash
       run: |
