@@ -1,0 +1,11 @@
+Failed Checks: "false !a[j] || j > 100"
+Failed Checks: "false if/else implication"
+Failed Checks: "false match implication"
+Failed Checks: "false !exists"
+Failed Checks: "false exists &&"
+Failed Checks: "false multi-arm match"
+- Status: SATISFIED\
+- Description: "reachable after satisfiable assume"
+Failed Checks: "must fail after satisfiable assume"
+Failed Checks: Check invariant after step for loop loop_invariant_implication_fail.0
+Complete - 0 successfully verified harnesses, 8 failures, 8 total.
