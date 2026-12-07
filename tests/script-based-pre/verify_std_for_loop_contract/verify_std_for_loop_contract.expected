@@ -1,0 +1,15 @@
+[TEST] Copy standard library from the current toolchain
+[TEST] Modify library
+[TEST] Run kani verify-std with -Z loop-contracts
+
+Checking harness verify_for_loop::check_false_pattern_inv...
+Failed Checks: Check invariant after step for loop verify_for_loop::check_false_pattern_inv.0
+VERIFICATION:- FAILED
+
+Checking harness verify_for_loop::check_for_loop_tuple...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness verify_for_loop::check_true_pattern_inv...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.
