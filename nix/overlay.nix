@@ -41,6 +41,11 @@ let
       cbmc =
         let
           cbmcSource = source "cbmc" cbmcVersion;
+          # The MiniSat 2 sources CBMC downloads at build time (CBMC checks the same MD5).
+          srcminisat2 = final.fetchurl {
+            url = "mirror://debian/pool/main/m/minisat2/minisat2_2.2.1.orig.tar.gz";
+            hash = "sha256-5Ur6PBksF1O8gHXAx+Em1cSV2QZuP5CiWICRFJrJykA=";
+          };
         in
         prev.cbmc.overrideAttrs (old: {
           version = cbmcVersion;
@@ -58,7 +63,8 @@ let
             hash = source "cadical" cbmcSource.cadical;
           };
           # nixpkgs' second patch points CBMC's CaDiCaL and glucose downloads at local sources, but
-          # only matches the CaDiCaL version of nixpkgs' CBMC. Do the same for any version.
+          # only matches the CaDiCaL version of nixpkgs' CBMC. Do the same for any version, and for
+          # MiniSat 2.
           patches = lib.filter (
             p: !lib.hasSuffix "0002-Do-not-download-sources-in-cmake.patch" (toString p)
           ) old.patches;
@@ -66,9 +72,23 @@ let
             sed -i \
               -e 's|URL https://github.com/BrunoDutertre/glucose-syrup/archive/.*\.tar\.gz|SOURCE_DIR @srcglucose@|' \
               -e 's|URL https://github.com/arminbiere/cadical/archive/rel-.*\.tar\.gz|SOURCE_DIR @srccadical@|' \
-              -e '/SOURCE_DIR @src\(cadical\|glucose\)@/,/)/{/URL_\(MD5\|HASH\)/d}' \
+              -e 's|URL http://ftp.debian.org/debian/pool/main/m/minisat2/minisat2_.*\.orig\.tar\.gz|SOURCE_DIR @srcminisat2@|' \
+              -e '/SOURCE_DIR @src\(cadical\|glucose\|minisat2\)@/,/)/{/URL_\(MD5\|HASH\)/d}' \
               src/solvers/CMakeLists.txt
           '';
+          postPatch = (old.postPatch or "") + ''
+            mkdir -p srcminisat2
+            tar -xzf ${srcminisat2} --strip-components=1 -C srcminisat2
+            chmod -R u+w srcminisat2
+            substituteInPlace src/solvers/CMakeLists.txt \
+              --replace-fail "@srcminisat2@" "$PWD/srcminisat2"
+          '';
+          # Kani builds CBMC with both MiniSat 2 and CaDiCaL (`scripts/setup/*/install_cbmc.sh`), and
+          # some of its tests select MiniSat with `#[kani::solver(minisat)]`. nixpkgs builds CaDiCaL
+          # only.
+          cmakeFlags = lib.filter (flag: !lib.hasPrefix "-Dsat_impl=" flag) old.cmakeFlags ++ [
+            "-Dsat_impl=minisat2;cadical"
+          ];
         });
 
       # Older releases do not use Kissat.

@@ -1,0 +1,61 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Checks that the Nix flake keeps working: the development shell builds Kani from this checkout,
+# and the latest release, from its bundle, verifies a harness. See `nix/README.md`.
+#
+# One Linux job. On pull requests, it only runs when a file the flake depends on changes; on
+# `main`, it runs after every merge, so a change elsewhere that breaks the flake is caught there.
+
+name: Nix
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/nix.yml"
+      - "Cargo.lock"
+      - "flake.lock"
+      - "flake.nix"
+      - "kani-compiler/build.rs"
+      - "kani-dependencies"
+      - "nix/**"
+      - "rust-toolchain.toml"
+      - "tools/build-kani/**"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      - name: Check the flake
+        run: nix flake check
+
+      - name: "Release bundle: verify a harness"
+        run: nix run .#kani -- tests/kani/Assert/bool_ref.rs
+
+      - name: "Development shell: build Kani"
+        run: nix develop --command cargo build-dev
+
+      - name: "Development shell: verify with each SAT solver"
+        run: |
+          nix develop --command ./scripts/kani tests/kani/Assert/bool_ref.rs
+          nix develop --command ./scripts/kani tests/ui/solver-option/minisat/test.rs --solver minisat
+          nix develop --command ./scripts/kani tests/ui/solver-option/kissat/test.rs --solver kissat
+
+      - name: "Development shell: cargo kani"
+        working-directory: tests/cargo-kani/simple-lib
+        run: nix develop ../../.. --command ../../../scripts/cargo-kani

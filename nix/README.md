@@ -22,9 +22,9 @@ development shell for building Kani from this checkout.
 | `kani` | Kani itself, providing `kani` and `cargo-kani` (`kaniReleases` only, see below) |
 | `rust-toolchain` | The nightly toolchain that Kani version needs, with its components |
 | `rustup-shim` | A fake `RUSTUP_HOME` and a `cargo` that accepts `+<toolchain>` (see below) |
-| `cbmc` | CBMC at the version that Kani version needs, built from source |
+| `cbmc` | CBMC at the version that Kani version needs, built from source with MiniSat 2 and CaDiCaL, like `scripts/setup/` |
 | `kissat` | Kissat at the version that Kani version needs (`null` if it uses none) |
-| `dev-shell` | Shell for building Kani from source, with all of the above except `kani` |
+| `dev-shell` | Shell for building and testing Kani from source: all of the above except `kani`, plus the tools the regression suite uses (z3, cvc5, jq, Python with benchcomp's modules) |
 
 The flake also exposes `packages.<system>.kani`, which is `kaniReleases.latest.kani`:
 
@@ -85,6 +85,11 @@ nix develop
 cargo build-dev
 ./scripts/kani file.rs
 ```
+
+The `nix.yml` workflow checks this on one Linux runner: it builds Kani in the shell and verifies a
+few harnesses with each SAT solver, and runs the latest release from its bundle. It runs on pull
+requests that change a file the flake depends on, and after every merge to `main`. It does not
+change Kani's other workflows.
 
 Use the overlay in another flake:
 
