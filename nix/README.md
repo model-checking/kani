@@ -198,3 +198,14 @@ are not downloaded. A bundle without a digest is downloaded to compute its hash.
 
 A version without a recorded hash fails evaluation with a message saying so, instead of building
 the wrong version.
+
+## The nightly toolchain: `flake.lock`
+
+The flake reads the nightly from `rust-toolchain.toml`, but takes it from the rust-overlay revision
+pinned in `flake.lock`, which may predate a new nightly. Two jobs keep that pin up to date:
+
+- `toolchain-upgrade.yml` refreshes it in its own pull requests, when it upgrades the nightly.
+- `nix-versions-update.yml` checks it after every change to `rust-toolchain.toml` on `main`
+  (however it was made) and weekly, and opens a pull request if the pin needs refreshing.
+
+To do the same by hand: `nix flake update rust-overlay`.
