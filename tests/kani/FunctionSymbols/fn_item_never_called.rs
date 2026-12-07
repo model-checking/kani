@@ -5,6 +5,9 @@
 //! must not need the function's symbol. Kani used to panic with "Function ... should've been
 //! declared before usage". See <https://github.com/model-checking/kani/issues/5218>.
 
+#![feature(core_intrinsics)]
+#![allow(internal_features)]
+
 fn f() -> u8 {
     1
 }
@@ -12,6 +15,16 @@ fn f() -> u8 {
 struct Holder<F> {
     _f: F,
     x: u8,
+}
+
+trait Tr {
+    fn m(&self) -> u8;
+}
+
+impl Tr for u8 {
+    fn m(&self) -> u8 {
+        *self
+    }
 }
 
 #[kani::proof]
@@ -58,4 +71,30 @@ fn fn_item_in_struct_called() {
 fn fn_item_in_option_called() {
     let o = Some(f);
     assert_eq!(o.map(|g| g()), Some(1));
+}
+
+/// A virtual method item, whose instance has no symbol of its own.
+#[kani::proof]
+fn virtual_method_item_in_struct() {
+    let h = Holder { _f: <dyn Tr as Tr>::m, x: kani::any() };
+    assert!(h.x == h.x);
+}
+
+#[kani::proof]
+fn virtual_method_item_in_struct_called() {
+    let h = Holder { _f: <dyn Tr as Tr>::m, x: kani::any() };
+    assert_eq!((h._f)(&h.x as &dyn Tr), h.x);
+}
+
+/// An intrinsic item, which is never declared as a function.
+#[kani::proof]
+fn intrinsic_item_in_struct() {
+    let h = Holder { _f: std::intrinsics::ctpop::<u8>, x: kani::any() };
+    assert!(h.x == h.x);
+}
+
+#[kani::proof]
+fn intrinsic_item_in_struct_called() {
+    let h = Holder { _f: std::intrinsics::ctpop::<u8>, x: 0b1011 };
+    assert_eq!((h._f)(h.x), 3);
 }
