@@ -68,8 +68,13 @@ impl TransformPass for AnyModifiesPass {
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "AnyModifiesPass::transform");
 
-        if instance.def.def_id() == self.kani_any.unwrap().def_id() {
-            // Ensure kani::any is valid.
+        let def_id = instance.def.def_id();
+        if def_id == self.kani_any.unwrap().def_id()
+            || self.kani_write_any_slim.is_some_and(|f| def_id == f.def_id())
+            || self.kani_write_any_slice.is_some_and(|f| def_id == f.def_id())
+        {
+            // Ensure `T: kani::Arbitrary` is satisfied for `kani::any`,
+            // `kani::write_any_slim`, and `kani::write_any_slice`.
             self.any_body(tcx, body)
         } else if instance.ty().kind().is_closure() {
             // Replace any modifies occurrences. They should only happen in the contract closures.
@@ -234,44 +239,49 @@ impl AnyModifiesPass {
         (true, body.into())
     }
 
-    /// Check if T::Arbitrary requirement for `kani::any()` is met after replacement.
+    /// Check if `T: kani::Arbitrary` requirement for `kani::any()`, `kani::write_any_slim()`,
+    /// and `kani::write_any_slice()` is met after replacement.
     ///
-    /// If it T does not implement arbitrary, generate error and delete body to interrupt analysis.
+    /// If `T` does not implement `Arbitrary`, generate an error and delete the body to interrupt
+    /// analysis.
     fn any_body(&self, tcx: TyCtxt, mut body: Body) -> (bool, Body) {
         let mut valid = true;
         let locals = body.locals().to_vec();
         for bb in body.blocks.iter_mut() {
-            let TerminatorKind::Call { func, .. } = &mut bb.terminator.kind else {
+            let TerminatorKind::Call { func, args, .. } = &mut bb.terminator.kind else {
                 continue;
             };
-            if let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func.ty(&locals).unwrap().kind() {
-                match Instance::resolve(def, &args) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        valid = false;
-                        debug!(?e, "AnyModifiesPass::any_body failed");
-                        let receiver_ty = args.0[0].expect_ty();
-                        let msg = if let Some(target_fn) = self.target_fn {
-                            format!(
-                                "`{receiver_ty}` doesn't implement `kani::Arbitrary`.\
+            // Check both the callee (e.g. `T::any()` in `kani::any` and `write_any_slim`)
+            // and any function-item arguments (e.g. `T::any` passed to `slice::fill_with`
+            // in `write_any_slice`).
+            for operand in std::iter::once(&*func).chain(args.iter()) {
+                if let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) =
+                    operand.ty(&locals).unwrap().kind()
+                    && let Err(e) = Instance::resolve(def, &fn_args)
+                {
+                    valid = false;
+                    debug!(?e, "AnyModifiesPass::any_body failed");
+                    let receiver_ty = fn_args.0[0].expect_ty();
+                    let msg = if let Some(target_fn) = self.target_fn {
+                        format!(
+                            "`{receiver_ty}` doesn't implement `kani::Arbitrary`.\
                                         Please, check `{}` contract.",
-                                target_fn,
-                            )
-                        } else {
-                            format!("`{receiver_ty}` doesn't implement `kani::Arbitrary`.")
-                        };
-                        tcx.dcx()
-                            .struct_span_err(
-                                rustc_internal::internal(tcx, bb.terminator.source_info.span),
-                                msg,
-                            )
-                            .with_help(
-                                "All objects in the modifies clause must implement the Arbitrary. \
-                                 The return type must also implement the Arbitrary trait if you \
-                                 are checking recursion or using verified stub.",
-                            )
-                            .emit();
-                    }
+                            target_fn,
+                        )
+                    } else {
+                        format!("`{receiver_ty}` doesn't implement `kani::Arbitrary`.")
+                    };
+                    tcx.dcx()
+                        .struct_span_err(
+                            rustc_internal::internal(tcx, bb.terminator.source_info.span),
+                            msg,
+                        )
+                        .with_help(
+                            "All objects in the modifies clause must implement the Arbitrary. \
+                             The return type must also implement the Arbitrary trait if you \
+                             are checking recursion or using verified stub.",
+                        )
+                        .emit();
                 }
             }
         }
