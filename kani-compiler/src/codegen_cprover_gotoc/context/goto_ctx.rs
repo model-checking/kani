@@ -741,27 +741,31 @@ impl GotocCtx<'_, '_> {
                             // make inlined labeled unique.
                             //let mut suffix_count: u16 = 0;
 
-                            let end_stmt = Stmt::code_expression(
-                                self.inline_function_calls_in_expr(
+                            let inlined = self
+                                .inline_function_calls_in_expr(
                                     domain,
                                     &mut visited_func_symbols,
                                     suffix_count,
                                     span,
                                 )
-                                .unwrap(),
-                                *domain.location(),
-                            );
+                                .unwrap();
 
-                            // Make the result a statement expression.
-                            let res = Expr::forall_expr(
-                                Type::Bool,
-                                variable.clone(),
+                            // Only wrap in a statement expression when the domain still contains
+                            // side-effecting subexpressions (e.g. inlined calls). Keeping pure
+                            // domains unwrapped preserves the top-level `(lo <= x && x < hi) ==> P`
+                            // shape required by CBMC's constant-bound quantifier unroller even when
+                            // `P` contains `If` (`?:`) expressions.
+                            let new_domain = if inlined.is_side_effect() {
+                                let end_stmt = Stmt::code_expression(inlined, *domain.location());
                                 Expr::statement_expression(
                                     vec![Stmt::skip(*domain.location()), end_stmt],
                                     Type::Bool,
                                     *domain.location(),
-                                ),
-                            );
+                                )
+                            } else {
+                                inlined
+                            };
+                            let res = Expr::forall_expr(Type::Bool, variable.clone(), new_domain);
                             res.cast_to(Type::CInteger(CIntType::Bool))
                         }
                         ExprValue::Exists { variable, domain } => {
@@ -772,27 +776,26 @@ impl GotocCtx<'_, '_> {
                             // make inlined labeled unique.
                             let mut suffix_count = 0;
 
-                            let end_stmt = Stmt::code_expression(
-                                self.inline_function_calls_in_expr(
+                            let inlined = self
+                                .inline_function_calls_in_expr(
                                     domain,
                                     &mut visited_func_symbols,
                                     &mut suffix_count,
                                     span,
                                 )
-                                .unwrap(),
-                                *domain.location(),
-                            );
+                                .unwrap();
 
-                            // Make the result a statement expression.
-                            let res = Expr::exists_expr(
-                                Type::Bool,
-                                variable.clone(),
+                            let new_domain = if inlined.is_side_effect() {
+                                let end_stmt = Stmt::code_expression(inlined, *domain.location());
                                 Expr::statement_expression(
                                     vec![Stmt::skip(*domain.location()), end_stmt],
                                     Type::Bool,
                                     *domain.location(),
-                                ),
-                            );
+                                )
+                            } else {
+                                inlined
+                            };
+                            let res = Expr::exists_expr(Type::Bool, variable.clone(), new_domain);
                             res.cast_to(Type::CInteger(CIntType::Bool))
                         }
                         _ => return None,

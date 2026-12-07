@@ -15,7 +15,9 @@ use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, try_get_kani_fu
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
 use cbmc::goto_program::CIntType;
 use cbmc::goto_program::Symbol as GotoSymbol;
-use cbmc::goto_program::{BuiltinFn, Expr, Location, Stmt, StmtBody, SymbolValues, Type};
+use cbmc::goto_program::{
+    BuiltinFn, Expr, Location, Stmt, StmtBody, SymbolTable, SymbolValues, Type,
+};
 use cbmc::{InternedString, goto_program::ExprValue};
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
@@ -1341,9 +1343,10 @@ fn build_quantifier_predicate(
     let env_param = parameters[0];
     let var_param = parameters[1];
 
-    // Extract the return expression from the closure body.
-    let return_expr = extract_return_expr(&closure_body)
-        .unwrap_or_else(|| unreachable!("Failed to extract return expression from closure body"));
+    // Extract the return expression from the closure body. If the body cannot be
+    // folded into a pure expression (e.g., it contains loops, pointer writes, or
+    // function calls), return `None` to use the fallback closure-call path.
+    let return_expr = extract_return_expr(&closure_body, &gcx.symbol_table)?;
 
     debug!(?env_param, ?var_param, ?return_expr, "quantifier predicate substitution");
 
@@ -1616,90 +1619,670 @@ fn find_closure_instance(instance: &Instance) -> Option<Instance> {
     None
 }
 
-/// Extract the return expression from a function body, fully resolving all
-/// intermediate variable assignments to produce a self-contained expression
-/// that only references the function parameters.
-fn extract_return_expr(stmt: &Stmt) -> Option<Expr> {
-    // Collect all assignments: symbol -> rhs
-    let mut assignments: HashMap<InternedString, Expr> = HashMap::new();
-    collect_assignments(stmt, &mut assignments);
+/// Extract the return expression from a closure body by symbolically evaluating
+/// its acyclic GOTO CFG into a pure expression (using conditional expressions
+/// for `if`, `&&`, `||`, and `match` branches) with join-point merging so
+/// sequential branches (`(a && b) == (c && d)`) do not duplicate downstream code.
+///
+/// Returns `None` if the reachable CFG contains cycles, unsupported statements
+/// (such as function calls or writes to non-symbol places), side-effecting
+/// branch conditions, or unresolved local variables, signaling the caller to
+/// fall back to the closure-call path.
+fn extract_return_expr(stmt: &Stmt, symbol_table: &SymbolTable) -> Option<Expr> {
+    let cfg = build_quantifier_cfg(stmt)?;
+    let topo = quantifier_cfg_topo_order(&cfg)?;
 
-    // Find the return expression — either a symbol (resolved via assignments)
-    // or a direct expression.
-    let mut expr = match find_return_expr(stmt) {
-        Some(ReturnExpr::Symbol(sym)) => assignments.remove(&sym)?,
-        Some(ReturnExpr::Direct(e)) => e,
-        None => return None,
-    };
+    let mut incoming: Vec<Vec<QuantifierState>> = vec![Vec::new(); cfg.blocks.len()];
+    incoming[0].push(QuantifierState { guard: Vec::new(), env: HashMap::new() });
 
-    // Iteratively resolve intermediate variables until no more can be resolved.
-    // Capped at assignments.len() + 1 passes to guard against cyclic assignments.
-    for _ in 0..=assignments.len() {
-        let mut changed = false;
-        for (sym, rhs) in assignments.iter() {
-            let (new_expr, did_change) = expr.clone().substitute_symbol(sym, rhs);
-            if did_change {
-                expr = new_expr;
-                changed = true;
+    let mut returns: Vec<(Vec<GuardAtom>, Expr)> = Vec::new();
+    let mut declared_locals: HashSet<InternedString> = HashSet::new();
+    let mut next_id: u64 = 1;
+
+    for &block_id in &topo {
+        let edges = std::mem::take(&mut incoming[block_id]);
+        if edges.is_empty() {
+            continue;
+        }
+        let state = merge_quantifier_states(edges, &mut next_id)?;
+        let fallthrough = (block_id + 1 < cfg.blocks.len()).then_some(block_id + 1);
+        eval_quantifier_stmts(
+            &cfg.blocks[block_id],
+            fallthrough,
+            state,
+            &cfg.label_to_block,
+            &mut incoming,
+            &mut returns,
+            &mut declared_locals,
+            &mut next_id,
+            symbol_table,
+        )?;
+    }
+
+    let final_expr = merge_quantifier_returns(returns)?;
+    if expr_contains_any_symbol(&final_expr, &declared_locals) {
+        return None;
+    }
+    Some(final_expr)
+}
+
+struct QuantifierCfg<'a> {
+    blocks: Vec<Vec<&'a Stmt>>,
+    label_to_block: HashMap<InternedString, usize>,
+}
+
+#[derive(Clone)]
+struct GuardAtom {
+    branch_id: u64,
+    arm: usize,
+    total_arms: usize,
+    expr: Expr,
+}
+
+#[derive(Clone)]
+struct QuantifierState {
+    guard: Vec<GuardAtom>,
+    env: HashMap<InternedString, (Expr, u64)>,
+}
+
+/// Flatten top-level `Block`s and split on `Label`s into basic blocks.
+///
+/// Kani emits `Label { label, body: Skip }` followed by sibling statements in
+/// the enclosing block, so splitting on labels maps each `Goto` destination to
+/// the full basic block starting at that label.
+fn build_quantifier_cfg<'a>(stmt: &'a Stmt) -> Option<QuantifierCfg<'a>> {
+    let mut blocks: Vec<Vec<&'a Stmt>> = vec![Vec::new()];
+    let mut label_to_block: HashMap<InternedString, usize> = HashMap::new();
+    flatten_into_blocks(stmt, &mut blocks, &mut label_to_block)?;
+    Some(QuantifierCfg { blocks, label_to_block })
+}
+
+fn flatten_into_blocks<'a>(
+    stmt: &'a Stmt,
+    blocks: &mut Vec<Vec<&'a Stmt>>,
+    label_to_block: &mut HashMap<InternedString, usize>,
+) -> Option<()> {
+    match stmt.body() {
+        StmtBody::Block(stmts) => {
+            for s in stmts {
+                flatten_into_blocks(s, blocks, label_to_block)?;
             }
+        }
+        StmtBody::Label { label, body } => {
+            if !blocks.last().unwrap().is_empty() {
+                blocks.push(Vec::new());
+            }
+            let block_id = blocks.len() - 1;
+            if label_to_block.insert(*label, block_id).is_some() {
+                return None;
+            }
+            flatten_into_blocks(body, blocks, label_to_block)?;
+        }
+        _ => blocks.last_mut().unwrap().push(stmt),
+    }
+    Some(())
+}
+
+/// Discover reachable blocks from block `0` and compute a topological order
+/// via Kahn's algorithm. Returns `None` if any reachable block contains a
+/// cycle or an unsupported statement.
+fn quantifier_cfg_topo_order(cfg: &QuantifierCfg<'_>) -> Option<Vec<usize>> {
+    let n = cfg.blocks.len();
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut visited = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    visited[0] = true;
+    queue.push_back(0);
+
+    let mut reachable_count = 0usize;
+    while let Some(b) = queue.pop_front() {
+        reachable_count += 1;
+        let mut block_succs = Vec::new();
+        let can_fallthrough =
+            collect_stmts_successors(&cfg.blocks[b], &cfg.label_to_block, &mut block_succs)?;
+        if can_fallthrough {
+            if b + 1 < n {
+                block_succs.push(b + 1);
+            } else {
+                // Reachable path falls off the end of the function without returning.
+                return None;
+            }
+        }
+        block_succs.sort_unstable();
+        block_succs.dedup();
+        for &next in &block_succs {
+            if !visited[next] {
+                visited[next] = true;
+                queue.push_back(next);
+            }
+        }
+        succs[b] = block_succs;
+    }
+
+    let mut in_degree = vec![0usize; n];
+    for (b, bs) in succs.iter().enumerate() {
+        if visited[b] {
+            for &next in bs {
+                in_degree[next] += 1;
+            }
+        }
+    }
+
+    let mut ready = std::collections::VecDeque::new();
+    for (b, (&is_visited, &deg)) in visited.iter().zip(&in_degree).enumerate() {
+        if is_visited && deg == 0 {
+            ready.push_back(b);
+        }
+    }
+
+    let mut topo = Vec::with_capacity(reachable_count);
+    while let Some(b) = ready.pop_front() {
+        topo.push(b);
+        for &next in &succs[b] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                ready.push_back(next);
+            }
+        }
+    }
+
+    if topo.len() != reachable_count {
+        // Reachable cycle detected.
+        return None;
+    }
+    Some(topo)
+}
+
+/// Collect static successor block IDs of a statement slice.
+/// Returns `Some(true)` if control may fall through past the end of `stmts`,
+/// `Some(false)` if all paths terminate (`Goto` or `Return`), or `None` if an
+/// unsupported statement is encountered.
+fn collect_stmts_successors(
+    stmts: &[&Stmt],
+    label_to_block: &HashMap<InternedString, usize>,
+    succs: &mut Vec<usize>,
+) -> Option<bool> {
+    for stmt in stmts {
+        if !collect_stmt_successors(stmt, label_to_block, succs)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+fn collect_stmt_successors(
+    stmt: &Stmt,
+    label_to_block: &HashMap<InternedString, usize>,
+    succs: &mut Vec<usize>,
+) -> Option<bool> {
+    match stmt.body() {
+        StmtBody::Skip
+        | StmtBody::Dead(_)
+        | StmtBody::Assert { .. }
+        | StmtBody::Assume { .. }
+        | StmtBody::Expression(_)
+        | StmtBody::Decl { .. }
+        | StmtBody::Assign { .. } => Some(true),
+        StmtBody::Return(Some(_)) => Some(false),
+        StmtBody::Goto { dest, .. } => {
+            succs.push(*label_to_block.get(dest)?);
+            Some(false)
+        }
+        StmtBody::Block(inner) => {
+            let refs: Vec<&Stmt> = inner.iter().collect();
+            collect_stmts_successors(&refs, label_to_block, succs)
+        }
+        StmtBody::Label { body, .. } => collect_stmt_successors(body, label_to_block, succs),
+        StmtBody::Ifthenelse { t, e, .. } => {
+            let t_fall = collect_stmt_successors(t, label_to_block, succs)?;
+            let e_fall = match e {
+                Some(e_stmt) => collect_stmt_successors(e_stmt, label_to_block, succs)?,
+                None => true,
+            };
+            Some(t_fall || e_fall)
+        }
+        StmtBody::Switch { cases, default, .. } => {
+            for case in cases {
+                // Reject C-style fallthrough between switch cases.
+                if collect_stmt_successors(case.body(), label_to_block, succs)? {
+                    return None;
+                }
+            }
+            let def_fall = match default {
+                Some(def_stmt) => collect_stmt_successors(def_stmt, label_to_block, succs)?,
+                None => true,
+            };
+            Some(def_fall)
+        }
+        StmtBody::AtomicBlock(_)
+        | StmtBody::Break
+        | StmtBody::Continue
+        | StmtBody::For { .. }
+        | StmtBody::FunctionCall { .. }
+        | StmtBody::Return(None)
+        | StmtBody::While { .. } => None,
+    }
+}
+
+/// Convert `expr` to `Type::Bool` if it is a boolean or integer expression.
+fn to_quantifier_bool(expr: Expr) -> Option<Expr> {
+    if expr.typ().is_bool() || expr.typ().is_c_bool() || expr.typ().is_integer() {
+        Some(expr.cast_to(Type::bool()))
+    } else {
+        None
+    }
+}
+
+/// Conjoin a slice of `GuardAtom`s into a single `Type::Bool` expression.
+fn conjoin_guard_atoms(atoms: &[GuardAtom]) -> Expr {
+    let mut iter = atoms.iter();
+    let Some(first) = iter.next() else {
+        return Expr::bool_true();
+    };
+    iter.fold(first.expr.clone(), |acc, atom| acc.and(atom.expr.clone()))
+}
+
+/// Longest common prefix length of `GuardAtom` vectors across non-empty `guards`.
+fn common_guard_prefix_len<'a>(guards: impl Iterator<Item = &'a [GuardAtom]>) -> usize {
+    let mut iter = guards;
+    let Some(first) = iter.next() else {
+        return 0;
+    };
+    let mut prefix = first.len();
+    for g in iter {
+        prefix = prefix.min(g.len());
+        let mut i = 0;
+        while i < prefix && g[i].branch_id == first[i].branch_id && g[i].arm == first[i].arm {
+            i += 1;
+        }
+        prefix = i;
+    }
+    prefix
+}
+
+/// Merge incoming states at a basic block join point.
+fn merge_quantifier_states(
+    mut edges: Vec<QuantifierState>,
+    next_id: &mut u64,
+) -> Option<QuantifierState> {
+    if edges.len() == 1 {
+        return Some(edges.pop().unwrap());
+    }
+
+    let prefix_len = common_guard_prefix_len(edges.iter().map(|s| s.guard.as_slice()));
+    let rel_conds: Vec<Expr> =
+        edges.iter().map(|s| conjoin_guard_atoms(&s.guard[prefix_len..])).collect();
+
+    // Check whether all incoming edges form a complete partition of one branch
+    // decision right after `prefix_len`. If so, pop that branch decision cleanly.
+    let mut merged_guard = edges[0].guard[..prefix_len].to_vec();
+    let is_complete_partition = edges.iter().all(|s| s.guard.len() == prefix_len + 1) && {
+        let first_atom = &edges[0].guard[prefix_len];
+        let mut seen_arms = HashSet::new();
+        edges.iter().all(|s| {
+            let atom = &s.guard[prefix_len];
+            atom.branch_id == first_atom.branch_id
+                && atom.total_arms == first_atom.total_arms
+                && seen_arms.insert(atom.arm)
+        }) && seen_arms.len() == first_atom.total_arms
+    };
+    if !is_complete_partition {
+        let disj =
+            rel_conds.iter().cloned().reduce(|acc, c| acc.or(c)).unwrap_or_else(Expr::bool_true);
+        let merged_id = *next_id;
+        *next_id += 1;
+        merged_guard.push(GuardAtom { branch_id: merged_id, arm: 0, total_arms: 2, expr: disj });
+    }
+
+    // Merge variables that are defined on every incoming edge.
+    let mut merged_env: HashMap<InternedString, (Expr, u64)> = HashMap::new();
+    for (&sym, &(ref first_expr, first_ver)) in &edges[0].env {
+        if !edges[1..].iter().all(|s| s.env.contains_key(&sym)) {
+            continue;
+        }
+        if edges[1..].iter().all(|s| s.env[&sym].1 == first_ver) {
+            merged_env.insert(sym, (first_expr.clone(), first_ver));
+            continue;
+        }
+        let mut acc = edges.last().unwrap().env[&sym].0.clone();
+        for idx in (0..edges.len() - 1).rev() {
+            acc = combine_quantifier_branches(
+                rel_conds[idx].clone(),
+                edges[idx].env[&sym].0.clone(),
+                acc,
+            )?;
+        }
+        let ver = *next_id;
+        *next_id += 1;
+        merged_env.insert(sym, (acc, ver));
+    }
+
+    Some(QuantifierState { guard: merged_guard, env: merged_env })
+}
+
+/// Merge all return expressions collected across the CFG.
+fn merge_quantifier_returns(mut returns: Vec<(Vec<GuardAtom>, Expr)>) -> Option<Expr> {
+    if returns.is_empty() {
+        return None;
+    }
+    if returns.len() == 1 {
+        return Some(returns.pop().unwrap().1);
+    }
+    let prefix_len = common_guard_prefix_len(returns.iter().map(|(g, _)| g.as_slice()));
+    let mut acc = returns.last().unwrap().1.clone();
+    for idx in (0..returns.len() - 1).rev() {
+        let rel_cond = conjoin_guard_atoms(&returns[idx].0[prefix_len..]);
+        acc = combine_quantifier_branches(rel_cond, returns[idx].1.clone(), acc)?;
+    }
+    Some(acc)
+}
+
+/// Substitute all currently bound local symbols in `expr`.
+fn resolve_quantifier_expr(
+    expr: &Expr,
+    env: &HashMap<InternedString, (Expr, u64)>,
+    symbol_table: &SymbolTable,
+) -> Expr {
+    let mut result = expr.clone();
+    for _ in 0..=env.len() {
+        let mut changed = false;
+        for (sym, (rhs, _)) in env {
+            let (next, did_change) = result.substitute_quantifier_capture(sym, rhs, symbol_table);
+            result = next;
+            changed |= did_change;
         }
         if !changed {
             break;
         }
     }
-    Some(expr)
+    result
 }
 
-enum ReturnExpr {
-    Symbol(InternedString),
-    Direct(Expr),
-}
-
-/// Find the return expression from a function body.
-/// Returns either a symbol identifier (to be resolved via assignments) or
-/// a direct expression (for closures that return complex expressions).
-fn find_return_expr(stmt: &Stmt) -> Option<ReturnExpr> {
-    match stmt.body() {
-        StmtBody::Return(Some(expr)) => {
-            if let ExprValue::Symbol { identifier } = expr.value() {
-                Some(ReturnExpr::Symbol(*identifier))
-            } else {
-                Some(ReturnExpr::Direct(expr.clone()))
-            }
-        }
-        StmtBody::Block(stmts) => {
-            for s in stmts {
-                if let Some(r) = find_return_expr(s) {
-                    return Some(r);
-                }
-            }
-            None
-        }
-        StmtBody::Label { body, .. } => find_return_expr(body),
-        _ => None,
+/// Build `cond ? then_expr : else_expr`, simplifying trivial cases and returning
+/// `None` if branch types disagree.
+fn combine_quantifier_branches(cond: Expr, then_expr: Expr, else_expr: Expr) -> Option<Expr> {
+    if then_expr.typ() != else_expr.typ() {
+        return None;
+    }
+    match cond.value() {
+        ExprValue::BoolConstant(true) | ExprValue::CBoolConstant(true) => Some(then_expr),
+        ExprValue::BoolConstant(false) | ExprValue::CBoolConstant(false) => Some(else_expr),
+        _ => Some(cond.ternary(then_expr, else_expr)),
     }
 }
 
-/// Collect all assignments (symbol = expr) from a statement tree.
-fn collect_assignments(stmt: &Stmt, map: &mut HashMap<InternedString, Expr>) {
-    match stmt.body() {
-        StmtBody::Assign { lhs, rhs } => {
-            if let ExprValue::Symbol { identifier } = lhs.value() {
-                map.insert(*identifier, rhs.clone());
+/// Symbolically execute `stmts` starting from `state`, depositing outgoing
+/// edges into `incoming` or return values into `returns`.
+#[allow(clippy::too_many_arguments)]
+fn eval_quantifier_stmts(
+    stmts: &[&Stmt],
+    fallthrough: Option<usize>,
+    mut state: QuantifierState,
+    label_to_block: &HashMap<InternedString, usize>,
+    incoming: &mut [Vec<QuantifierState>],
+    returns: &mut Vec<(Vec<GuardAtom>, Expr)>,
+    declared_locals: &mut HashSet<InternedString>,
+    next_id: &mut u64,
+    symbol_table: &SymbolTable,
+) -> Option<()> {
+    for (idx, stmt) in stmts.iter().enumerate() {
+        let rest = &stmts[idx + 1..];
+        match stmt.body() {
+            // Safety/UB checks and nested checks are validated in `build_quantifier_predicate`
+            // before calling `extract_return_expr`; MIR `Assert` terminators (e.g. array
+            // indexing bounds checks) emit `Assert` + `Assume` pairs before jumping.
+            StmtBody::Skip
+            | StmtBody::Dead(_)
+            | StmtBody::Assert { .. }
+            | StmtBody::Assume { .. } => {}
+            StmtBody::Expression(expr) => {
+                if expr.is_side_effect() {
+                    return None;
+                }
             }
-        }
-        StmtBody::Decl { lhs, value: Some(val) } => {
-            if let ExprValue::Symbol { identifier } = lhs.value() {
-                map.insert(*identifier, val.clone());
+            StmtBody::Decl { lhs, value } => {
+                let ExprValue::Symbol { identifier } = lhs.value() else {
+                    return None;
+                };
+                declared_locals.insert(*identifier);
+                if let Some(val) = value {
+                    let resolved = resolve_quantifier_expr(val, &state.env, symbol_table);
+                    let ver = *next_id;
+                    *next_id += 1;
+                    state.env.insert(*identifier, (resolved, ver));
+                } else {
+                    state.env.remove(identifier);
+                }
             }
-        }
-        StmtBody::Block(stmts) => {
-            for s in stmts {
-                collect_assignments(s, map);
+            StmtBody::Assign { lhs, rhs } => {
+                let ExprValue::Symbol { identifier } = lhs.value() else {
+                    return None;
+                };
+                let resolved = resolve_quantifier_expr(rhs, &state.env, symbol_table);
+                let ver = *next_id;
+                *next_id += 1;
+                state.env.insert(*identifier, (resolved, ver));
             }
+            StmtBody::Return(Some(expr)) => {
+                let resolved = resolve_quantifier_expr(expr, &state.env, symbol_table);
+                returns.push((state.guard, resolved));
+                return Some(());
+            }
+            StmtBody::Goto { dest, .. } => {
+                let target = *label_to_block.get(dest)?;
+                incoming[target].push(state);
+                return Some(());
+            }
+            StmtBody::Block(inner) => {
+                let mut combined: Vec<&Stmt> = Vec::with_capacity(inner.len() + rest.len());
+                combined.extend(inner.iter());
+                combined.extend_from_slice(rest);
+                return eval_quantifier_stmts(
+                    &combined,
+                    fallthrough,
+                    state,
+                    label_to_block,
+                    incoming,
+                    returns,
+                    declared_locals,
+                    next_id,
+                    symbol_table,
+                );
+            }
+            StmtBody::Label { body, .. } => {
+                let mut combined: Vec<&Stmt> = Vec::with_capacity(1 + rest.len());
+                combined.push(body);
+                combined.extend_from_slice(rest);
+                return eval_quantifier_stmts(
+                    &combined,
+                    fallthrough,
+                    state,
+                    label_to_block,
+                    incoming,
+                    returns,
+                    declared_locals,
+                    next_id,
+                    symbol_table,
+                );
+            }
+            StmtBody::Ifthenelse { i, t, e } => {
+                let cond_raw = resolve_quantifier_expr(i, &state.env, symbol_table);
+                if cond_raw.is_side_effect() {
+                    return None;
+                }
+                let cond = to_quantifier_bool(cond_raw)?;
+                let branch_id = *next_id;
+                *next_id += 1;
+
+                let mut then_state = state.clone();
+                then_state.guard.push(GuardAtom {
+                    branch_id,
+                    arm: 0,
+                    total_arms: 2,
+                    expr: cond.clone(),
+                });
+                let mut then_stmts: Vec<&Stmt> = Vec::with_capacity(1 + rest.len());
+                then_stmts.push(t);
+                then_stmts.extend_from_slice(rest);
+                eval_quantifier_stmts(
+                    &then_stmts,
+                    fallthrough,
+                    then_state,
+                    label_to_block,
+                    incoming,
+                    returns,
+                    declared_locals,
+                    next_id,
+                    symbol_table,
+                )?;
+
+                let mut else_state = state;
+                else_state.guard.push(GuardAtom {
+                    branch_id,
+                    arm: 1,
+                    total_arms: 2,
+                    expr: cond.not(),
+                });
+                let mut else_stmts: Vec<&Stmt> = Vec::with_capacity(1 + rest.len());
+                if let Some(e_stmt) = e {
+                    else_stmts.push(e_stmt);
+                }
+                else_stmts.extend_from_slice(rest);
+                return eval_quantifier_stmts(
+                    &else_stmts,
+                    fallthrough,
+                    else_state,
+                    label_to_block,
+                    incoming,
+                    returns,
+                    declared_locals,
+                    next_id,
+                    symbol_table,
+                );
+            }
+            StmtBody::Switch { control, cases, default } => {
+                let ctrl = resolve_quantifier_expr(control, &state.env, symbol_table);
+                if ctrl.is_side_effect() {
+                    return None;
+                }
+                let branch_id = *next_id;
+                *next_id += 1;
+                let total_arms = cases.len() + 1;
+                let mut default_cond: Option<Expr> = None;
+
+                for (arm_idx, case) in cases.iter().enumerate() {
+                    let case_val = resolve_quantifier_expr(case.case(), &state.env, symbol_table);
+                    if case_val.is_side_effect() || ctrl.typ() != case_val.typ() {
+                        return None;
+                    }
+                    let eq = ctrl.clone().eq(case_val);
+                    let not_eq = eq.clone().not();
+                    default_cond = Some(match default_cond {
+                        Some(prev) => prev.and(not_eq),
+                        None => not_eq,
+                    });
+
+                    let mut case_state = state.clone();
+                    case_state.guard.push(GuardAtom {
+                        branch_id,
+                        arm: arm_idx,
+                        total_arms,
+                        expr: eq,
+                    });
+                    // Switch cases were already verified not to fall through.
+                    eval_quantifier_stmts(
+                        &[case.body()],
+                        None,
+                        case_state,
+                        label_to_block,
+                        incoming,
+                        returns,
+                        declared_locals,
+                        next_id,
+                        symbol_table,
+                    )?;
+                }
+
+                let mut default_state = state;
+                default_state.guard.push(GuardAtom {
+                    branch_id,
+                    arm: cases.len(),
+                    total_arms,
+                    expr: default_cond.unwrap_or_else(Expr::bool_true),
+                });
+                let mut default_stmts: Vec<&Stmt> = Vec::with_capacity(1 + rest.len());
+                if let Some(def_stmt) = default {
+                    default_stmts.push(def_stmt);
+                }
+                default_stmts.extend_from_slice(rest);
+                return eval_quantifier_stmts(
+                    &default_stmts,
+                    fallthrough,
+                    default_state,
+                    label_to_block,
+                    incoming,
+                    returns,
+                    declared_locals,
+                    next_id,
+                    symbol_table,
+                );
+            }
+            StmtBody::AtomicBlock(_)
+            | StmtBody::Break
+            | StmtBody::Continue
+            | StmtBody::For { .. }
+            | StmtBody::FunctionCall { .. }
+            | StmtBody::Return(None)
+            | StmtBody::While { .. } => return None,
         }
-        StmtBody::Label { body, .. } => collect_assignments(body, map),
-        _ => {}
+    }
+
+    let next_block = fallthrough?;
+    incoming[next_block].push(state);
+    Some(())
+}
+
+/// Check whether `expr` references any symbol in `symbols`.
+fn expr_contains_any_symbol(expr: &Expr, symbols: &HashSet<InternedString>) -> bool {
+    use ExprValue::*;
+    if symbols.is_empty() {
+        return false;
+    }
+    let has = |e: &Expr| expr_contains_any_symbol(e, symbols);
+    match expr.value() {
+        Symbol { identifier } => symbols.contains(identifier),
+        AddressOf(e)
+        | ArrayOf { elem: e }
+        | ByteExtract { e, .. }
+        | Dereference(e)
+        | Member { lhs: e, .. }
+        | SelfOp { e, .. }
+        | Typecast(e)
+        | Union { value: e, .. }
+        | UnOp { e, .. } => has(e),
+        Array { elems } | Vector { elems } | Struct { values: elems } => elems.iter().any(has),
+        Assign { left: lhs, right: rhs }
+        | BinOp { lhs, rhs, .. }
+        | Index { array: lhs, index: rhs }
+        | ReadOk { ptr: lhs, size: rhs } => has(lhs) || has(rhs),
+        Forall { variable, domain } | Exists { variable, domain } => has(variable) || has(domain),
+        If { c, t, e } => has(c) || has(t) || has(e),
+        FunctionCall { function, arguments } => has(function) || arguments.iter().any(has),
+        ShuffleVector { vector1, vector2, indexes } => {
+            has(vector1) || has(vector2) || indexes.iter().any(has)
+        }
+        StatementExpression { .. } => true,
+        IntConstant(_)
+        | BoolConstant(_)
+        | CBoolConstant(_)
+        | DoubleConstant(_)
+        | FloatConstant(_)
+        | Float16Constant(_)
+        | Float128Constant(_)
+        | PointerConstant(_)
+        | StringConstant { .. }
+        | Nondet
+        | EmptyUnion => false,
     }
 }
 
@@ -1866,5 +2449,94 @@ mod quantifier_safety_tests {
             &Expr::bool_true().as_stmt(loc),
             QuantifierScan::MayDiscard,
         ));
+    }
+
+    fn test_symbol_table() -> SymbolTable {
+        SymbolTable::new(cbmc::MachineModel {
+            alignment: 1,
+            architecture: "x86_64".to_string(),
+            bool_width: 8,
+            char_is_unsigned: false,
+            char_width: 8,
+            double_width: 64,
+            float_width: 32,
+            int_width: 32,
+            is_big_endian: false,
+            long_double_width: 128,
+            long_int_width: 64,
+            long_long_int_width: 64,
+            memory_operand_size: 4,
+            null_is_zero: true,
+            pointer_width: 64,
+            rounding_mode: cbmc::RoundingMode::ToNearest,
+            short_int_width: 16,
+            single_width: 32,
+            wchar_t_is_unsigned: false,
+            wchar_t_width: 32,
+            word_size: 64,
+        })
+    }
+
+    #[test]
+    fn extract_return_expr_rejects_cycles() {
+        let loc = Location::none();
+        let st = test_symbol_table();
+        let body = Stmt::block(
+            vec![
+                Stmt::skip(loc).with_label("bb0"),
+                Stmt::goto("bb1", loc),
+                Stmt::skip(loc).with_label("bb1"),
+                Stmt::goto("bb0", loc),
+            ],
+            loc,
+        );
+        assert!(extract_return_expr(&body, &st).is_none());
+    }
+
+    #[test]
+    fn extract_return_expr_folds_branching_cfg() {
+        let loc = Location::none();
+        let st = test_symbol_table();
+        let p = Expr::symbol_expression("p", Type::bool());
+        let q = Expr::symbol_expression("q", Type::bool());
+        let ret = Expr::symbol_expression("var_0", Type::bool());
+        let body = Stmt::block(
+            vec![
+                Stmt::decl(ret.clone(), None, loc),
+                Stmt::skip(loc).with_label("bb0"),
+                Stmt::if_then_else(p.clone(), Stmt::goto("bb1", loc), None, loc),
+                Stmt::goto("bb2", loc),
+                Stmt::skip(loc).with_label("bb1"),
+                Stmt::assign(ret.clone(), q.clone(), loc),
+                Stmt::goto("bb3", loc),
+                Stmt::skip(loc).with_label("bb2"),
+                Stmt::assign(ret.clone(), Expr::bool_true(), loc),
+                Stmt::goto("bb3", loc),
+                Stmt::skip(loc).with_label("bb3"),
+                Stmt::ret(Some(ret), loc),
+            ],
+            loc,
+        );
+        let extracted = extract_return_expr(&body, &st).expect("should fold acyclic diamond");
+        assert!(
+            matches!(extracted.value(), ExprValue::If { .. }),
+            "expected If, got {extracted:?}"
+        );
+    }
+
+    #[test]
+    fn extract_return_expr_rejects_unresolved_local() {
+        let loc = Location::none();
+        let st = test_symbol_table();
+        let ret = Expr::symbol_expression("var_0", Type::bool());
+        let body = Stmt::block(
+            vec![
+                Stmt::decl(ret.clone(), None, loc),
+                Stmt::skip(loc).with_label("bb0"),
+                Stmt::ret(Some(ret), loc),
+            ],
+            loc,
+        );
+        assert!(extract_return_expr(&body, &st).is_none());
     }
 }
