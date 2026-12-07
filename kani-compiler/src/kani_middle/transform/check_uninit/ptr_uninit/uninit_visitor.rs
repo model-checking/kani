@@ -175,6 +175,34 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
         }
     }
 
+    /// Pass the state of unions across a call to a function whose body Kani instruments: store
+    /// the arguments that contain a union in the argument buffer for the callee to load, and copy
+    /// the state of a returned value containing a union, which the callee stores in the buffer
+    /// before it returns, to the destination. Then mark the destination's data and padding bytes
+    /// as for any write.
+    fn instrument_call_with_body(
+        &mut self,
+        callee: &Instance,
+        args: &[Operand],
+        destination: &Place,
+    ) {
+        self.store_union_arguments(callee, args);
+        let destination_ty = destination.ty(&self.locals).unwrap();
+        if !has_union_bytes(destination_ty) {
+            return;
+        }
+        self.push_target(MemoryInitOp::LoadReturnValue {
+            operand: Operand::Copy(destination.clone()),
+        });
+        if !destination_ty.kind().is_union() {
+            self.push_target(MemoryInitOp::SetRef {
+                operand: Operand::Copy(destination.clone()),
+                value: true,
+                position: InsertPosition::After,
+            });
+        }
+    }
+
     /// Store the state of `operand`, which contains a union, as the callee's argument
     /// `argument_no`.
     fn store_union_argument(&mut self, operand: Operand, argument_no: usize) {
@@ -314,6 +342,33 @@ fn has_union_bytes(ty: Ty) -> bool {
     ty.kind().is_union() || has_nested_union(ty)
 }
 
+/// The state of the bytes of a `dst_ty` value transmuted from a `src_ty` value without unions: a
+/// byte of a union nested in `dst_ty` is initialized exactly when the corresponding byte of
+/// `src_ty` is a data byte, and the other bytes are marked as for any write of `dst_ty`. `None` if
+/// `src_ty` contains a union, or either layout is unknown or not a sized layout of the same size.
+fn transmute_init_mask(src_ty: Ty, dst_ty: Ty) -> Option<Vec<bool>> {
+    if has_union_bytes(src_ty) {
+        return None;
+    }
+    let src_info = PointeeInfo::from_ty(src_ty).ok()?;
+    let dst_info = PointeeInfo::from_ty(dst_ty).ok()?;
+    let PointeeLayout::Sized { layout: src_data, .. } = src_info.layout() else { return None };
+    let PointeeLayout::Sized { layout: dst_data, union_mask } = dst_info.layout() else {
+        return None;
+    };
+    if src_data.len() != dst_data.len() || union_mask.len() != dst_data.len() {
+        return None;
+    }
+    Some(
+        dst_data
+            .iter()
+            .zip(union_mask)
+            .zip(src_data)
+            .map(|((&data, &union), &src_data)| if union { src_data } else { data })
+            .collect(),
+    )
+}
+
 /// Whether `ty` is not a union but contains one, e.g. `[MaybeUninit<T>; N]`.
 fn has_nested_union(ty: Ty) -> bool {
     matches!(
@@ -358,13 +413,21 @@ impl MirVisitor for CheckUninitVisitor<'_> {
 
                 // A write of a whole value whose type contains unions (e.g. an array of
                 // `MaybeUninit<T>`): the union bytes take the source's state, which the type does not
-                // determine. Copy it for a copy or move of another place; otherwise, e.g. for
-                // `[MaybeUninit::uninit(); N]`, mark them uninitialized, which can only cause false
-                // alarms. The data and padding bytes are then marked as for any write: through a
-                // pointer below, or here for other places; those writes leave the union bytes
-                // unchanged, so their order relative to the copies does not matter.
+                // determine. Copy it for a copy or move of another place; for a transmute from a
+                // value without unions (e.g. `[T; N]` to `[MaybeUninit<T>; N]` in `into_iter`), a
+                // union byte is initialized exactly where the source has a data byte; otherwise,
+                // e.g. for `[MaybeUninit::uninit(); N]`, mark them uninitialized, which can only
+                // cause false alarms. The data and padding bytes are then marked as for any write:
+                // through a pointer below, or here for other places; those writes leave the union
+                // bytes unchanged, so their order relative to the copies does not matter.
                 let place_ty = place.ty(&self.locals).unwrap();
                 if !place_ty.kind().is_union() && has_nested_union(place_ty) {
+                    let transmuted_mask = match rvalue {
+                        Rvalue::Cast(CastKind::Transmute, operand, _) => {
+                            transmute_init_mask(operand.ty(&self.locals).unwrap(), place_ty)
+                        }
+                        _ => None,
+                    };
                     match rvalue {
                         Rvalue::Use(operand @ (Operand::Copy(_) | Operand::Move(_)), _) => self
                             .push_target(MemoryInitOp::AssignUnion {
@@ -373,6 +436,16 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                             }),
                         Rvalue::Use(operand @ Operand::Constant(_), _) => {
                             self.set_from_constant(place, operand)
+                        }
+                        // The mask also gives the data and padding bytes the state that the write
+                        // below marks, so the order of the two does not matter either.
+                        Rvalue::Cast(CastKind::Transmute, ..)
+                            if let Some(mask) = transmuted_mask =>
+                        {
+                            self.push_target(MemoryInitOp::SetMasked {
+                                operand: Operand::Copy(place.clone()),
+                                mask,
+                            })
                         }
                         _ => {
                             // Reset before the write: operations inserted after an instruction do
@@ -662,10 +735,15 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                     position: InsertPosition::After,
                                 }),
                             // An intrinsic that Kani does not know, but whose fallback body it uses
-                            // (e.g. `integer_max`, new in nightly-2026-11-17), runs ordinary MIR,
-                            // which is instrumented like any other function: an ordinary call.
+                            // (e.g. `integer_max`, new in nightly-2026-11-17, or
+                            // `select_unpredictable`), runs ordinary MIR, which is instrumented
+                            // like any other function: an ordinary call. Its arguments and return
+                            // value pass union state through the argument buffer as for any call.
                             Intrinsic::Unimplemented { .. }
-                                if !crate::intrinsics::uses_kani_model(&instance) => {}
+                                if !crate::intrinsics::uses_kani_model(&instance) =>
+                            {
+                                self.instrument_call_with_body(&instance, args, destination)
+                            }
                             intrinsic => {
                                 self.push_target(MemoryInitOp::Unsupported {
                                     reason: format!("Kani does not support reasoning about memory initialization of intrinsic `{intrinsic:?}`."),
@@ -673,28 +751,9 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                             }
                         }
                     }
-                    InstanceKind::Item | InstanceKind::Shim
-                        if !instance.is_foreign_item()
-                            && has_union_bytes(destination.ty(&self.locals).unwrap()) =>
-                    {
-                        // The callee stores the state of a returned value containing a union in
-                        // the argument buffer before it returns; copy it to the destination. Then
-                        // mark the destination's data and padding bytes as for any write.
-                        self.store_union_arguments(&instance, args);
-                        self.push_target(MemoryInitOp::LoadReturnValue {
-                            operand: Operand::Copy(destination.clone()),
-                        });
-                        if !destination.ty(&self.locals).unwrap().kind().is_union() {
-                            self.push_target(MemoryInitOp::SetRef {
-                                operand: Operand::Copy(destination.clone()),
-                                value: true,
-                                position: InsertPosition::After,
-                            });
-                        }
-                    }
                     InstanceKind::Item | InstanceKind::Shim => {
-                        // Model foreign allocation calls here. Calls with MIR bodies store
-                        // initialization state for union arguments.
+                        // Model foreign allocation calls here. Calls with MIR bodies pass the
+                        // state of unions in their arguments and return value.
                         if instance.is_foreign_item() {
                             match instance.name().as_str() {
                                 "alloc::alloc::__rust_alloc" | "alloc::alloc::__rust_realloc" => {
@@ -721,7 +780,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                 _ => {}
                             }
                         } else {
-                            self.store_union_arguments(&instance, args);
+                            self.instrument_call_with_body(&instance, args, destination);
                         }
                     }
                     InstanceKind::Virtual { .. } | InstanceKind::LlvmIntrinsic => {
