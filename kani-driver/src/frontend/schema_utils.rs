@@ -978,6 +978,33 @@ mod tests {
     }
 
     #[test]
+    fn streamed_fixture_preserves_export_json() {
+        use crate::args::OutputFormat;
+        use crate::call_cbmc::tests::fixture_verification;
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let bytes = json_ui_fixture(1, 2);
+        let harness = harness("fixture");
+        let [buffered, streamed] = compare_fixture(&bytes, 10).map(|output| {
+            let result = fixture_verification(output, &OutputFormat::Regular);
+            serde_json::to_value(export_one(HarnessResult { harness: &harness, result })).unwrap()
+        });
+        assert_eq!(streamed, buffered);
+        let h = &streamed["harnesses"][0];
+        assert_eq!(h["outcome"]["kind"], "COMPLETED");
+        assert_eq!(h["outcome"]["verdict"], "FAILURE");
+        assert_eq!(h["failed_properties"][0]["id"], "check.assertion.999");
+        assert_eq!(h["failed_properties"][0]["file"], "fixture.rs");
+        assert_eq!(h["failed_properties"][0]["line"], "7");
+        assert_eq!(h["failed_properties"][0]["trace_available"], true);
+        assert_eq!(h["covers"]["satisfied"][0], "check.cover.1");
+        assert_eq!(h["covers"]["unsatisfiable"][0], "check.cover.2");
+        assert_eq!(h["warnings"][0]["message"], "warning before");
+        assert_eq!(h["warnings"][1]["message"], "warning after");
+        assert_eq!(h["warnings_truncated"], 0);
+    }
+
+    #[test]
     fn incomplete_marker_serializes_only_marker_fields() {
         let mut ctx = test_context();
         ctx.kani_commit = Some("abc123");
