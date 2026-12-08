@@ -1,0 +1,36 @@
+Checking harness check_raw_tuple...
+Status: SUCCESS\
+Description: "contract check: the return value and output array match the contract"
+Status: SUCCESS\
+Description: "contract check: writing through the returned pointer updates the array"
+Status: SATISFIED\
+Description: "contract check: in-bounds tuple after the write"
+Status: SATISFIED\
+Description: "contract check: out-of-bounds tuple after the write"
+
+Checking harness replace_raw_tuple...
+Status: SATISFIED\
+Description: "stub_verified: the call can return the in-bounds tuple"
+Status: SATISFIED\
+Description: "stub_verified: the call can return the out-of-bounds tuple"
+Status: SUCCESS\
+Description: "stub_verified: the return value and output array match the contract"
+Status: SUCCESS\
+Description: "stub_verified: writing through the returned pointer updates the array"
+Status: SATISFIED\
+Description: "stub_verified: in-bounds tuple after the write"
+Status: SATISFIED\
+Description: "stub_verified: out-of-bounds tuple after the write"
+
+Checking harness replace_may_return_boundary...
+Status: SATISFIED\
+Description: "stub_verified: the in-bounds tuple reaches the assertion"
+Status: SATISFIED\
+Description: "stub_verified: the out-of-bounds tuple reaches the assertion"
+Status: FAILURE\
+Description: "stub_verified: the result must be the in-bounds tuple"
+Failed Checks: stub_verified: the result must be the in-bounds tuple
+
+Manual Harness Summary:\
+Verification failed for - replace_may_return_boundary\
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

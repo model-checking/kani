@@ -1,0 +1,11 @@
+Checking harness check_single_raw_return...
+Status: SUCCESS\
+Description: "contract check: the pointer advances by one element"
+
+Checking harness replace_single_raw_return...
+Status: SUCCESS\
+Description: "stub_verified: writing through the returned pointer updates the array"
+Status: SATISFIED\
+Description: "stub_verified: the write is reachable"
+
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
