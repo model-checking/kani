@@ -66,7 +66,8 @@ pub enum ParserItem {
 
 /// Struct that is equivalent to `ParserItem::Result`.
 ///
-/// Used for a typed diagnostic when a result reaches the ordinary item parser.
+/// [`read_item`] uses this type to report a more specific error when a buffered
+/// entry starts with `result` and fails to deserialize as a [`ParserItem`].
 #[allow(unused)]
 #[derive(Debug, Deserialize)]
 struct ResultStruct {
@@ -414,6 +415,16 @@ impl std::fmt::Display for CheckStatus {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum ArrayPosition {
+    #[default]
+    Start,
+    FirstItem,
+    NextItem,
+    LastItem,
+    Closed,
+}
+
 /// Reads the CBMC JSON-UI root array. A verification report contains these entries.
 ///
 /// - `program` reports the CBMC version.
@@ -426,7 +437,7 @@ impl std::fmt::Display for CheckStatus {
 /// `serde_json` read the array one element at a time.
 #[derive(Default)]
 struct Parser {
-    input_so_far: String,
+    position: ArrayPosition,
 }
 
 impl Parser {
@@ -436,45 +447,25 @@ impl Parser {
     ) -> Result<Option<ParserItem>> {
         let mut line = String::new();
         while read_line(reader, &mut line).await? {
-            let text = line.trim_end_matches(JSON_WHITESPACE);
-            if text == RESULT_FIELD && self.input_so_far.trim_end_matches(JSON_WHITESPACE) == "  {"
-            {
-                self.input_so_far = String::new();
-                let Some(result) = read_result(reader, &mut line).await? else { return Ok(None) };
-                if !read_line(reader, &mut line).await? {
+            match (line.trim_end_matches(JSON_WHITESPACE), &self.position) {
+                ("", _) => {}
+                ("[", ArrayPosition::Start) => self.position = ArrayPosition::FirstItem,
+                ("]", ArrayPosition::FirstItem | ArrayPosition::LastItem) => {
+                    self.position = ArrayPosition::Closed;
+                }
+                ("  {", ArrayPosition::FirstItem | ArrayPosition::NextItem) => {
+                    if let Some((item, comma)) = read_item(reader, &mut line).await? {
+                        self.position =
+                            if comma { ArrayPosition::NextItem } else { ArrayPosition::LastItem };
+                        return Ok(Some(item));
+                    }
                     return Ok(None);
                 }
-                ensure!(
-                    matches!(line.trim_end_matches(JSON_WHITESPACE), "  }" | "  },"),
-                    "Expected end of CBMC result object"
-                );
-                return Ok(Some(ParserItem::Result { result }));
-            }
-            if line.starts_with(['[', ']']) {
-                ensure!(line.len() == 2, "Unexpected framing in CBMC JSON-UI array");
-                self.input_so_far.clear();
-                continue;
-            }
-            self.input_so_far.push_str(&line);
-            if line.starts_with("  }") {
-                let raw = self.input_so_far.trim_end_matches(JSON_WHITESPACE);
-                let raw = raw.strip_suffix(',').unwrap_or(raw);
-                let item = parse_buffered_item(raw)?;
-                self.input_so_far.clear();
-                return Ok(Some(item));
+                _ => bail!("Unexpected framing in CBMC JSON-UI array"),
             }
         }
         Ok(None)
     }
-}
-
-fn parse_buffered_item(input: &str) -> Result<ParserItem, serde_json::Error> {
-    serde_json::from_str(input).or_else(|error| {
-        if input.starts_with("  {\n    \"result\":") {
-            serde_json::from_str::<ResultStruct>(input)?;
-        }
-        Err(error)
-    })
 }
 
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin), line: &mut String) -> Result<bool> {
@@ -482,11 +473,46 @@ async fn read_line(reader: &mut (impl AsyncBufRead + Unpin), line: &mut String) 
     Ok(reader.read_line(line).await.context("Failed to read CBMC JSON-UI output")? != 0)
 }
 
-#[derive(PartialEq)]
-enum ArrayPosition {
-    FirstItem,
-    NextItem,
-    LastItem,
+async fn read_item(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut String,
+) -> Result<Option<(ParserItem, bool)>> {
+    if !read_line(reader, line).await? {
+        return Ok(None);
+    }
+    if line.trim_end_matches(JSON_WHITESPACE) == RESULT_FIELD {
+        let Some(result) = read_result(reader, line).await? else { return Ok(None) };
+        if !read_line(reader, line).await? {
+            return Ok(None);
+        }
+        let comma = match line.trim_end_matches(JSON_WHITESPACE) {
+            "  }" => false,
+            "  }," => true,
+            _ => bail!("Expected end of CBMC result object"),
+        };
+        return Ok(Some((ParserItem::Result { result }, comma)));
+    }
+
+    let mut input = String::from("{\n");
+    loop {
+        match line.trim_end_matches(JSON_WHITESPACE) {
+            end @ ("  }" | "  },") => {
+                input.push('}');
+                let item = serde_json::from_str(&input).or_else(|error| {
+                    // Report why a `result` entry in an unexpected layout failed to decode.
+                    if input.starts_with("{\n    \"result\":") {
+                        serde_json::from_str::<ResultStruct>(&input)?;
+                    }
+                    Err(error)
+                })?;
+                return Ok(Some((item, end.ends_with(','))));
+            }
+            _ => input.push_str(line),
+        }
+        if !read_line(reader, line).await? {
+            return Ok(None);
+        }
+    }
 }
 
 async fn read_result(
@@ -542,6 +568,8 @@ async fn read_result(
 pub struct VerificationOutput {
     pub process_status: i32,
     pub processed_items: Vec<ParserItem>,
+    /// True if the root array was closed.
+    pub complete: bool,
 }
 
 /// The main function to process CBMC's output.
@@ -583,7 +611,11 @@ pub async fn process_cbmc_output(
         (None, None) => unreachable!("Process exited with neither status code nor signal?"),
     };
 
-    Ok(VerificationOutput { process_status, processed_items })
+    Ok(VerificationOutput {
+        process_status,
+        processed_items,
+        complete: parser.position == ArrayPosition::Closed,
+    })
 }
 
 /// Takes (by ownership) a vector of messages, and returns that vector with the `Result`
@@ -608,7 +640,84 @@ pub(crate) mod json_ui_fixtures;
 
 #[cfg(test)]
 mod tests {
+    use super::json_ui_fixtures::json_ui_fixture;
     use super::*;
+
+    #[test]
+    fn pipe_read_error_does_not_commit_a_partial_result() {
+        use std::io;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+
+        struct BrokenPipe;
+        impl AsyncRead for BrokenPipe {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let bytes = json_ui_fixture(1, 1);
+            let (prefix, _) = bytes.split_once("    ]\n  },").unwrap();
+            let mut reader = BufReader::new(prefix.as_bytes().chain(BrokenPipe));
+            let mut parser = Parser::default();
+            assert!(matches!(
+                parser.read_output(&mut reader).await.unwrap(),
+                Some(ParserItem::Program { .. })
+            ));
+            assert!(matches!(
+                parser.read_output(&mut reader).await.unwrap(),
+                Some(ParserItem::Message { .. })
+            ));
+            let error = parser.read_output(&mut reader).await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        });
+    }
+
+    #[test]
+    fn cancelling_a_pending_pipe_read_does_not_commit_a_partial_result() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        use tokio::io::AsyncReadExt;
+
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let bytes = json_ui_fixture(1, 1);
+            let (prefix, _) = bytes.split_once("    ]\n  },").unwrap();
+            let (tail, writer) = tokio::io::duplex(64);
+            let mut reader = BufReader::new(prefix.as_bytes().chain(tail));
+            let mut parser = Parser::default();
+            assert!(matches!(
+                parser.read_output(&mut reader).await.unwrap(),
+                Some(ParserItem::Program { .. })
+            ));
+            assert!(matches!(
+                parser.read_output(&mut reader).await.unwrap(),
+                Some(ParserItem::Message { .. })
+            ));
+            assert!(matches!(parser.position, ArrayPosition::NextItem));
+            let mut read = Box::pin(parser.read_output(&mut reader));
+            poll_fn(|cx| {
+                assert!(read.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(read);
+            assert!(matches!(parser.position, ArrayPosition::NextItem));
+            // The caller discards the reader and parser on cancellation. Keep the writer
+            // alive until the pending read is dropped, so EOF cannot finish the result.
+            drop(writer);
+        });
+    }
 
     #[test]
     fn check_property_id_deserialization_general() {

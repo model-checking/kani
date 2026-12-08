@@ -130,8 +130,8 @@ pub enum FailedProperties {
 pub enum ExitStatus {
     Timeout,
     OutOfMemory,
-    /// CBMC printed a result array but not the overall status that follows the complete array,
-    /// so the results may be truncated; the integer is the process exit status
+    /// CBMC printed a result array but did not finish the report.
+    /// The integer is the process exit status.
     IncompleteResults(i32),
     /// the integer is the process exit status
     Other(i32),
@@ -473,12 +473,14 @@ fn cbmc_reported_out_of_memory(items: &[ParserItem]) -> bool {
     })
 }
 
-/// Whether CBMC reported its overall status (`cProverStatus`). When CBMC prints a result array,
-/// it prints its overall status only after the complete array (`output_overall_result` in
-/// `goto-checker/report_util.cpp`), so a result array without it may be truncated, whatever
-/// stopped CBMC.
+/// Checks for `cProverStatus` after the `result` array.
+/// CBMC writes this entry after the complete array (see `output_overall_result`
+/// in `goto-checker/report_util.cpp`).
 fn cbmc_reported_prover_status(items: &[ParserItem]) -> bool {
-    items.iter().any(|item| matches!(item, ParserItem::ProverStatus { .. }))
+    items
+        .iter()
+        .skip_while(|item| !matches!(item, ParserItem::Result { .. }))
+        .any(|item| matches!(item, ParserItem::ProverStatus { .. }))
 }
 
 impl VerificationResult {
@@ -492,8 +494,9 @@ impl VerificationResult {
     ///      (Do not mistake lack of results for success: report it as failure.)
     ///
     /// Results are only used if CBMC finished reporting them: it must have printed its overall
-    /// status after the result array (see `cbmc_reported_prover_status`), must not have run out
-    /// of memory, and its exit status must agree (see `cbmc_completed_results`).
+    /// status after the result array (see `cbmc_reported_prover_status`) and closed the root
+    /// array. It must not have run out of memory, and its exit status must agree (see
+    /// `cbmc_completed_results`).
     pub(crate) fn from(
         output: VerificationOutput,
         should_panic: bool,
@@ -501,11 +504,13 @@ impl VerificationResult {
     ) -> VerificationResult {
         let runtime = start_time.elapsed();
         let ignored_quantifiers = count_ignored_quantifiers(&output.processed_items);
+        let finished_reporting =
+            output.complete && cbmc_reported_prover_status(&output.processed_items);
         let (remaining_items, results) = extract_results(output.processed_items);
         let reported_results = results.is_some();
 
         if let Some(results) = results
-            && cbmc_reported_prover_status(&remaining_items)
+            && finished_reporting
             && !cbmc_reported_out_of_memory(&remaining_items)
             && cbmc_completed_results(output.process_status, &results)
         {
@@ -542,7 +547,7 @@ impl VerificationResult {
             let exit_status =
                 if output.process_status == 137 || cbmc_reported_out_of_memory(&remaining_items) {
                     ExitStatus::OutOfMemory
-                } else if reported_results && !cbmc_reported_prover_status(&remaining_items) {
+                } else if reported_results && !finished_reporting {
                     ExitStatus::IncompleteResults(output.process_status)
                 } else {
                     ExitStatus::Other(output.process_status)
@@ -646,7 +651,7 @@ impl VerificationResult {
                         format!(
                             "CBMC did not finish reporting its results (exit status {exit_status})"
                         ),
-                        "CBMC's output ended before its overall verification status, so the \
+                        "CBMC's output did not contain a complete verification report, so the \
                     results it reported may be incomplete and were not used.\n",
                     ),
                     ExitStatus::Other(exit_status) => {
@@ -916,6 +921,7 @@ pub(crate) mod tests {
     #[test]
     fn verification_result_from_ignored_quantifiers_overrides_without_error_status_property() {
         let output = VerificationOutput {
+            complete: true,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Message {
@@ -935,6 +941,7 @@ pub(crate) mod tests {
     #[test]
     fn verification_result_from_without_ignored_quantifiers_does_not_override() {
         let output = VerificationOutput {
+            complete: true,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Result { result: vec![property("assertion", 1, CheckStatus::Success)] },
@@ -950,6 +957,7 @@ pub(crate) mod tests {
     #[test]
     fn verification_result_from_no_results_reports_out_of_memory_for_process_status_137() {
         let output = VerificationOutput {
+            complete: true,
             process_status: 137,
             processed_items: vec![ParserItem::Message {
                 message_text: "Killed".to_string(),
@@ -964,7 +972,8 @@ pub(crate) mod tests {
 
     #[test]
     fn verification_result_from_no_results_reports_other_for_non_137_process_status() {
-        let output = VerificationOutput { process_status: 6, processed_items: vec![] };
+        let output =
+            VerificationOutput { complete: true, process_status: 6, processed_items: vec![] };
         let vr = VerificationResult::from(output, false, Instant::now());
         assert!(matches!(vr.status, VerificationStatus::Failure));
         assert!(matches!(vr.failed_properties, FailedProperties::Other));
@@ -1136,7 +1145,7 @@ pub(crate) mod tests {
             let item = format!(r#"{{ "cProverStatus": "{status}" }}"#);
             processed_items.push(serde_json::from_str(&item).unwrap());
         }
-        VerificationOutput { process_status, processed_items }
+        VerificationOutput { complete: true, process_status, processed_items }
     }
 
     fn verify(output: VerificationOutput) -> VerificationResult {

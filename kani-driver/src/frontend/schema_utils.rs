@@ -1447,7 +1447,8 @@ mod tests {
                 processed_items
                     .push(ParserItem::ProverStatus { _c_prover_status: "success".to_string() });
             }
-            let output = VerificationOutput { process_status: status, processed_items };
+            let output =
+                VerificationOutput { complete: true, process_status: status, processed_items };
             let result = VerificationResult::from(output, false, Instant::now());
             let h = harness("h");
             let v =

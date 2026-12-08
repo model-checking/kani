@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::*;
+use crate::call_cbmc::{ExitStatus, VerificationResult, VerificationStatus};
 use serde_json::json;
+use std::time::Instant;
 
 /// Builds a fixture with CBMC 6.11 JSON-UI indentation.
 /// `passing_checks` and `trace_steps` set the size of the result. Messages and results
@@ -140,6 +142,31 @@ fn buffered_result_forms_and_listed_properties_pass_through_the_pipe() {
 }
 
 #[test]
+fn incomplete_root_or_early_status_is_a_failed_verification() {
+    let result = "  {\n    \"result\": [\n    ]\n  }";
+    let terminal = "  {\n    \"cProverStatus\": \"success\"\n  }";
+    let verify = |bytes: &str| {
+        VerificationResult::from(pipe_fixture(bytes, 0).unwrap(), false, Instant::now())
+    };
+    assert_eq!(
+        verify(&format!("[\n{result},\n{terminal}\n]\n")).status,
+        VerificationStatus::Success
+    );
+    for bytes in [format!("[\n{result},\n{terminal}\n"), format!("[\n{terminal},\n{result}\n]\n")] {
+        let output = verify(&bytes);
+        assert_eq!(output.status, VerificationStatus::Failure, "{bytes}");
+        assert!(matches!(output.results, Err(ExitStatus::IncompleteResults(0))));
+    }
+}
+
+#[test]
+fn junk_outside_root_is_a_read_error() {
+    for bytes in ["preamble\n[\n]\n", "[\n]\ntrailing text\n"] {
+        assert!(pipe_fixture(bytes, 0).is_err(), "{bytes:?}");
+    }
+}
+
+#[test]
 fn malformed_result_is_a_read_error() {
     let bytes = json_ui_fixture(1, 1);
     for bad in [
@@ -150,5 +177,21 @@ fn malformed_result_is_a_read_error() {
     ] {
         assert_ne!(bytes, bad);
         assert!(pipe_fixture(&bad, 0).is_err());
+    }
+}
+
+#[test]
+fn truncated_result_does_not_commit_properties() {
+    let bytes = json_ui_fixture(1, 1);
+    for delimiter in
+        ["        \"trace\": [", "    ]\n  },", "  },\n  {\n    \"messageText\": \"warning after\""]
+    {
+        let (prefix, _) = bytes.split_once(delimiter).unwrap();
+        let output = pipe_fixture(prefix, 0).unwrap();
+        assert_eq!(output.processed_items.len(), 2);
+        assert_eq!(
+            VerificationResult::from(output, false, Instant::now()).status,
+            VerificationStatus::Failure
+        );
     }
 }
