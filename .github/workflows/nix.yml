@@ -42,7 +42,8 @@ jobs:
         uses: cachix/install-nix-action@v31
 
       - name: Check the flake
-        run: nix flake check
+        # `--all-systems`: an output that only breaks on another platform must fail here too.
+        run: nix flake check --all-systems
 
       - name: "Release bundle: verify a harness"
         run: nix run .#kani -- tests/kani/Assert/bool_ref.rs

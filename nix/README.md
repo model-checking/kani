@@ -7,6 +7,10 @@ nightly toolchains. This directory holds the Nix code the flake uses.
 It packages Kani releases from their official release bundles, and provides the tools and a
 development shell for building Kani from this checkout.
 
+The flake's outputs cover x86_64 and aarch64 Linux, and aarch64 macOS. nixpkgs dropped x86_64
+macOS in 26.11, the version the flake pins. On Intel Macs, apply `overlays.default` to nixpkgs
+26.05, the last release that supports them: Kani releases are recorded for x86_64 macOS too.
+
 ## What it provides
 
 `overlays.default` adds two package sets with the same attributes:
@@ -61,7 +65,10 @@ Each package set can be customized with `overrideScope`, e.g. to add toolchain c
 
 ```nix
 pkgs.kaniPackages.overrideScope (final: prev: {
-  rust-toolchain = prev.rust-toolchain.override { extensions = [ "rust-analyzer" ]; };
+  # The function form keeps the components Kani needs (rustc-dev, rust-src, ...).
+  rust-toolchain = prev.rust-toolchain.override (old: {
+    extensions = (old.extensions or [ ]) ++ [ "rust-analyzer" ];
+  });
 })
 ```
 
@@ -97,14 +104,20 @@ Use the overlay in another flake:
 {
   inputs.kani.url = "github:model-checking/kani";
 
-  outputs = { nixpkgs, kani, ... }: {
-    # ...
-    pkgs = import nixpkgs {
-      system = "x86_64-linux";
-      overlays = [ kani.overlays.default ];
+  outputs =
+    { nixpkgs, kani, ... }:
+    let
+      pkgs = import nixpkgs {
+        system = "x86_64-linux";
+        overlays = [ kani.overlays.default ];
+      };
+    in
+    {
+      # pkgs.kaniReleases."0.67.0".kani, pkgs.kaniPackages.cbmc, ...
+      devShells.x86_64-linux.default = pkgs.mkShell {
+        packages = [ pkgs.kaniReleases.latest.kani ];
+      };
     };
-    # pkgs.kaniReleases."0.67.0".rust-toolchain, pkgs.kaniPackages.cbmc, ...
-  };
 }
 ```
 

@@ -20,11 +20,11 @@
     }:
     let
       inherit (nixpkgs) lib;
-      # The platforms Kani publishes release bundles for.
+      # The platforms Kani publishes release bundles for, except x86_64-darwin: nixpkgs dropped it
+      # in 26.11. `overlays.default` still works there with nixpkgs 26.05 (see `nix/README.md`).
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
-        "x86_64-darwin"
         "x86_64-linux"
       ];
       forAllSystems =

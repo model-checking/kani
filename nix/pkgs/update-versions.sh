@@ -8,6 +8,11 @@
 # Each release is read from its tag (`kani-<version>`), not from the working tree: after a release,
 # `main` keeps the released version in `Cargo.toml` while its toolchain moves on.
 
+# `writeShellApplication` sets `errexit`, but bash ignores it inside command substitutions (such as
+# `bundles=$(bundle_hashes ...)`) unless `inherit_errexit` is set. Without it, a failed `curl`
+# would record a release with no bundles.
+shopt -s inherit_errexit
+
 usage() {
   cat <<EOF
 Usage: update-versions [--checkout | <version>...]
@@ -129,6 +134,17 @@ for version in "${versions[@]}"; do
 
   echo "$version: $(jq -r .channel <<<"$toolchain"), CBMC ${cbmc:-none}, Kissat ${kissat:-none}"
   bundles=$(bundle_hashes "$version")
+  if [[ $bundles == "{}" ]]; then
+    echo "error: found no release bundles for Kani $version" >&2
+    exit 1
+  fi
+  # A target recorded before must not disappear, e.g. after a partial answer from GitHub.
+  lost=$(jq -r --argjson new "$bundles" --arg v "$version" \
+    '(.releases[$v].bundles // {} | keys) - ($new | keys) | join(", ")' <<<"$data")
+  if [[ -n $lost ]]; then
+    echo "error: Kani $version had bundles for $lost, which are now missing" >&2
+    exit 1
+  fi
 
   data=$(jq --arg v "$version" --argjson b "$bundles" --argjson t "$toolchain" --arg c "$cbmc" \
     --arg k "$kissat" '
