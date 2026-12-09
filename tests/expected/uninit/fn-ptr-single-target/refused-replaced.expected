@@ -1,0 +1,11 @@
+stubbed_target.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+target_with_contract.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+Verification failed for - stubbed_target
+Verification failed for - target_with_contract
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

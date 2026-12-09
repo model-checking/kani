@@ -1,0 +1,2 @@
+error: Kani does not support memory initialization checks across recursive calls.
+next(depth - 1);

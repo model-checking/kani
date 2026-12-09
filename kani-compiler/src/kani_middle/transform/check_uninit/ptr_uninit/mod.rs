@@ -22,7 +22,6 @@ use rustc_public::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
-use std::rc::Rc;
 use tracing::trace;
 use uninit_visitor::CheckUninitVisitor;
 
@@ -36,7 +35,7 @@ pub struct UninitPass {
     pub unsupported_check_type: CheckType,
     pub mem_init_fn_cache: HashMap<KaniFunction, FnDef>,
     /// Functions whose body a stub replaces.
-    pub stubbed: Rc<HashSet<FnDef>>,
+    pub stubbed: HashSet<FnDef>,
 }
 
 impl TransformPass for UninitPass {
@@ -74,7 +73,7 @@ impl TransformPass for UninitPass {
             self.safety_check_type.clone(),
             self.unsupported_check_type.clone(),
             &mut self.mem_init_fn_cache,
-            CheckUninitVisitor::new(tcx, instance, self.stubbed.clone()),
+            CheckUninitVisitor::new(tcx, instance, &self.stubbed),
         );
 
         (changed || instrumentation_added, body)

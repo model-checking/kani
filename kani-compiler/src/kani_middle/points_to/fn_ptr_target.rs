@@ -17,6 +17,7 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{Abi, ConstantKind, RigidTy, Span, Ty, TyKind};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The proven target of the calls through a function pointer in a body, by the span of the call.
@@ -25,6 +26,15 @@ use std::collections::HashMap;
 /// points-to analysis uses, and the instrumented body. Calls sharing a span have a target only if
 /// it is proven for each of them and it is the same.
 pub(crate) type FnPtrTargets = HashMap<Span, Option<Instance>>;
+
+/// The proven target of a call through a function pointer of type `func_ty` at `span`. Only a
+/// call of that type has a target, also when another call shares its span.
+pub(crate) fn fn_ptr_target(targets: &FnPtrTargets, func_ty: Ty, span: Span) -> Option<Instance> {
+    if !func_ty.kind().is_fn_ptr() {
+        return None;
+    }
+    targets.get(&span).copied().flatten()
+}
 
 /// The proven targets of the calls through a function pointer in a body.
 pub(crate) fn fn_ptr_call_targets(
@@ -44,7 +54,7 @@ pub(crate) fn fn_ptr_call_targets(
         let definitions = definitions
             .get_or_insert_with(|| LocalDefinitions::new(blocks, locals.len(), arg_count));
         let target = definitions
-            .operand_target(func, &[])
+            .operand_target(func)
             .filter(|target| receives_plain_arguments(tcx, *target, func_ty, args.len()));
         targets
             .entry(block.terminator.source_info.span)
@@ -63,6 +73,16 @@ pub(crate) fn fn_ptr_call_targets(
 /// local whose address is taken.
 struct LocalDefinitions<'a> {
     definitions: Vec<Option<Vec<&'a Rvalue>>>,
+    /// The target of each local, once resolved.
+    targets: RefCell<Vec<Resolution>>,
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Pending,
+    /// The local's target is being resolved: reaching it again means a cycle of copies.
+    InProgress,
+    Done(Option<Instance>),
 }
 
 impl<'a> LocalDefinitions<'a> {
@@ -127,16 +147,16 @@ impl<'a> LocalDefinitions<'a> {
                 assignments.push(rvalue);
             }
         }
-        LocalDefinitions { definitions }
+        let targets = RefCell::new(vec![Resolution::Pending; local_count]);
+        LocalDefinitions { definitions, targets }
     }
 
-    /// The function that `operand` points to. `visiting` holds the locals whose value is being
-    /// resolved, so that a cycle of copies resolves to no target.
-    fn operand_target(&self, operand: &Operand, visiting: &[Local]) -> Option<Instance> {
+    /// The function that `operand` points to.
+    fn operand_target(&self, operand: &Operand) -> Option<Instance> {
         match operand {
             Operand::Constant(constant) => constant_target(constant),
             Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
-                self.local_target(place.local, visiting)
+                self.local_target(place.local)
             }
             Operand::Copy(_) | Operand::Move(_) | Operand::RuntimeChecks(_) => None,
         }
@@ -144,21 +164,28 @@ impl<'a> LocalDefinitions<'a> {
 
     /// The function that every assignment to `local` points it to. A use of a local in MIR reads
     /// a value that one of its assignments wrote.
-    fn local_target(&self, local: Local, visiting: &[Local]) -> Option<Instance> {
-        let assignments = self.definitions[local].as_ref()?;
-        if visiting.contains(&local) {
-            return None;
+    ///
+    /// A local that copies itself through other locals has no target, and neither has any local
+    /// copied from it, so the result does not depend on where the resolution started.
+    fn local_target(&self, local: Local) -> Option<Instance> {
+        match self.targets.borrow()[local] {
+            Resolution::Done(target) => return target,
+            Resolution::InProgress => return None,
+            Resolution::Pending => {}
         }
-        let mut visiting = visiting.to_vec();
-        visiting.push(local);
-        let mut targets = assignments.iter().map(|rvalue| self.rvalue_target(rvalue, &visiting));
-        let first = targets.next()??;
-        targets.all(|target| target == Some(first)).then_some(first)
+        self.targets.borrow_mut()[local] = Resolution::InProgress;
+        let target = self.definitions[local].as_ref().and_then(|assignments| {
+            let mut targets = assignments.iter().map(|rvalue| self.rvalue_target(rvalue));
+            let first = targets.next()??;
+            targets.all(|target| target == Some(first)).then_some(first)
+        });
+        self.targets.borrow_mut()[local] = Resolution::Done(target);
+        target
     }
 
-    fn rvalue_target(&self, rvalue: &Rvalue, visiting: &[Local]) -> Option<Instance> {
+    fn rvalue_target(&self, rvalue: &Rvalue) -> Option<Instance> {
         match rvalue {
-            Rvalue::Use(operand, _) => self.operand_target(operand, visiting),
+            Rvalue::Use(operand, _) => self.operand_target(operand),
             Rvalue::Cast(
                 CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_)),
                 Operand::Constant(item),

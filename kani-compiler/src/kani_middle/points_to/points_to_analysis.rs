@@ -27,7 +27,7 @@
 use crate::{
     intrinsics::Intrinsic,
     kani_middle::{
-        points_to::{FnPtrTargets, MemLoc, PointsToGraph, fn_ptr_call_targets},
+        points_to::{FnPtrTargets, MemLoc, PointsToGraph, fn_ptr_call_targets, fn_ptr_target},
         reachability::CallGraph,
         transform::{RustcInternalMir, instance_body, is_adt_constructor},
     },
@@ -57,6 +57,15 @@ type CalleeBody<'tcx> = (Rc<Body<'tcx>>, Rc<FnPtrTargets>);
 
 /// Constructor bodies loaded during one points-to analysis run.
 type CtorBodies<'tcx> = RefCell<HashMap<StableInstance, CalleeBody<'tcx>>>;
+
+/// The state that the analysis of every function in one points-to analysis run shares.
+#[derive(Clone, Copy)]
+struct RunContext<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    call_graph: &'a CallGraph,
+    active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
+    ctor_bodies: &'a CtorBodies<'tcx>,
+}
 
 /// Main points-to analysis object.
 struct PointsToAnalysis<'a, 'tcx> {
@@ -100,28 +109,23 @@ pub fn run_points_to_analysis<'tcx>(
     PointsToAnalysis::run(
         &internal_body,
         &fn_ptr_targets,
-        tcx,
         internal_instance,
-        call_graph,
         PointsToGraph::empty(),
-        &active_calls,
-        &ctor_bodies,
+        RunContext { tcx, call_graph, active_calls: &active_calls, ctor_bodies: &ctor_bodies },
     )
 }
 
 impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
     /// Perform the analysis on a body, outputting the graph containing aliasing information of the
     /// body itself and any body reachable from it.
-    pub fn run(
+    fn run(
         body: &'a Body<'tcx>,
         fn_ptr_targets: &'a FnPtrTargets,
-        tcx: TyCtxt<'tcx>,
         instance: Instance<'tcx>,
-        call_graph: &'a CallGraph,
         initial_graph: PointsToGraph<'tcx>,
-        active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
-        ctor_bodies: &'a CtorBodies<'tcx>,
+        context: RunContext<'a, 'tcx>,
     ) -> PointsToGraph<'tcx> {
+        let RunContext { tcx, call_graph, active_calls, ctor_bodies } = context;
         active_calls.borrow_mut().insert(instance);
         let analysis = Self {
             active_calls,
@@ -234,9 +238,10 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
             let func_ty = rustc_internal::stable(func.ty(self.body, self.tcx));
             // Instrumentation stops execution at unsupported calls before their effects occur.
             // A call through a function pointer with a proven target calls that target.
-            let Ok(callee) = resolve_callee(self.tcx, func_ty)
-                .or_else(|reason| self.fn_ptr_target(func_ty, terminator).ok_or(reason))
-            else {
+            let Ok(callee) = resolve_callee(self.tcx, func_ty).or_else(|reason| {
+                let span = rustc_internal::stable(terminator.source_info.span);
+                fn_ptr_target(self.fn_ptr_targets, func_ty, span).ok_or(reason)
+            }) else {
                 return;
             };
             let instance = rustc_internal::internal(self.tcx, callee);
@@ -506,20 +511,6 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
     }
 
-    /// The proven target of a call through a function pointer, as for the instrumentation of the
-    /// same call (see `fn_ptr_call_targets`).
-    fn fn_ptr_target(
-        &self,
-        func_ty: StableTy,
-        terminator: &Terminator<'tcx>,
-    ) -> Option<StableInstance> {
-        if !func_ty.kind().is_fn_ptr() {
-            return None;
-        }
-        let span = rustc_internal::stable(terminator.source_info.span);
-        self.fn_ptr_targets.get(&span).copied().flatten()
-    }
-
     /// Load a regular callee's internal MIR. A constructor's body is loaded at most once per
     /// analysis run.
     fn callee_internal_body(
@@ -610,12 +601,14 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         let new_result = PointsToAnalysis::run(
             new_body,
             fn_ptr_targets,
-            self.tcx,
             instance,
-            self.call_graph,
             initial_graph,
-            self.active_calls,
-            self.ctor_bodies,
+            RunContext {
+                tcx: self.tcx,
+                call_graph: self.call_graph,
+                active_calls: self.active_calls,
+                ctor_bodies: self.ctor_bodies,
+            },
         );
         // Merge the results into the current state.
         state.join(&new_result);

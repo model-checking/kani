@@ -51,6 +51,15 @@ fn add(a: u8, b: u8) -> u8 {
     a.wrapping_add(b)
 }
 
+// The copy intrinsic initializes the destination and creates an analysis target.
+#[inline(never)]
+fn seed() {
+    let source = 7u8;
+    let mut destination = 0u8;
+    unsafe { std::ptr::copy_nonoverlapping(&source, &mut destination, 1) };
+    assert!(destination == source);
+}
+
 #[kani::proof]
 fn local_reify_initialized() {
     let mut value: u128 = 0;
@@ -98,4 +107,12 @@ fn plain_call() {
 fn two_arguments() {
     let function: fn(u8, u8) -> u8 = add;
     assert!(function(1, 2) == 3);
+}
+
+/// The target is a constructor from another crate, whose body Kani builds.
+#[kani::proof]
+fn constructor_target() {
+    seed();
+    let wrap: fn(u8) -> Option<u8> = Some;
+    assert!(wrap(1) == Some(1));
 }
