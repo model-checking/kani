@@ -27,7 +27,7 @@
 use crate::{
     intrinsics::Intrinsic,
     kani_middle::{
-        points_to::{MemLoc, PointsToGraph},
+        points_to::{FnPtrTargets, MemLoc, PointsToGraph, fn_ptr_call_targets},
         reachability::CallGraph,
         transform::{RustcInternalMir, instance_body, is_adt_constructor},
     },
@@ -51,8 +51,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// Constructor bodies loaded during one points-to analysis run, converted to internal MIR.
-type CtorBodies<'tcx> = RefCell<HashMap<StableInstance, Rc<Body<'tcx>>>>;
+/// A callee's body converted to internal MIR, with the proven targets of its calls through
+/// function pointers.
+type CalleeBody<'tcx> = (Rc<Body<'tcx>>, Rc<FnPtrTargets>);
+
+/// Constructor bodies loaded during one points-to analysis run.
+type CtorBodies<'tcx> = RefCell<HashMap<StableInstance, CalleeBody<'tcx>>>;
 
 /// Main points-to analysis object.
 struct PointsToAnalysis<'a, 'tcx> {
@@ -64,6 +68,9 @@ struct PointsToAnalysis<'a, 'tcx> {
     ctor_bodies: &'a CtorBodies<'tcx>,
     instance: Instance<'tcx>,
     body: &'a Body<'tcx>,
+    /// The targets of calls through function pointers in `body` that the instrumentation may
+    /// follow (see `fn_ptr_call_targets`).
+    fn_ptr_targets: &'a FnPtrTargets,
     tcx: TyCtxt<'tcx>,
     /// This will be used in the future to resolve function pointer and vtable calls. Currently, we
     /// can resolve call graph edges just by looking at the terminators and erroring if we can't
@@ -86,10 +93,13 @@ pub fn run_points_to_analysis<'tcx>(
     // conversion.
     let internal_instance = rustc_internal::internal(tcx, instance);
     let internal_body = body.internal_mir(tcx);
+    let fn_ptr_targets =
+        fn_ptr_call_targets(tcx, &body.blocks, body.locals(), body.arg_locals().len());
     let active_calls = RefCell::new(HashSet::new());
     let ctor_bodies = RefCell::new(HashMap::new());
     PointsToAnalysis::run(
         &internal_body,
+        &fn_ptr_targets,
         tcx,
         internal_instance,
         call_graph,
@@ -104,6 +114,7 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
     /// body itself and any body reachable from it.
     pub fn run(
         body: &'a Body<'tcx>,
+        fn_ptr_targets: &'a FnPtrTargets,
         tcx: TyCtxt<'tcx>,
         instance: Instance<'tcx>,
         call_graph: &'a CallGraph,
@@ -112,8 +123,16 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
         ctor_bodies: &'a CtorBodies<'tcx>,
     ) -> PointsToGraph<'tcx> {
         active_calls.borrow_mut().insert(instance);
-        let analysis =
-            Self { active_calls, ctor_bodies, body, tcx, instance, call_graph, initial_graph };
+        let analysis = Self {
+            active_calls,
+            ctor_bodies,
+            body,
+            fn_ptr_targets,
+            tcx,
+            instance,
+            call_graph,
+            initial_graph,
+        };
         // This creates a fixpoint solver using the initial graph, the body, and extra information
         // and solves the dataflow problem, producing the cursor, which contains dataflow state for
         // each instruction in the body.
@@ -212,9 +231,11 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
         location: Location,
     ) {
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
+            let func_ty = rustc_internal::stable(func.ty(self.body, self.tcx));
             // Instrumentation stops execution at unsupported calls before their effects occur.
-            let Ok(callee) =
-                resolve_callee(self.tcx, rustc_internal::stable(func.ty(self.body, self.tcx)))
+            // A call through a function pointer with a proven target calls that target.
+            let Ok(callee) = resolve_callee(self.tcx, func_ty)
+                .or_else(|reason| self.fn_ptr_target(func_ty, terminator).ok_or(reason))
             else {
                 return;
             };
@@ -347,7 +368,9 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                         }
                     } else {
                         // Otherwise, handle this as a regular function call.
-                        let Some(body) = self.callee_internal_body(callee, instance) else {
+                        let Some((body, fn_ptr_targets)) =
+                            self.callee_internal_body(callee, instance)
+                        else {
                             // If MIR availability and loading ever disagree, stop before
                             // analyzing the caller without the callee's memory effects.
                             self.tcx.dcx().span_fatal(
@@ -362,7 +385,14 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                             );
                             self.tcx.dcx().abort_if_errors();
                         }
-                        self.apply_regular_call_effect(state, instance, &body, args, destination);
+                        self.apply_regular_call_effect(
+                            state,
+                            instance,
+                            &body,
+                            &fn_ptr_targets,
+                            args,
+                            destination,
+                        );
                     }
                 }
             }
@@ -476,18 +506,34 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
     }
 
+    /// The proven target of a call through a function pointer, as for the instrumentation of the
+    /// same call (see `fn_ptr_call_targets`).
+    fn fn_ptr_target(
+        &self,
+        func_ty: StableTy,
+        terminator: &Terminator<'tcx>,
+    ) -> Option<StableInstance> {
+        if !func_ty.kind().is_fn_ptr() {
+            return None;
+        }
+        let span = rustc_internal::stable(terminator.source_info.span);
+        self.fn_ptr_targets.get(&span).copied().flatten()
+    }
+
     /// Load a regular callee's internal MIR. A constructor's body is loaded at most once per
     /// analysis run.
     fn callee_internal_body(
         &self,
         callee: StableInstance,
         instance: Instance<'tcx>,
-    ) -> Option<Rc<Body<'tcx>>> {
+    ) -> Option<CalleeBody<'tcx>> {
         if let Some(body) = self.ctor_bodies.borrow().get(&callee) {
             return Some(body.clone());
         }
         let body = instance_body(self.tcx, callee)?;
-        let body = Rc::new(body.internal_mir(self.tcx));
+        let fn_ptr_targets =
+            fn_ptr_call_targets(self.tcx, &body.blocks, body.locals(), body.arg_locals().len());
+        let body = (Rc::new(body.internal_mir(self.tcx)), Rc::new(fn_ptr_targets));
         if is_adt_constructor(self.tcx, instance.def_id()) {
             self.ctor_bodies.borrow_mut().insert(callee, body.clone());
         }
@@ -500,6 +546,7 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         state: &mut PointsToGraph<'tcx>,
         instance: Instance<'tcx>,
         new_body: &Body<'tcx>,
+        fn_ptr_targets: &FnPtrTargets,
         args: &[Spanned<Operand<'tcx>>],
         destination: &Place<'tcx>,
     ) {
@@ -562,6 +609,7 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         // Run the analysis.
         let new_result = PointsToAnalysis::run(
             new_body,
+            fn_ptr_targets,
             self.tcx,
             instance,
             self.call_graph,

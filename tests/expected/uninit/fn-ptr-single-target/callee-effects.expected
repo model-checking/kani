@@ -1,0 +1,11 @@
+read_own.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+returned_alias_late_read.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+Verification failed for - callee_reads_own
+Verification failed for - returned_alias_late_read
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

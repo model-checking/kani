@@ -37,6 +37,7 @@ use rustc_public::rustc_internal;
 use rustc_span::def_id::DefId;
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::rc::Rc;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
 pub use internal_mir::RustcInternalMir;
@@ -157,6 +158,7 @@ impl BodyTransformation {
                 safety_check_type: CheckType::new_safety_check_assert_no_assume(queries),
                 unsupported_check_type: unsupported_check_type.clone(),
                 mem_init_fn_cache: queries.kani_functions().clone(),
+                stubbed: Rc::new(unit.stubs.keys().copied().collect()),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));

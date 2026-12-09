@@ -1,0 +1,11 @@
+closure_const.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+closure_local.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+Verification failed for - closure_const
+Verification failed for - closure_local
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
