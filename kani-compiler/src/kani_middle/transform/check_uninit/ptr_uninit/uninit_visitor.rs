@@ -43,6 +43,13 @@ pub struct CheckUninitVisitor<'tcx> {
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
     current_target: InitRelevantInstruction,
+    /// While visiting the place `P` of `&raw const P` or `&raw mut P`: the index in `P`'s
+    /// projection from which on its elements only compute an address, which is the index of its
+    /// last dereference, or 0 if it has none. Taking the address of `P` reads none of the memory
+    /// that these elements reach, so `visit_place` must not check it. A dereference before the
+    /// last one, as in `&raw const (*(*pp).f)`, reads the pointer it goes through, and that read
+    /// is still checked.
+    address_only_from: Option<usize>,
 }
 
 impl TargetFinder for CheckUninitVisitor<'_> {
@@ -108,6 +115,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
             locals: vec![],
             box_pointers: HashSet::new(),
             targets: vec![],
+            address_only_from: None,
             current_target: InitRelevantInstruction {
                 source: SourceInstruction::Statement { idx: 0, bb: 0 },
                 before_instruction: vec![],
@@ -118,6 +126,34 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
 
     fn push_target(&mut self, source_op: MemoryInitOp) {
         self.current_target.push_operation(source_op);
+    }
+
+    /// Whether the projection element at `idx` of the place being visited only computes an address
+    /// (see `address_only_from`).
+    fn is_address_only(&self, idx: usize) -> bool {
+        self.address_only_from.is_some_and(|from| idx >= from)
+    }
+
+    /// Whether the last dereference in `place` goes through a raw pointer that is not read out of
+    /// a `Box`, as in `(*p).f` for `p: *const S`: the address of `place` then lies in memory whose
+    /// initialization is already tracked.
+    fn is_address_through_raw_ptr(&self, place: &Place) -> bool {
+        let Some(idx) = place.projection.iter().rposition(|elem| *elem == ProjectionElem::Deref)
+        else {
+            return false;
+        };
+        let ptr = Place { local: place.local, projection: place.projection[..idx].to_vec() };
+        let ptr_ty = ptr.ty(&self.locals).unwrap();
+        ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) && !self.is_inside_box(&ptr)
+    }
+
+    /// Whether `place` is a union or lies in one, as `u.b` does: the state of a union's bytes is
+    /// tracked, so marking memory in it initialized would overwrite that state.
+    fn is_in_union(&self, place: &Place) -> bool {
+        (0..=place.projection.len()).any(|len| {
+            let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
+            prefix.ty(&self.locals).unwrap().kind().is_union()
+        })
     }
 
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
@@ -502,8 +538,13 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                     }
                 }
                 // Check whether Rvalue creates a new initialized pointer previously not captured inside shadow memory.
+                // `&raw const (*p).f` for a raw pointer `p` creates no such pointer: the memory
+                // behind `p` is tracked already, and marking it initialized would hide reads of
+                // uninitialized memory through the new pointer.
                 if place.ty(&self.locals).unwrap().kind().is_raw_ptr()
-                    && let Rvalue::AddressOf(..) = rvalue
+                    && let Rvalue::AddressOf(_, borrowed) = rvalue
+                    && !self.is_address_through_raw_ptr(borrowed)
+                    && !self.is_in_union(borrowed)
                 {
                     self.push_target(MemoryInitOp::Set {
                         operand: Operand::Copy(place.clone()),
@@ -849,7 +890,10 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             match elem {
                 ProjectionElem::Deref => {
                     let ptr_ty = intermediate_place.ty(&self.locals).unwrap();
-                    if ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) {
+                    if ptr_ty.kind().is_raw_ptr()
+                        && !points_to_trait_object(ptr_ty)
+                        && !self.is_address_only(idx)
+                    {
                         self.push_target(MemoryInitOp::Check {
                             operand: Operand::Copy(intermediate_place.clone()),
                         });
@@ -861,6 +905,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 ProjectionElem::Field(_, _) => {
                     if intermediate_place.ty(&self.locals).unwrap().kind().is_union()
                         && !ptx.is_mutating()
+                        && !self.is_address_only(idx)
                     {
                         // Accessing a place inside the union, need to check if it is initialized.
                         // This works the same through a pointer (`(*ptr).field`): the check is on
@@ -1031,7 +1076,19 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 _ => {}
             }
         };
-        self.super_rvalue(rvalue, location);
+        if let Rvalue::AddressOf(_, place) = rvalue {
+            self.address_only_from = Some(
+                place
+                    .projection
+                    .iter()
+                    .rposition(|elem| *elem == ProjectionElem::Deref)
+                    .unwrap_or(0),
+            );
+            self.super_rvalue(rvalue, location);
+            self.address_only_from = None;
+        } else {
+            self.super_rvalue(rvalue, location);
+        }
     }
 }
 
