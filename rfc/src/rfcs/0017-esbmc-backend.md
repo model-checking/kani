@@ -47,23 +47,36 @@ VERIFICATION:- FAILED
 Verification failed for - main
 ```
 
-Harnesses with an unwinding bound (`#[kani::unwind]`, `--default-unwind`) are checked up to that bound, as with CBMC. Harnesses without one are checked by k-induction. A run that ends without a verdict (timeout, crash, a construct ESBMC cannot read) is reported as a failure. Extra ESBMC options go through `--esbmc-args`.
+Harnesses with an unwinding bound (`#[kani::unwind]`, `--default-unwind`) are checked up to that bound, as with CBMC. Harnesses without one are checked by k-induction. A bound of zero is rejected, since the two tools need not read it the same way.
 
-The following are rejected with `-Z esbmc`: `--cbmc-args`, `-Z lean`, `--concrete-playback`, `--coverage`, `--extra-pointer-checks`, and `--solver` with anything other than `bitwuzla`, `z3` or `cvc5`. `modifies` clauses are not enforced.
+A harness succeeds only if ESBMC exits normally and its final verdict is success. Anything else (timeout, crash, a construct ESBMC cannot read) is reported as a failure.
+
+The solver is chosen as with CBMC: `--solver` takes precedence over `#[kani::solver]`. Only `bitwuzla`, `z3` and `cvc5` are accepted from either, and a harness with neither uses ESBMC's default.
+
+`--esbmc-args` passes extra options to ESBMC. Options that change the entry point (`--function`) or weaken what Kani asked for (the checks performed or the unwinding bound) are rejected.
+
+The following options are rejected with `-Z esbmc`: `--cbmc-args`, `-Z lean`, `-Z loop-contracts`, `--concrete-playback`, `--coverage`, `--extra-pointer-checks`, `--sarif` and `--export-json`.
+
+A verdict alone is not enough for some harnesses, so the first version reports them as failures, with a message saying they are unsupported:
+
+- `#[kani::should_panic]`: Kani must tell an expected panic from any other failure.
+- `kani::cover!`: Kani must report whether each cover property is satisfied.
+- `#[kani::proof_for_contract]` and `#[kani::stub_verified]`: ESBMC does not enforce `modifies` clauses, so a contract could be proved for a function that writes outside its write set and then assumed by its callers.
 
 ## Software Design
 
 Only `kani-driver` changes. `kani-compiler` and the goto binary it emits are untouched, so both backends verify the same model.
 
-- **Flag and options.** A new `UnstableFeature::Esbmc` and an `--esbmc-args` pass-through. `args::validate` rejects the options listed in User Experience, so none of them is silently ignored.
+- **Flag and options.** A new `UnstableFeature::Esbmc` and an `--esbmc-args` pass-through. `args::validate` rejects the options listed in User Experience, so none of them is silently ignored. Unsupported harnesses and solver attributes are checked per harness.
 - **Instrumentation.** The `goto-instrument` passes are shared with the CBMC path, except `--add-library`. ESBMC supplies its own models for the C library and CPROVER built-ins, and CBMC's library uses constructs ESBMC does not read.
-- **Invocation.** A new `call_esbmc.rs` runs `esbmc --binary <harness>.out`. It passes `--force-malloc-success` to match Kani's `--no-malloc-may-fail`, and maps `--unwind`, unwinding checks, the harness timeout and the SMT solver. It does not pass `--function`: that would skip `__CPROVER_initialize`, leaving every `static` uninitialized.
-- **Results.** ESBMC's verdict is mapped onto `VerificationResult`. Any run without a verdict (crash, timeout, unreadable construct) becomes a failure, never a success. Until the driver reads ESBMC's property table, assertion reachability checks are turned off under `-Z esbmc`, since they would otherwise show up as failures.
+- **Invocation.** A new `call_esbmc.rs` runs `esbmc --binary <harness>.out`. It passes `--force-malloc-success` to match Kani's `--no-malloc-may-fail`, and maps `--unwind`, unwinding checks, the harness timeout and the SMT solver. It does not pass `--function`, and does not let `--esbmc-args` add it: that would skip `__CPROVER_initialize`, leaving every `static` uninitialized.
+- **Results.** ESBMC's verdict is mapped onto `VerificationResult`. Success requires both a zero exit status and a final success verdict; matching the verdict text anywhere in the output is not enough. Every other run (crash, timeout, unreadable construct) becomes a failure. Until the driver reads ESBMC's property table, assertion reachability checks are turned off under `-Z esbmc`, since they would otherwise show up as failures.
 - **Version check.** `kani-dependencies` gains `ESBMC_VERSION`, and the driver compares it against `esbmc --version` before running.
 
 Corner cases:
 
-- Kani leaves some checks to the checker, for example the zero check on `ctlz_nonzero`. ESBMC must add the same checks, or those harnesses pass when they should fail (see Open questions).
+- Kani leaves some checks to the checker, for example the zero check on `ctlz_nonzero`. ESBMC must add the same checks, or those harnesses pass when they should fail (see Open questions). The minimum ESBMC version must include these checks.
+- The proof-of-concept results include a dangling read that CBMC reports and ESBMC misses. Until ESBMC detects it, a success under `-Z esbmc` is weaker than one under CBMC for this class of bug.
 - Kani stubs undefined functions with an "unreachable" assertion. That stub also replaces libm functions ESBMC could model itself, such as `ceil` and `fmax`, so the stub needs an exception list under `-Z esbmc`.
 
 ## Rationale and alternatives
@@ -87,5 +100,6 @@ Corner cases:
 ## Out of scope / Future Improvements
 
 - Property table, counterexamples and `--concrete-playback`.
+- `#[kani::should_panic]`, `kani::cover!` and function contracts.
 - `--coverage` and `modifies` clauses.
 - Running both backends on one harness and combining the verdicts.
