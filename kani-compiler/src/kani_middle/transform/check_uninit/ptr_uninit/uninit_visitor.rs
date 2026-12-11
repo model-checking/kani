@@ -147,6 +147,15 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
         ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) && !self.is_inside_box(&ptr)
     }
 
+    /// Whether `place` is a union or lies in one, as `u.b` does: the state of a union's bytes is
+    /// tracked, so marking memory in it initialized would overwrite that state.
+    fn is_in_union(&self, place: &Place) -> bool {
+        (0..=place.projection.len()).any(|len| {
+            let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
+            prefix.ty(&self.locals).unwrap().kind().is_union()
+        })
+    }
+
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
     /// ever holds one (MIR dereferences `*b` as `*(b.0 as *const T)`, possibly via a temporary).
     fn is_inside_box(&self, place: &Place) -> bool {
@@ -535,6 +544,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 if place.ty(&self.locals).unwrap().kind().is_raw_ptr()
                     && let Rvalue::AddressOf(_, borrowed) = rvalue
                     && !self.is_address_through_raw_ptr(borrowed)
+                    && !self.is_in_union(borrowed)
                 {
                     self.push_target(MemoryInitOp::Set {
                         operand: Operand::Copy(place.clone()),

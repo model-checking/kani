@@ -47,3 +47,31 @@ fn addr_of_through_uninit_pointer() {
         dealloc(pp as *mut u8, layout);
     }
 }
+
+union Small {
+    a: u8,
+    b: u32,
+}
+
+/// Only `u.a` is initialized, so reading `u.b` through a pointer to it reads three uninitialized
+/// bytes. Taking the address must not mark them initialized.
+#[kani::proof]
+fn read_uninit_local_union_field_through_addr_of() {
+    let u = Small { a: 1 };
+    let q: *const u32 = &raw const u.b;
+    let _v = unsafe { *q }; // ~ERROR: three bytes of `u.b` are uninitialized.
+}
+
+#[allow(dead_code)]
+struct Holder {
+    x: u16,
+    u: Small,
+}
+
+/// The same, with the union in a field of a local struct.
+#[kani::proof]
+fn read_uninit_nested_union_field_through_addr_of() {
+    let s = Holder { x: 0, u: Small { a: 1 } };
+    let q: *const u32 = &raw const s.u.b;
+    let _v = unsafe { *q }; // ~ERROR: three bytes of `s.u.b` are uninitialized.
+}

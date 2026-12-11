@@ -67,3 +67,10 @@ fn addr_of_local_uninit_union_field() {
         assert!((*q)[3] == 4);
     }
 }
+
+#[kani::proof]
+fn addr_of_initialized_local_union_field() {
+    let u = U { a: 0x0403_0201 };
+    let q: *const [u8; 4] = &raw const u.b;
+    assert!(unsafe { *q } == 0x0403_0201u32.to_ne_bytes());
+}
