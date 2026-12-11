@@ -1,0 +1,12 @@
+Checking harness dealloc_one_of_two...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness box_freed_as_other_alignment...
+Failed Checks: rust_dealloc must be called with the alignment the memory was allocated with
+
+Checking harness dealloc_wrong_alignment...
+Failed Checks: rust_dealloc must be called with the alignment the memory was allocated with
+
+Verification failed for - box_freed_as_other_alignment
+Verification failed for - dealloc_wrong_alignment
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
