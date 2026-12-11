@@ -1,0 +1,50 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Nix CI
+permissions:
+  contents: read
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+jobs:
+  nix-check:
+    name: Nix check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: ./.github/actions/setup
+        with:
+          os: ${{ matrix.os }}
+          package_manager: 'nix'
+
+      - name: Check Charon input matches the submodule revision
+        run: |
+          flake_rev=$(nix eval --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.charon.rev')
+          submodule_rev=$(git rev-parse --verify HEAD:charon)
+          if [[ "$flake_rev" != "$submodule_rev" ]]; then
+            echo "::error::Charon revision mismatch: inputs.charon.rev=$flake_rev, submodule=$submodule_rev"
+            exit 1
+          fi
+
+      - name: Check flake and build baselines
+        run: nix flake check --no-update-lock-file --keep-going -L
+
+      - name: Rebuild and compare outputs byte for byte
+        run: |
+          system=$(nix eval --raw --impure --expr 'builtins.currentSystem')
+          nix build --no-update-lock-file --no-link --rebuild --keep-going -L \
+            .#kani ".#checks.$system.kani-llbc"

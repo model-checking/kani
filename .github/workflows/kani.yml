@@ -21,6 +21,11 @@ jobs:
     strategy:
       matrix:
         os: [macos-15-intel, ubuntu-22.04, ubuntu-24.04, macos-15, ubuntu-24.04-arm]
+        package_manager: ['system']
+        include:
+          - { os: ubuntu-26.04, package_manager: 'nix' }
+          - { os: ubuntu-26.04-arm, package_manager: 'nix' }
+          - { os: macos-26, package_manager: 'nix' }
     steps:
       - name: Checkout Kani
         uses: actions/checkout@v6
@@ -29,9 +34,15 @@ jobs:
         uses: ./.github/actions/setup
         with:
           os: ${{ matrix.os }}
+          package_manager: ${{ matrix.package_manager }}
 
       - name: Execute Kani regression
+        if: matrix.package_manager == 'system'
         run: ./scripts/kani-regression.sh
+
+      - name: Execute Kani regression
+        if: matrix.package_manager == 'nix'
+        run: nix develop --ignore-environment --command -- ./scripts/kani-regression.sh
 
   benchcomp-tests:
     runs-on: ubuntu-24.04
@@ -91,9 +102,17 @@ jobs:
           RUST_TEST_THREADS: 1
 
   llbc-regression:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
+        package_manager: ['system']
+        include:
+          - { os: ubuntu-26.04, package_manager: 'nix' }
+          - { os: ubuntu-26.04-arm, package_manager: 'nix' }
+          - { os: macos-26, package_manager: 'nix' }
     steps:
       - name: Checkout Kani
         uses: actions/checkout@v6
@@ -101,13 +120,16 @@ jobs:
       - name: Setup Kani Dependencies
         uses: ./.github/actions/setup
         with:
-          os: ubuntu-24.04
+          os: ${{ matrix.os }}
+          package_manager: ${{ matrix.package_manager }}
 
-      - name: Build Kani with Charon
-        run: cargo build-dev -- --features cprover --features llbc
-
-      - name: Run tests
+      - name: Execute Kani LLBC regression
+        if: matrix.package_manager == 'system'
         run: ./scripts/kani-llbc-regression.sh
+
+      - name: Execute Kani LLBC regression
+        if: matrix.package_manager == 'nix'
+        run: nix develop --ignore-environment --command -- ./scripts/kani-llbc-regression.sh
 
   documentation:
     runs-on: ubuntu-24.04
