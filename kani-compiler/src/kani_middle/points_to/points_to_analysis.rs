@@ -45,7 +45,10 @@ use rustc_public::mir::{
     mono::{Instance as StableInstance, InstanceKind as StableInstanceKind},
 };
 use rustc_public::rustc_internal;
-use rustc_public::ty::{RigidTy as StableRigidTy, Ty as StableTy, TyKind as StableTyKind};
+use rustc_public::ty::{
+    Abi as StableAbi, FnSig as StableFnSig, RigidTy as StableRigidTy, Ty as StableTy,
+    TyKind as StableTyKind,
+};
 use rustc_span::Spanned;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -212,10 +215,34 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
         location: Location,
     ) {
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
+            let func_ty = rustc_internal::stable(func.ty(self.body, self.tcx));
             // Instrumentation stops execution at unsupported calls before their effects occur.
-            let Ok(callee) =
-                resolve_callee(self.tcx, rustc_internal::stable(func.ty(self.body, self.tcx)))
-            else {
+            let Ok(callee) = resolve_callee(self.tcx, func_ty) else {
+                // A call through a function pointer has the effects of any function it may call
+                // (`fn_ptr_callees`). The instrumentation reports it as unsupported if the
+                // analysis cannot follow one of them.
+                if let StableTyKind::RigidTy(StableRigidTy::FnPtr(sig)) = func_ty.kind()
+                    && let Some(callees) = fn_ptr_callees(self.tcx, self.call_graph, &sig.value)
+                {
+                    for callee in callees {
+                        let instance = rustc_internal::internal(self.tcx, callee);
+                        let Some(body) = self.callee_internal_body(callee, instance) else {
+                            // `fn_ptr_callees` only returns functions with a body.
+                            self.tcx.dcx().span_fatal(
+                                terminator.source_info.span,
+                                bodyless_call_reason(callee),
+                            );
+                        };
+                        if self.active_calls.borrow().contains(&instance) {
+                            self.tcx.dcx().span_err(
+                                terminator.source_info.span,
+                                "Kani does not support memory initialization checks across recursive calls.",
+                            );
+                            self.tcx.dcx().abort_if_errors();
+                        }
+                        self.apply_regular_call_effect(state, instance, &body, args, destination);
+                    }
+                }
                 return;
             };
             let instance = rustc_internal::internal(self.tcx, callee);
@@ -379,6 +406,44 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     }
 }
 
+/// The functions that a call through a function pointer of signature `sig` may call: the
+/// functions whose address the reachable code takes (`CallGraph::fn_ptr_targets`), with as many
+/// parameters as `sig`. `None` if the analysis cannot follow the call, because
+/// - the function pointer is not of the Rust ABI or is variadic, so it may point to a function
+///   that foreign code created the pointer to; or
+/// - the reachable code takes the address of a shim, such as the one a closure coerced to a
+///   function pointer is called through, which does not take the call's arguments as its
+///   parameters in order, and whose number of parameters is not the number of arguments of the
+///   calls that reach it; or
+/// - the reachable code takes the address of a foreign function, such as `memcpy`, whose effect on
+///   memory Kani does not model: Kani assumes that a direct call to one has none, but reports a
+///   call through a function pointer that may reach one as unsupported; or
+/// - one of the functions is one whose call Kani does not support (`check_callee`).
+pub fn fn_ptr_callees(
+    tcx: TyCtxt,
+    call_graph: &CallGraph,
+    sig: &StableFnSig,
+) -> Option<Vec<StableInstance>> {
+    if sig.abi != StableAbi::Rust || sig.c_variadic {
+        return None;
+    }
+    let arg_count = sig.inputs().len();
+    let mut callees = vec![];
+    for &instance in call_graph.fn_ptr_targets() {
+        if instance.kind != StableInstanceKind::Item
+            || instance.is_foreign_item()
+            || tcx.is_closure_like(rustc_internal::internal(tcx, instance).def_id())
+        {
+            return None;
+        }
+        if instance.fn_abi().ok()?.args.len() == arg_count {
+            check_callee(tcx, instance).ok()?;
+            callees.push(instance);
+        }
+    }
+    Some(callees)
+}
+
 /// Resolve a supported direct callee without loading its body.
 pub(crate) fn resolve_callee(tcx: TyCtxt, func_ty: StableTy) -> Result<StableInstance, String> {
     let StableTyKind::RigidTy(StableRigidTy::FnDef(def, args)) = func_ty.kind() else {
@@ -387,6 +452,11 @@ pub(crate) fn resolve_callee(tcx: TyCtxt, func_ty: StableTy) -> Result<StableIns
     let instance = StableInstance::resolve(def, &args).map_err(|err| {
         format!("Kani could not resolve function item `{func_ty:?}` for memory initialization checks: {err:?}.")
     })?;
+    check_callee(tcx, instance)
+}
+
+/// `instance`, if Kani supports calls to it, without loading its body; otherwise why not.
+fn check_callee(tcx: TyCtxt, instance: StableInstance) -> Result<StableInstance, String> {
     let reason = match instance.kind {
         // rustc generates MIR for shims even when their definitions have no item body.
         StableInstanceKind::Intrinsic | StableInstanceKind::Shim => return Ok(instance),

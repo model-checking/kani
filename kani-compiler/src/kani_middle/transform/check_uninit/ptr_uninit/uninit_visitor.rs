@@ -661,7 +661,18 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 let instance = match resolve_callee(self.tcx, func.ty(&self.locals).unwrap()) {
                     Ok(instance) => instance,
                     Err(reason) => {
-                        self.push_target(MemoryInitOp::Unsupported { reason });
+                        // A call through a function pointer needs its callee only to pass the
+                        // state of the unions in its arguments and its result: the callee's body
+                        // is instrumented on its own, and the state of memory is global. The
+                        // delayed-UB pass, which sees the whole call graph, reports the calls
+                        // through function pointers that may reach a function whose effect Kani
+                        // cannot follow, such as a foreign one (`points_to::fn_ptr_callees`).
+                        let carries_unions =
+                            args.iter().any(|arg| has_union_bytes(arg.ty(&self.locals).unwrap()))
+                                || has_union_bytes(destination.ty(&self.locals).unwrap());
+                        if !is_fn_ptr(func.ty(&self.locals).unwrap()) || carries_unions {
+                            self.push_target(MemoryInitOp::Unsupported { reason });
+                        }
                         // Publish entry loads and operand checks through the terminator epilogue.
                         break 'call;
                     }
@@ -1271,6 +1282,11 @@ fn box_pointer_locals(body: &MutableBody, locals: &[LocalDecl]) -> HashSet<Local
     }
     candidates.retain(|local| !disqualified.contains(local));
     candidates
+}
+
+/// Whether `ty` is a function pointer.
+fn is_fn_ptr(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::RigidTy(RigidTy::FnPtr(_)))
 }
 
 /// Whether `ptr_ty` is a pointer or reference to a trait object.

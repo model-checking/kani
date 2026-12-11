@@ -88,10 +88,12 @@ impl GlobalPass for DelayedUbPass {
             })
             .collect();
 
-        // Only perform this analysis if there is something to analyze.
+        // Only perform this analysis if there is something to analyze. The instrumentation below
+        // still runs without targets: it reports the calls through function pointers that Kani
+        // does not support (`InstrumentationVisitor`), which the local pass accepts.
+        let mut analysis_targets = HashSet::new();
+        let mut global_points_to_graph = PointsToGraph::empty();
         if !targets.is_empty() {
-            let mut analysis_targets = HashSet::new();
-            let mut global_points_to_graph = PointsToGraph::empty();
             // Analyze aliasing for every harness.
             for entry_item in starting_items {
                 // Convert each entry function into instance, if possible.
@@ -117,33 +119,34 @@ impl GlobalPass for DelayedUbPass {
             if tcx.sess.opts.output_types.contains_key(&OutputType::Mir) {
                 global_points_to_graph.dump("points-to.dot");
             }
+        }
 
-            // Instrument each instance based on the final targets we found.
-            for instance in instances {
-                // Retrieve the body with all local instrumentation passes applied.
-                let body = transformer.body(tcx, instance);
-                // Instrument for delayed UB.
-                let target_finder = InstrumentationVisitor::new(
-                    &global_points_to_graph,
-                    &analysis_targets,
-                    instance,
-                    tcx,
-                );
-                let (instrumentation_added, body) = UninitInstrumenter::run(
-                    body,
-                    instance,
-                    self.safety_check_type.clone(),
-                    self.unsupported_check_type.clone(),
-                    &mut self.mem_init_fn_cache,
-                    target_finder,
-                );
-                // If some instrumentation has been performed, update the cached body in the local transformer.
-                if instrumentation_added {
-                    modified = true;
-                    transformer.cache.entry(instance).and_modify(|transformation_result| {
-                        *transformation_result = TransformationResult(body, true);
-                    });
-                }
+        // Instrument each instance based on the final targets we found.
+        for instance in instances {
+            // Retrieve the body with all local instrumentation passes applied.
+            let body = transformer.body(tcx, instance);
+            // Instrument for delayed UB.
+            let target_finder = InstrumentationVisitor::new(
+                &global_points_to_graph,
+                &analysis_targets,
+                instance,
+                tcx,
+                call_graph,
+            );
+            let (instrumentation_added, body) = UninitInstrumenter::run(
+                body,
+                instance,
+                self.safety_check_type.clone(),
+                self.unsupported_check_type.clone(),
+                &mut self.mem_init_fn_cache,
+                target_finder,
+            );
+            // If some instrumentation has been performed, update the cached body in the local transformer.
+            if instrumentation_added {
+                modified = true;
+                transformer.cache.entry(instance).and_modify(|transformation_result| {
+                    *transformation_result = TransformationResult(body, true);
+                });
             }
         }
         modified
