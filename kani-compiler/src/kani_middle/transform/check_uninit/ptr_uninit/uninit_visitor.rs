@@ -172,12 +172,15 @@ impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
     }
 
     /// The proven targets of the calls through function pointers in `body` (see
-    /// `fn_ptr_call_targets`) that the points-to analysis follows too: the target is the same in
-    /// the body before Kani's transformations, which that analysis reads, and Kani does not
-    /// replace the target's body, which that analysis reads before any transformation as well.
+    /// `fn_ptr_call_targets`) that the points-to analysis follows too. The analysis reads the
+    /// original bodies of the caller and target. A replaced caller can pass different arguments
+    /// even when the call has the same span and target.
     fn proven_fn_ptr_targets(&self, body: &MutableBody) -> FnPtrTargets {
         let targets = fn_ptr_call_targets(self.tcx, body.blocks(), body.locals(), body.arg_count());
-        if targets.values().all(Option::is_none) || self.has_loop_contract(body) {
+        if targets.values().all(Option::is_none)
+            || self.has_replaced_body(self.instance)
+            || self.has_loop_contract(body)
+        {
             return FnPtrTargets::new();
         }
         let Some(original) = instance_body(self.tcx, self.instance) else {

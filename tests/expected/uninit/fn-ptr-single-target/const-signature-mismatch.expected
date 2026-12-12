@@ -1,0 +1,11 @@
+argument_mismatch.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+return_mismatch.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+Verification failed for - argument_mismatch
+Verification failed for - return_mismatch
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
