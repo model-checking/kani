@@ -162,6 +162,15 @@ macro_rules! generate_arbitrary {
             }
         }
 
+        impl Arbitrary for core_path::time::Duration {
+            fn any() -> Self {
+                const NANOS_PER_SEC: u32 = 1_000_000_000;
+                let nanos = u32::any();
+                assume(nanos < NANOS_PER_SEC);
+                core_path::time::Duration::new(u64::any(), nanos)
+            }
+        }
+
         impl<T> Arbitrary for MaybeUninit<T>
         where
             T: Arbitrary,

@@ -62,15 +62,6 @@ pub fn any_arc<T: Arbitrary>() -> std::sync::Arc<T> {
     std::sync::Arc::new(crate::any())
 }
 
-impl Arbitrary for std::time::Duration {
-    fn any() -> Self {
-        const NANOS_PER_SEC: u32 = 1_000_000_000;
-        let nanos = u32::any();
-        crate::assume(nanos < NANOS_PER_SEC);
-        std::time::Duration::new(u64::any(), nanos)
-    }
-}
-
 impl Arbitrary for std::char::EscapeUnicode {
     fn any() -> Self {
         // Generate any state reachable by consuming a freshly constructed
