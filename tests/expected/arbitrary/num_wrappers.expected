@@ -1,0 +1,52 @@
+Status: SATISFIED\
+Description: "Saturating<u8> MIN"
+
+Status: SATISFIED\
+Description: "Saturating<u8> MAX"
+
+Status: SATISFIED\
+Description: "Saturating<u8> addition saturates"
+
+Status: SATISFIED\
+Description: "Saturating<i32> MIN"
+
+Status: SATISFIED\
+Description: "Saturating<i32> MAX"
+
+Status: SATISFIED\
+Description: "Saturating<i32> subtraction saturates"
+
+Status: SATISFIED\
+Description: "Wrapping<u8> MIN"
+
+Status: SATISFIED\
+Description: "Wrapping<u8> MAX"
+
+Status: SATISFIED\
+Description: "Wrapping<u8> addition wraps"
+
+Status: SATISFIED\
+Description: "Wrapping<i64> MIN"
+
+Status: SATISFIED\
+Description: "Wrapping<i64> MAX"
+
+Status: SATISFIED\
+Description: "Wrapping<bool> false"
+
+Status: SATISFIED\
+Description: "Wrapping<bool> true"
+
+Status: SATISFIED\
+Description: "Saturating<char> MAX"
+
+Status: SATISFIED\
+Description: "[Wrapping<u16>; 3] distinct"
+
+Status: SATISFIED\
+Description: "Option<Saturating<i8>> None"
+
+Status: SATISFIED\
+Description: "Option<Saturating<i8>> Some(MAX)"
+
+Complete - 6 successfully verified harnesses, 0 failures, 6 total.
