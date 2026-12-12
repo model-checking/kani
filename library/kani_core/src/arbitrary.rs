@@ -17,6 +17,7 @@ macro_rules! generate_arbitrary {
     () => {
         use core_path::marker::{PhantomData, PhantomPinned};
         use core_path::mem::MaybeUninit;
+        use core_path::num::{Saturating, Wrapping};
         use core_path::ptr::{self, addr_of_mut};
 
         pub trait Arbitrary
@@ -168,6 +169,24 @@ macro_rules! generate_arbitrary {
                 let nanos = u32::any();
                 assume(nanos < NANOS_PER_SEC);
                 core_path::time::Duration::new(u64::any(), nanos)
+            }
+        }
+
+        impl<T> Arbitrary for Saturating<T>
+        where
+            T: Arbitrary,
+        {
+            fn any() -> Self {
+                Saturating(T::any())
+            }
+        }
+
+        impl<T> Arbitrary for Wrapping<T>
+        where
+            T: Arbitrary,
+        {
+            fn any() -> Self {
+                Wrapping(T::any())
             }
         }
 
