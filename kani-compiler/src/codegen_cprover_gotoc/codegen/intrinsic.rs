@@ -255,6 +255,8 @@ impl GotocCtx<'_, '_> {
             ($op: ident) => {{
                 let loc = self.codegen_span_stable(span);
                 self.store_concurrent_construct(intrinsic_str, loc);
+                let align_check =
+                    self.codegen_atomic_alignment_check(farg_types[0], &fargs[0], loc);
                 let var1_ref = fargs.remove(0);
                 let var1 = var1_ref.dereference();
                 let (tmp, decl_stmt) =
@@ -270,7 +272,8 @@ impl GotocCtx<'_, '_> {
                 };
                 let assign_stmt = (var1.clone()).assign(op_expr, loc);
                 let res_stmt = self.codegen_expr_to_place_stable(place, tmp.clone(), loc);
-                Stmt::atomic_block(vec![decl_stmt, assign_stmt, res_stmt], loc)
+                let op_stmt = Stmt::atomic_block(vec![decl_stmt, assign_stmt, res_stmt], loc);
+                Stmt::block(vec![align_check, op_stmt], loc)
             }};
         }
 
@@ -324,21 +327,33 @@ impl GotocCtx<'_, '_> {
             ),
             Intrinsic::AtomicAnd => codegen_atomic_binop!(bitand),
             Intrinsic::AtomicCxchg | Intrinsic::AtomicCxchgWeak => {
-                self.codegen_atomic_cxchg(intrinsic_str, fargs, place, loc)
+                let align_check =
+                    self.codegen_atomic_alignment_check(farg_types[0], &fargs[0], loc);
+                let op_stmt = self.codegen_atomic_cxchg(intrinsic_str, fargs, place, loc);
+                Stmt::block(vec![align_check, op_stmt], loc)
             }
 
             Intrinsic::AtomicFence => self.codegen_atomic_noop(intrinsic_str, loc),
-            Intrinsic::AtomicLoad => self.codegen_atomic_load(intrinsic_str, fargs, place, loc),
+            Intrinsic::AtomicLoad => {
+                let align_check =
+                    self.codegen_atomic_alignment_check(farg_types[0], &fargs[0], loc);
+                let op_stmt = self.codegen_atomic_load(intrinsic_str, fargs, place, loc);
+                Stmt::block(vec![align_check, op_stmt], loc)
+            }
             Intrinsic::AtomicMax => codegen_atomic_binop!(max),
             Intrinsic::AtomicMin => codegen_atomic_binop!(min),
             Intrinsic::AtomicNand => codegen_atomic_binop!(bitnand),
             Intrinsic::AtomicOr => codegen_atomic_binop!(bitor),
             Intrinsic::AtomicSingleThreadFence => self.codegen_atomic_noop(intrinsic_str, loc),
-            Intrinsic::AtomicStore => self.codegen_atomic_store(intrinsic_str, fargs, place, loc),
+            Intrinsic::AtomicStore | Intrinsic::AtomicXchg => {
+                let align_check =
+                    self.codegen_atomic_alignment_check(farg_types[0], &fargs[0], loc);
+                let op_stmt = self.codegen_atomic_store(intrinsic_str, fargs, place, loc);
+                Stmt::block(vec![align_check, op_stmt], loc)
+            }
             Intrinsic::AtomicUmax => codegen_atomic_binop!(max),
             Intrinsic::AtomicUmin => codegen_atomic_binop!(min),
             Intrinsic::AtomicXadd => codegen_atomic_binop!(plus),
-            Intrinsic::AtomicXchg => self.codegen_atomic_store(intrinsic_str, fargs, place, loc),
             Intrinsic::AtomicXor => codegen_atomic_binop!(bitxor),
             Intrinsic::AtomicXsub => codegen_atomic_binop!(sub),
             Intrinsic::Bitreverse => {
@@ -2075,6 +2090,24 @@ impl GotocCtx<'_, '_> {
 
     /// Generates an expression `(ptr as usize) % align_of(T) == 0`
     /// to determine if a pointer `ptr` with pointee type `T` is aligned.
+    /// The check that the pointer of an atomic operation is aligned to the size of the value it
+    /// accesses, which is the alignment of the corresponding atomic type: `AtomicU64` is 8-aligned
+    /// even on targets where `u64` is only 4-aligned. A misaligned atomic access is undefined
+    /// behavior (<https://doc.rust-lang.org/std/sync/atomic/index.html#portability>), and the
+    /// plain dereference Kani generates for it would accept any alignment.
+    fn codegen_atomic_alignment_check(&mut self, ptr_ty: Ty, ptr: &Expr, loc: Location) -> Stmt {
+        let pointee_type = pointee_type_stable(ptr_ty).unwrap();
+        let size = self.layout_of_stable(pointee_type).size.bytes();
+        let align = Expr::int_constant(size.max(1), Type::size_t());
+        let aligned = ptr.clone().cast_to(Type::size_t()).rem(align).eq(Type::size_t().zero());
+        self.codegen_assert_assume(
+            aligned,
+            PropertyClass::SafetyCheck,
+            "atomic access through a pointer that is not aligned to the size of the value",
+            loc,
+        )
+    }
+
     fn is_ptr_aligned(&mut self, ty: Ty, ptr: Expr) -> Expr {
         // Ensure `typ` is a pointer, then extract the pointee type
         assert!(ty.kind().is_raw_ptr());
