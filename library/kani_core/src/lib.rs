@@ -745,10 +745,39 @@ macro_rules! kani_intrinsics {
 
             /// Fill in a slice with kani::any.
             /// Intended as a post compilation replacement for write_any
+            ///
+            /// Each element is written through a raw pointer with `write_any_slim`, so the target
+            /// may hold uninitialized memory under `-Z uninit-checks`, see
+            /// <https://github.com/model-checking/kani/issues/5181>.
             #[kanitool::fn_marker = "WriteAnySliceModel"]
             #[inline(always)]
             pub unsafe fn write_any_slice<T: Arbitrary>(slice: *mut [T]) {
-                (*slice).fill_with(T::any)
+                let data = slice.cast::<T>();
+                let len = slice.len();
+                let size = match len.checked_mul(core::mem::size_of::<T>()) {
+                    Some(size) if size <= isize::MAX as usize => size,
+                    _ => {
+                        super::safety_check(
+                            false,
+                            "Slice modifies target size must not exceed isize::MAX",
+                        );
+                        return;
+                    }
+                };
+
+                // A slice pointer must be aligned and non-null even when the slice is empty.
+                // A nonempty byte range must be allocated before any element is written.
+                super::safety_check(data.is_aligned(), "Slice modifies target must be aligned");
+                super::safety_check(!data.is_null(), "Slice modifies target must be non-null");
+                super::safety_check(
+                    // SAFETY: only used as an assertion.
+                    size == 0 || unsafe { super::mem::is_allocated(data.cast::<()>(), size) },
+                    "Slice modifies target must be allocated",
+                );
+                for i in 0..len {
+                    // SAFETY: the element is within the target checked above.
+                    unsafe { write_any_slim(data.add(i)) };
+                }
             }
 
             /// Fill in a pointer with kani::any.
