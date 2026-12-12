@@ -111,6 +111,14 @@ macro_rules! kani_lib {
             //!    That is, reference and pointer accesses cannot be interleaved.
             //!
             //! Kani is able to verify #1, #2, and #3 today.
+            //!
+            //! The functions here accept pointers to any `T: PointeeSized`. For a type with no known
+            //! size or alignment, such as an `extern type`, the predicates that depend on them return
+            //! `false`, and `checked_size_of_raw` and `checked_align_of_raw` return `None`. Under
+            //! concrete playback these run as ordinary Rust, which can only compute the size of a
+            //! value whose size is known at run time, so there `T` must be `MetaSized`: code that
+            //! relies on the looser bound does not build for concrete playback. `same_allocation`
+            //! does not depend on size and accepts any `T: PointeeSized` in both modes.
             kani_core::kani_mem!(std);
         }
 
