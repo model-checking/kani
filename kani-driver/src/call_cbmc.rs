@@ -233,6 +233,9 @@ impl KaniSession {
 
         let mut result = match res {
             Ok(Ok(output)) => {
+                if let Some(error) = &output.parse_error {
+                    eprintln!("error: {error}");
+                }
                 VerificationResult::from(output, harness.attributes.should_panic, start_time)
             }
             Ok(Err(error)) => {
@@ -504,8 +507,10 @@ impl VerificationResult {
     ) -> VerificationResult {
         let runtime = start_time.elapsed();
         let ignored_quantifiers = count_ignored_quantifiers(&output.processed_items);
-        let finished_reporting =
-            output.complete && cbmc_reported_prover_status(&output.processed_items);
+        let malformed_report = output.parse_error.is_some();
+        let finished_reporting = !malformed_report
+            && output.complete
+            && cbmc_reported_prover_status(&output.processed_items);
         let (remaining_items, results) = extract_results(output.processed_items);
         let reported_results = results.is_some();
 
@@ -547,7 +552,7 @@ impl VerificationResult {
             let exit_status =
                 if output.process_status == 137 || cbmc_reported_out_of_memory(&remaining_items) {
                     ExitStatus::OutOfMemory
-                } else if reported_results && !finished_reporting {
+                } else if !malformed_report && reported_results && !finished_reporting {
                     ExitStatus::IncompleteResults(output.process_status)
                 } else {
                     ExitStatus::Other(output.process_status)
@@ -922,6 +927,7 @@ pub(crate) mod tests {
     fn verification_result_from_ignored_quantifiers_overrides_without_error_status_property() {
         let output = VerificationOutput {
             complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Message {
@@ -942,6 +948,7 @@ pub(crate) mod tests {
     fn verification_result_from_without_ignored_quantifiers_does_not_override() {
         let output = VerificationOutput {
             complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Result { result: vec![property("assertion", 1, CheckStatus::Success)] },
@@ -958,6 +965,7 @@ pub(crate) mod tests {
     fn verification_result_from_no_results_reports_out_of_memory_for_process_status_137() {
         let output = VerificationOutput {
             complete: true,
+            parse_error: None,
             process_status: 137,
             processed_items: vec![ParserItem::Message {
                 message_text: "Killed".to_string(),
@@ -972,8 +980,12 @@ pub(crate) mod tests {
 
     #[test]
     fn verification_result_from_no_results_reports_other_for_non_137_process_status() {
-        let output =
-            VerificationOutput { complete: true, process_status: 6, processed_items: vec![] };
+        let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
+            process_status: 6,
+            processed_items: vec![],
+        };
         let vr = VerificationResult::from(output, false, Instant::now());
         assert!(matches!(vr.status, VerificationStatus::Failure));
         assert!(matches!(vr.failed_properties, FailedProperties::Other));
@@ -1145,7 +1157,7 @@ pub(crate) mod tests {
             let item = format!(r#"{{ "cProverStatus": "{status}" }}"#);
             processed_items.push(serde_json::from_str(&item).unwrap());
         }
-        VerificationOutput { complete: true, process_status, processed_items }
+        VerificationOutput { complete: true, parse_error: None, process_status, processed_items }
     }
 
     fn verify(output: VerificationOutput) -> VerificationResult {

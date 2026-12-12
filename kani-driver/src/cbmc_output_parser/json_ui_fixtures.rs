@@ -160,14 +160,17 @@ fn incomplete_root_or_early_status_is_a_failed_verification() {
 }
 
 #[test]
-fn junk_outside_root_is_a_read_error() {
-    for bytes in ["preamble\n[\n]\n", "[\n]\ntrailing text\n"] {
-        assert!(pipe_fixture(bytes, 0).is_err(), "{bytes:?}");
-    }
+fn text_outside_root_is_ignored() {
+    let report = json_ui_fixture(1, 1);
+    let bytes = format!("preamble\n{report}trailing text\n[\n]\n");
+    let output = pipe_fixture(&bytes, 10).unwrap();
+    assert!(output.complete);
+    assert!(output.parse_error.is_none());
+    assert_eq!(output.processed_items, serde_json::from_str::<Vec<ParserItem>>(&report).unwrap());
 }
 
 #[test]
-fn malformed_result_is_a_read_error() {
+fn malformed_result_is_a_failed_verification_even_with_exit_zero() {
     let bytes = json_ui_fixture(1, 1);
     for bad in [
         bytes.replacen("\n      },", "\n      }", 1),
@@ -176,8 +179,30 @@ fn malformed_result_is_a_read_error() {
         bytes.replacen("    ]\n  },", "    ],\n  },", 1),
     ] {
         assert_ne!(bytes, bad);
-        assert!(pipe_fixture(&bad, 0).is_err());
+        let output = pipe_fixture(&bad, 0).unwrap();
+        assert!(output.parse_error.is_some());
+        let result = VerificationResult::from(output, false, Instant::now());
+        assert_eq!(result.status, VerificationStatus::Failure);
+        assert!(matches!(result.results, Err(ExitStatus::Other(0))));
     }
+}
+
+#[test]
+fn bad_framing_keeps_exit_status_and_truncates_the_offending_line() {
+    let report = json_ui_fixture(1, 1);
+    let before_close = report.strip_suffix("]\n").unwrap();
+    // Put the error after the result and overall status, then write more than a pipe buffer.
+    let unexpected = format!("bad framing {} end of offending line", "é".repeat(200));
+    let bytes = format!("{before_close}{unexpected}\n]\n{}", "x".repeat(96 * 1024));
+    let output = pipe_fixture(&bytes, 64).unwrap();
+    assert_eq!(output.process_status, 64);
+    assert!(!output.complete);
+    let error = output.parse_error.as_ref().unwrap().to_string();
+    let preview = format!("\"bad framing {}\"...", "é".repeat(148));
+    assert_eq!(error, format!("Unexpected framing in CBMC JSON-UI array: {preview}"));
+    let result = VerificationResult::from(output, false, Instant::now());
+    assert_eq!(result.status, VerificationStatus::Failure);
+    assert!(matches!(result.results, Err(ExitStatus::Other(64))));
 }
 
 #[test]

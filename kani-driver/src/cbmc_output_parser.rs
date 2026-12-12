@@ -35,8 +35,19 @@ use std::path::PathBuf;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 
-const RESULT_FIELD: &str = "    \"result\": [";
+// Delimiters emitted by CBMC's JSON-UI pretty-printer.
+const ITEM_START: &str = "  {";
+const ITEM_END: &str = "  }";
+const ITEM_END_WITH_COMMA: &str = "  },";
+const RESULT_FIELD_PREFIX: &str = "    \"result\":";
+const RESULT_ARRAY_END: &str = "    ]";
+const PROPERTY_START: &str = "      {";
+const PROPERTY_END: &str = "      }";
+const PROPERTY_END_WITH_COMMA: &str = "      },";
+const PROPERTY_BODY_INDENT: &str = "        ";
 const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+const MAX_LINE_PREVIEW_CHARS: usize = 160;
+const OBJECT_PREFIX: &str = "{\n";
 
 /// A parser item is a top-level unit of output from the CBMC json format.
 /// See the parser for more information on how they are processed.
@@ -450,10 +461,12 @@ impl Parser {
             match (line.trim_end_matches(JSON_WHITESPACE), &self.position) {
                 ("", _) => {}
                 ("[", ArrayPosition::Start) => self.position = ArrayPosition::FirstItem,
+                (_, ArrayPosition::Start) => {}
                 ("]", ArrayPosition::FirstItem | ArrayPosition::LastItem) => {
                     self.position = ArrayPosition::Closed;
+                    return Ok(None);
                 }
-                ("  {", ArrayPosition::FirstItem | ArrayPosition::NextItem) => {
+                (ITEM_START, ArrayPosition::FirstItem | ArrayPosition::NextItem) => {
                     if let Some((item, comma)) = read_item(reader, &mut line).await? {
                         self.position =
                             if comma { ArrayPosition::NextItem } else { ArrayPosition::LastItem };
@@ -461,11 +474,27 @@ impl Parser {
                     }
                     return Ok(None);
                 }
-                _ => bail!("Unexpected framing in CBMC JSON-UI array"),
+                _ => bail!("Unexpected framing in CBMC JSON-UI array: {}", line_preview(&line)),
             }
         }
         Ok(None)
     }
+}
+
+fn line_preview(line: &str) -> String {
+    let mut chars = line.trim_end_matches(['\r', '\n']).chars();
+    let prefix: String = chars.by_ref().take(MAX_LINE_PREVIEW_CHARS).collect();
+    let ellipsis = if chars.next().is_some() { "..." } else { "" };
+    format!("{prefix:?}{ellipsis}")
+}
+
+fn decode_error_line(input: &str, line: &str, error: &serde_json::Error) -> String {
+    // CBMC's closing delimiter is replaced with `}` in the input passed to serde.
+    let error_line = error.line().checked_sub(1).and_then(|index| input.lines().nth(index));
+    line_preview(match error_line {
+        Some(text) if text != "}" => text,
+        _ => line,
+    })
 }
 
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin), line: &mut String) -> Result<bool> {
@@ -480,31 +509,37 @@ async fn read_item(
     if !read_line(reader, line).await? {
         return Ok(None);
     }
-    if line.trim_end_matches(JSON_WHITESPACE) == RESULT_FIELD {
+    if line.trim_end_matches(JSON_WHITESPACE).strip_prefix(RESULT_FIELD_PREFIX) == Some(" [") {
         let Some(result) = read_result(reader, line).await? else { return Ok(None) };
         if !read_line(reader, line).await? {
             return Ok(None);
         }
         let comma = match line.trim_end_matches(JSON_WHITESPACE) {
-            "  }" => false,
-            "  }," => true,
-            _ => bail!("Expected end of CBMC result object"),
+            ITEM_END => false,
+            ITEM_END_WITH_COMMA => true,
+            _ => bail!("Expected end of CBMC result object: {}", line_preview(line)),
         };
         return Ok(Some((ParserItem::Result { result }, comma)));
     }
 
-    let mut input = String::from("{\n");
+    let mut input = String::from(OBJECT_PREFIX);
     loop {
         match line.trim_end_matches(JSON_WHITESPACE) {
-            end @ ("  }" | "  },") => {
+            end @ (ITEM_END | ITEM_END_WITH_COMMA) => {
                 input.push('}');
-                let item = serde_json::from_str(&input).or_else(|error| {
-                    // Report why a `result` entry in an unexpected layout failed to decode.
-                    if input.starts_with("{\n    \"result\":") {
-                        serde_json::from_str::<ResultStruct>(&input)?;
-                    }
-                    Err(error)
-                })?;
+                let item = serde_json::from_str(&input)
+                    .or_else(|error| {
+                        // Report why a `result` entry in an unexpected layout failed to decode.
+                        if input[OBJECT_PREFIX.len()..].starts_with(RESULT_FIELD_PREFIX) {
+                            serde_json::from_str::<ResultStruct>(&input)?;
+                        }
+                        Err(error)
+                    })
+                    .map_err(|error| {
+                        let preview = decode_error_line(&input, line, &error);
+                        anyhow::Error::new(error)
+                            .context(format!("Failed to decode CBMC JSON-UI object near {preview}"))
+                    })?;
                 return Ok(Some((item, end.ends_with(','))));
             }
             _ => input.push_str(line),
@@ -523,25 +558,31 @@ async fn read_result(
     let mut position = ArrayPosition::FirstItem;
     while read_line(reader, line).await? {
         let text = line.trim_end_matches(JSON_WHITESPACE);
-        if text == "    ]" && matches!(position, ArrayPosition::FirstItem | ArrayPosition::LastItem)
+        if text == RESULT_ARRAY_END
+            && matches!(position, ArrayPosition::FirstItem | ArrayPosition::LastItem)
         {
             return Ok(Some(result));
         }
         ensure!(
-            text == "      {" && position != ArrayPosition::LastItem,
-            "Expected a CBMC result property or end of the result array"
+            text == PROPERTY_START && position != ArrayPosition::LastItem,
+            "Expected a CBMC result property or end of the result array: {}",
+            line_preview(line)
         );
 
-        let mut input = String::from("{\n");
+        let mut input = String::from(OBJECT_PREFIX);
         loop {
             if !read_line(reader, line).await? {
                 return Ok(None);
             }
             match line.trim_end_matches(JSON_WHITESPACE) {
-                end @ ("      }" | "      },") => {
+                end @ (PROPERTY_END | PROPERTY_END_WITH_COMMA) => {
                     input.push('}');
-                    let property = serde_json::from_str::<Property>(&input).with_context(|| {
-                        format!("Failed to decode CBMC result property {}", result.len() + 1)
+                    let property = serde_json::from_str::<Property>(&input).map_err(|error| {
+                        let preview = decode_error_line(&input, line, &error);
+                        anyhow::Error::new(error).context(format!(
+                            "Failed to decode CBMC result property {} near {preview}",
+                            result.len() + 1
+                        ))
                     })?;
                     result.push(property);
                     position = if end.ends_with(',') {
@@ -553,8 +594,9 @@ async fn read_result(
                 }
                 _ => {
                     ensure!(
-                        line.starts_with("        "),
-                        "Unexpected framing in CBMC result property"
+                        line.starts_with(PROPERTY_BODY_INDENT),
+                        "Unexpected framing in CBMC result property: {}",
+                        line_preview(line)
                     );
                     input.push_str(line);
                 }
@@ -570,6 +612,8 @@ pub struct VerificationOutput {
     pub processed_items: Vec<ParserItem>,
     /// True if the root array was closed.
     pub complete: bool,
+    /// A malformed JSON-UI report, independent of CBMC's exit status.
+    pub parse_error: Option<anyhow::Error>,
 }
 
 /// The main function to process CBMC's output.
@@ -590,11 +634,23 @@ pub async fn process_cbmc_output(
     // This should run until stdout is closed (which should mean the process
     // exited) or the specified timeout is reached
     let mut processed_items = Vec::new();
-    while let Some(item) = parser.read_output(&mut stdout_reader).await? {
-        if let Some(item) = eager_filter(item) {
-            processed_items.push(item);
+    let parse_error = loop {
+        match parser.read_output(&mut stdout_reader).await {
+            Ok(Some(item)) => {
+                if let Some(item) = eager_filter(item) {
+                    processed_items.push(item);
+                }
+            }
+            Ok(None) => break None,
+            Err(error) if error.is::<std::io::Error>() => return Err(error),
+            Err(error) => break Some(error),
         }
-    }
+    };
+
+    // Discard any text after the root array or a parse error, without closing CBMC's pipe early.
+    tokio::io::copy(&mut stdout_reader, &mut tokio::io::sink())
+        .await
+        .context("Failed to drain CBMC JSON-UI output")?;
 
     // This will get us the process's exit code
     let status = process.wait().await?;
@@ -615,6 +671,7 @@ pub async fn process_cbmc_output(
         process_status,
         processed_items,
         complete: parser.position == ArrayPosition::Closed,
+        parse_error,
     })
 }
 
