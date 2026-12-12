@@ -188,9 +188,9 @@ impl GotocCtx<'_, '_> {
 
         let assigns: Vec<_> = modifies_tys
             .into_iter()
-            // do not attempt to dereference (and assign) a ZST
-            .filter(|ty| !self.is_zst_stable(pointee_type_stable(*ty).unwrap()))
             .enumerate()
+            // do not attempt to dereference (and assign) a ZST
+            .filter(|(_, ty)| !self.is_zst_stable(pointee_type_stable(*ty).unwrap()))
             .map(|(idx, ty)| {
                 let ptr = modifies_args.clone().member(idx.to_string(), &self.symbol_table);
                 if self.is_fat_pointer_stable(ty) {
