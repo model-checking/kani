@@ -14,6 +14,18 @@ fn return_readable_in_allocation(p: *const u8) -> *const u8 {
     p
 }
 
+#[kani::proof_for_contract(return_readable)]
+fn check_return_readable() {
+    let value = 42;
+    let _ = return_readable(&value);
+}
+
+#[kani::proof_for_contract(return_readable_in_allocation)]
+fn check_return_readable_in_allocation() {
+    let value = 42;
+    let _ = return_readable_in_allocation(&value);
+}
+
 #[kani::proof]
 #[kani::stub_verified(return_readable)]
 fn check_without_allocation_guard() {
@@ -21,8 +33,7 @@ fn check_without_allocation_guard() {
     let result = return_readable(&value);
     // The predicate can fail on unallocated memory (see issue #2690), and the
     // caller cannot prove this load is safe.
-    let read = unsafe { *result };
-    kani::cover!(read == 42);
+    let _read = unsafe { *result };
 }
 
 #[kani::proof]

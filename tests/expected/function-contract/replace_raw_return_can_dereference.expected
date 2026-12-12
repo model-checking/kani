@@ -9,4 +9,4 @@ Description: "the stub result reads from the input allocation"
 Status: SATISFIED\
 Description: "the caller reaches the end after reading through the stub result"
 
-Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.

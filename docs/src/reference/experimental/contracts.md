@@ -70,9 +70,9 @@ By leveraging the stubbing feature, we can replace the (expensive) `gcd` call wi
 > `kani::mem::can_write(*r)` is insufficient because the generated pointer may
 > point to unallocated memory, where these predicates fail verification
 > ([#2690](https://github.com/model-checking/kani/issues/2690)). Use
-> `same_allocation(*r, p) && can_dereference(*r)` with `p` pointing into a live
-> allocation. A verified stub cannot replace a function that returns a pointer
-> to a fresh allocation.
+> `kani::mem::same_allocation(*r, p) && kani::mem::can_dereference(*r)`, with
+> `p` pointing into a live allocation. A verified stub cannot replace a function
+> that returns a pointer to a fresh allocation.
 >
 > If the `kani::Arbitrary` implementation for the return type calls the stubbed
 > function, the stub re-enters itself and the recursion never terminates. Kani
