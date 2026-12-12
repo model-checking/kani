@@ -79,7 +79,7 @@ pub(crate) fn instance_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
 mod automatic;
 pub(crate) mod body;
 mod check_uninit;
-mod check_values;
+pub(crate) mod check_values;
 mod contracts;
 mod dump_mir_pass;
 mod internal_mir;
