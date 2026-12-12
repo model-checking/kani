@@ -51,3 +51,9 @@ Checking harness verify::harness...
 VERIFICATION:- SUCCESSFUL
 
 Complete - 3 successfully verified harnesses, 0 failures, 3 total.
+
+[TEST] Run kani list --std
+Found target/kani/kani-list.json as expected
+Found list-output/kani-list.md as expected
+No kani-list.json in the current directory as expected
+No kani-list.md in the current directory as expected
