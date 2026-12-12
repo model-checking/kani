@@ -458,12 +458,19 @@ fn cbmc_completed_results(process_status: i32, results: &[Property]) -> bool {
     }
 }
 
-/// Whether CBMC reported that it ran out of memory. CBMC catches `std::bad_alloc`, reports it
-/// with this error message, and exits with status 6, a status it shares with other errors.
+/// Whether CBMC reported that it ran out of memory.
+///
+/// CBMC catches `std::bad_alloc`, reports it as "Out of memory", and exits with status 6, a status
+/// it shares with other errors. When the SAT solver runs out of memory, CBMC instead reports
+/// "Solver ran out of memory during propositional reduction." (or "SAT checker ran out of memory"
+/// for MiniSat and Glucose), marks the properties it could not decide as ERROR, and also exits
+/// with status 6. The text of a message that CBMC was printing when the allocation failed can
+/// precede these words in the same message, so look for them rather than for the whole text.
 fn cbmc_reported_out_of_memory(items: &[ParserItem]) -> bool {
     items.iter().any(|item| {
         matches!(item, ParserItem::Message { message_text, message_type }
-            if message_type == "ERROR" && message_text == "Out of memory")
+            if message_type == "ERROR"
+                && (message_text == "Out of memory" || message_text.contains("ran out of memory")))
     })
 }
 
@@ -1180,6 +1187,29 @@ mod tests {
         let result = verify(mock_cbmc_output(5, "UNKNOWN", &[], Some("inconclusive")));
         assert_eq!(result.status, VerificationStatus::Failure);
         assert!(matches!(result.results, Err(ExitStatus::Other(5))));
+    }
+
+    /// When the SAT solver runs out of memory, CBMC reports it with its own message, marks the
+    /// properties it could not decide as ERROR and finishes its report, so the results look
+    /// complete. They must be reported as an out-of-memory failure, as for "Out of memory".
+    #[test]
+    fn check_solver_out_of_memory_fails_as_out_of_memory() {
+        for error in [
+            "Solver ran out of memory during propositional reduction.",
+            // The text of the message CBMC was printing when the allocation failed.
+            "Solving with CaDiCaL 3.0.0Solver ran out of memory during propositional reduction.",
+            "SAT checker ran out of memory",
+        ] {
+            let result = verify(mock_cbmc_output(6, "ERROR", &[error], Some("error")));
+            assert_eq!(result.status, VerificationStatus::Failure, "{error}");
+            assert!(matches!(result.results, Err(ExitStatus::OutOfMemory)), "{error}");
+        }
+
+        // Another solver error still shows the results, as before.
+        let result =
+            verify(mock_cbmc_output(6, "ERROR", &["SMT solver returned an error"], Some("error")));
+        assert_eq!(result.status, VerificationStatus::Failure);
+        assert!(result.results.is_ok());
     }
 
     /// CBMC prints its overall status only after the complete result array, so results without

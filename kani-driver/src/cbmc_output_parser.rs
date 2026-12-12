@@ -47,6 +47,10 @@ pub enum ParserItem {
     },
     #[serde(rename_all = "camelCase")]
     Message {
+        /// CBMC adds a message to its output before it sets the message's type and text. If it
+        /// runs out of memory while it copies the text, it prints the message with its type
+        /// only (and prints the text with the next message), so the text may be missing.
+        #[serde(default)]
         message_text: String,
         message_type: String,
     },
@@ -894,6 +898,24 @@ mod tests {
         assert!(
             matches!(parser_item, ParserItem::Properties { properties } if properties[0].name == "main.assertion.1")
         );
+    }
+
+    /// A message that CBMC printed without its text, because it ran out of memory while it
+    /// copied the text, is still a message, not an item the parser fails on.
+    #[test]
+    fn check_message_without_text_is_parsed() {
+        let mut parser = Parser::new();
+        let lines = ["  {\n", "    \"messageType\": \"STATUS-MESSAGE\"\n", "  },\n"];
+        let items: Vec<_> =
+            lines.iter().filter_map(|line| parser.process_line(line.to_string())).collect();
+        assert!(matches!(
+            items.as_slice(),
+            [ParserItem::Message { message_text, message_type }]
+                if message_text.is_empty() && message_type == "STATUS-MESSAGE"
+        ));
+        // The text is the only field that may be missing: an object without a type is not a
+        // message, so a `result` item is never mistaken for one.
+        assert!(serde_json::from_str::<ParserItem>(r#"{"messageText": "text"}"#).is_err());
     }
 
     #[test]

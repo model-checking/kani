@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A fake `cbmc` that, for the `solver_runs_out_of_memory` harness, prints what CBMC 6.11 prints
+# when its SAT solver runs out of memory, and runs the real CBMC otherwise. The solver failure
+# makes CBMC print a message without text: CBMC adds the message to its output before it copies
+# the text, and the copy is what failed. The text then starts the next message. CBMC reports the
+# undecided property as ERROR, finishes its report and exits with status 6.
+
+if [[ " $* " != *" --json-ui "* || "$*" != *solver_runs_out_of_memory* ]]; then
+    exec "${REAL_CBMC}" "$@"
+fi
+
+cat <<'JSON'
+[
+  {
+    "program": "CBMC 6.11.0 (cbmc-6.11.0)"
+  },
+  {
+    "messageText": "CBMC version 6.11.0 (cbmc-6.11.0) 64-bit x86_64 linux",
+    "messageType": "STATUS-MESSAGE"
+  },
+  {
+    "messageText": "Running propositional reduction",
+    "messageType": "STATUS-MESSAGE"
+  },
+  {
+    "messageType": "STATUS-MESSAGE"
+  },
+  {
+    "messageText": "Solving with CaDiCaL 3.0.0Solver ran out of memory during propositional reduction.",
+    "messageType": "ERROR"
+  },
+  {
+    "messageText": "Try reducing the problem size or increasing available memory.",
+    "messageType": "ERROR"
+  },
+  {
+    "result": [
+      {
+        "description": "assertion failed: x < 20",
+        "property": "solver_runs_out_of_memory.assertion.1",
+        "sourceLocation": {
+          "column": "5",
+          "file": "solver_out_of_memory.rs",
+          "function": "solver_runs_out_of_memory",
+          "line": "17"
+        },
+        "status": "ERROR"
+      }
+    ]
+  },
+  {
+    "messageText": "VERIFICATION ERROR",
+    "messageType": "STATUS-MESSAGE"
+  },
+  {
+    "cProverStatus": "error"
+  }
+]
+JSON
+exit 6
