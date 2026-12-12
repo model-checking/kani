@@ -1711,12 +1711,18 @@ impl LoopContractPass {
                 let rustc_middle::ty::TyKind::Closure(_, closure_args) =
                     rustc_internal::internal(tcx, arg_ty).kind()
                 else {
-                    return false;
+                    unreachable!(
+                        "The loop invariant register function expects a closure. \
+                        Please report github.com/model-checking/kani/issues/new?template=bug_report.md"
+                    );
                 };
                 let rustc_middle::ty::TyKind::Tuple(captures) =
                     closure_args.as_closure().tupled_upvars_ty().kind()
                 else {
-                    return false;
+                    unreachable!(
+                        "The loop invariant closure captures must be a tuple. \
+                        Please report github.com/model-checking/kani/issues/new?template=bug_report.md"
+                    );
                 };
                 // Check if the invariant involves any local variable
                 if !captures.is_empty() {
