@@ -1,0 +1,16 @@
+Checking harness realloc_old_size_too_small...
+Status: FAILURE\
+Description: "rust_realloc must be called on an object whose allocated size matches its layout"
+
+Checking harness realloc_old_size_too_large...
+Status: FAILURE\
+Description: "rust_realloc must be called on an object whose allocated size matches its layout"
+
+Checking harness realloc_after_shrink_with_original_layout...
+Status: FAILURE\
+Description: "rust_realloc must be called on an object whose allocated size matches its layout"
+
+Verification failed for - realloc_old_size_too_small
+Verification failed for - realloc_old_size_too_large
+Verification failed for - realloc_after_shrink_with_original_layout
+Complete - 2 successfully verified harnesses, 3 failures, 5 total.
