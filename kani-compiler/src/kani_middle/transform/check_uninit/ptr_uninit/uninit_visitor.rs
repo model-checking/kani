@@ -309,14 +309,19 @@ impl CheckUninitVisitor<'_> {
                 AggregateKind::Adt(adt_def, _, _, _, None) if adt_def.kind() == AdtKind::Struct => {
                     ProjectionElem::Field(idx, operand_ty)
                 }
-                AggregateKind::Tuple => ProjectionElem::Field(idx, operand_ty),
+                // The operands of a closure are its captured variables, which are its fields in
+                // the same order.
+                AggregateKind::Tuple | AggregateKind::Closure(..) => {
+                    ProjectionElem::Field(idx, operand_ty)
+                }
                 AggregateKind::Array(_) => ProjectionElem::ConstantIndex {
                     offset: idx as u64,
                     min_length: num_operands,
                     from_end: false,
                 },
-                // Enum variants and closures keep their union bytes uninitialized, which can
-                // only cause false alarms.
+                // Enum variants keep their union bytes uninitialized, which can only cause false
+                // alarms: the layout of an enum has the union bytes of its first variant only.
+                // Coroutines do not get here, since their layout is not supported.
                 _ => continue,
             };
             let mut field = place.clone();
@@ -497,8 +502,9 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                 value: false,
                                 position: InsertPosition::Before,
                             });
-                            // A struct, tuple or array built from values that contain unions,
-                            // e.g. `S { u }`: each such field takes the state of its operand.
+                            // A struct, tuple, array or closure built from values that contain
+                            // unions, e.g. `S { u }` or `move || u`: each such field takes the
+                            // state of its operand.
                             if let Rvalue::Aggregate(kind, operands) = rvalue {
                                 self.assign_union_fields(place, kind, operands);
                             }

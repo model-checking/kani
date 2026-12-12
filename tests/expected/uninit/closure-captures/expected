@@ -1,0 +1,40 @@
+Checking harness struct_field_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness ref_closure_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_partly_initialized_ub...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u8>`
+VERIFICATION:- FAILED
+
+Checking harness move_closure_partly_initialized_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_uninit_ub...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u8>`
+VERIFICATION:- FAILED
+
+Checking harness move_closure_reordered_captures_ub...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u64>`
+VERIFICATION:- FAILED
+
+Checking harness move_closure_reordered_captures_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_second_capture_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_assume_init_read_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_u64_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness move_closure_ok...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - move_closure_partly_initialized_ub
+Verification failed for - move_closure_uninit_ub
+Verification failed for - move_closure_reordered_captures_ub
+Complete - 8 successfully verified harnesses, 3 failures, 11 total.
