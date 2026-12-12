@@ -1,10 +1,10 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! This module contains code related to the MIR-to-MIR pass to enable contracts.
-use crate::args::ReachabilityType;
+use crate::args::{BackendOption, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
-use crate::kani_middle::kani_functions::{KaniIntrinsic, KaniModel};
+use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -13,10 +13,11 @@ use crate::kani_queries::QueryDb;
 use cbmc::{InternString, InternedString};
 use rustc_middle::ty::TyCtxt;
 use rustc_public::CrateDef;
+use rustc_public::abi::ValueRepr;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
-    BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place, Rvalue, Terminator,
-    TerminatorKind, VarDebugInfoContents, WithRetag,
+    AggregateKind, BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place, Rvalue,
+    Terminator, TerminatorKind, VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
@@ -28,18 +29,16 @@ use std::collections::HashSet;
 use std::fmt::Debug;
 use tracing::{debug, trace};
 
-/// Check if we can replace calls to any_modifies or write_any.
+/// Lower `any_modifies` and `write_any` in contract closures.
 ///
-/// This pass will replace the entire body, and it should only be applied to stubs
-/// that have a body.
-///
-/// write_any is replaced with one of write_any_slim, write_any_slice, or write_any_str
-/// depending on what the type of the input it
-///
-/// any_modifies is replaced with any
+/// `any_modifies` is replaced with `any`, or with `any_raw` for a thin raw pointer
+/// or a nonempty tuple of thin raw pointers (CBMC backend only).
+/// `write_any` is replaced with `write_any_slim`, `write_any_slice`, or `write_any_str`
+/// according to the pointee type.
 #[derive(Debug, Clone)]
 pub struct AnyModifiesPass {
     kani_any: Option<FnDef>,
+    kani_any_raw: Option<FnDef>,
     kani_any_modifies: Option<FnDef>,
     kani_write_any: Option<FnDef>,
     kani_write_any_slim: Option<FnDef>,
@@ -99,6 +98,7 @@ impl AnyModifiesPass {
         };
         AnyModifiesPass {
             kani_any,
+            kani_any_raw: contract_any_raw(queries),
             kani_any_modifies,
             kani_write_any,
             kani_write_any_slim,
@@ -108,19 +108,36 @@ impl AnyModifiesPass {
         }
     }
 
-    /// Replace calls to `any_modifies` by calls to `any`.
+    /// Replace calls to `any_modifies` by `any` (or `any_raw`, see above) and calls to
+    /// `write_any` by the model for the pointee type.
     fn replace_any_modifies(&self, mut body: Body) -> (bool, Body) {
         let mut changed = false;
+        let mut raw_returns = Vec::new();
         let locals = body.locals().to_vec();
-        for bb in body.blocks.iter_mut() {
-            let TerminatorKind::Call { func, args, .. } = &mut bb.terminator.kind else {
+        for (bb_idx, bb) in body.blocks.iter_mut().enumerate() {
+            let TerminatorKind::Call { func, args, destination, target, .. } =
+                &mut bb.terminator.kind
+            else {
                 continue;
             };
             if let TyKind::RigidTy(RigidTy::FnDef(def, instance_args)) =
                 func.ty(&locals).unwrap().kind()
                 && Some(def) == self.kani_any_modifies
             {
-                let instance = Instance::resolve(self.kani_any.unwrap(), &instance_args).unwrap();
+                let mut generator = self.kani_any.unwrap();
+                if let (Some(any_raw), Some(target)) = (self.kani_any_raw, *target) {
+                    let ret_ty = *instance_args.0[0].expect_ty();
+                    if is_thin_raw_pointer(ret_ty) {
+                        generator = any_raw;
+                    } else if let TyKind::RigidTy(RigidTy::Tuple(fields)) = ret_ty.kind()
+                        && !fields.is_empty()
+                        && fields.iter().copied().all(is_thin_raw_pointer)
+                    {
+                        raw_returns.push((bb_idx, destination.clone(), target, fields));
+                        continue;
+                    }
+                }
+                let instance = Instance::resolve(generator, &instance_args).unwrap();
                 let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
                 let span = bb.terminator.source_info.span;
                 let new_func = ConstOperand { span, user_ty: None, const_: literal };
@@ -173,7 +190,48 @@ impl AnyModifiesPass {
                 changed = true;
             }
         }
-        (changed, body)
+
+        if raw_returns.is_empty() {
+            return (changed, body);
+        }
+
+        // Entries are only added when the raw pointer generator is available.
+        let any_raw = self.kani_any_raw.unwrap();
+        let mut body = MutableBody::from(body);
+        for (bb, destination, target, fields) in raw_returns {
+            let mut source = SourceInstruction::Terminator { bb };
+            let span = source.span(body.blocks());
+            body.replace_terminator(
+                &source,
+                Terminator {
+                    kind: TerminatorKind::Goto { target },
+                    source_info: synthetic_source_info(span),
+                },
+            );
+
+            // Generate pointer values independently, then assign the original tuple place.
+            let mut operands = Vec::with_capacity(fields.len());
+            for ty in fields {
+                let args = GenericArgs(vec![GenericArgKind::Type(ty)]);
+                let instance = Instance::resolve(any_raw, &args).unwrap();
+                let local = Place::from(body.new_local(ty, span, Mutability::Not));
+                body.insert_call(
+                    &instance,
+                    &mut source,
+                    InsertPosition::Before,
+                    vec![],
+                    local.clone(),
+                );
+                operands.push(Operand::Move(local));
+            }
+            body.assign_to(
+                destination,
+                Rvalue::Aggregate(AggregateKind::Tuple, operands),
+                &mut source,
+                InsertPosition::Before,
+            );
+        }
+        (true, body.into())
     }
 
     /// Check if T::Arbitrary requirement for `kani::any()` is met after replacement.
@@ -225,6 +283,22 @@ impl AnyModifiesPass {
             (true, new_body.into())
         }
     }
+}
+
+fn contract_any_raw(queries: &QueryDb) -> Option<FnDef> {
+    queries.kani_functions().get(&KaniHook::AnyRaw.into()).copied().filter(|_| {
+        match queries.args().backend {
+            #[cfg(feature = "cprover")]
+            BackendOption::CProver => true,
+            #[cfg(feature = "llbc")]
+            BackendOption::Llbc => false,
+        }
+    })
+}
+
+fn is_thin_raw_pointer(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::RigidTy(RigidTy::RawPtr(..)))
+        && ty.layout().is_ok_and(|layout| matches!(layout.shape().value_repr, ValueRepr::Scalar(_)))
 }
 
 /// This pass will transform functions annotated with contracts based on the harness configuration.
@@ -602,7 +676,7 @@ impl FunctionWithContractPass {
     /// Detect the `stub_verified` / `Arbitrary` cycle described in
     /// <https://github.com/model-checking/kani/pull/4571>.
     ///
-    /// A contract replacement havocs its own return value with
+    /// A contract replacement can havoc its own return value with
     /// `kani::any::<Ret>()` (see `initial_replace_stmts` in `kani_macros`, where
     /// `any_modifies` is emitted and later rewritten to `kani::any` by
     /// [`AnyModifiesPass`]). So if `Ret`'s `Arbitrary` implementation reaches the

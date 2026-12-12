@@ -62,8 +62,19 @@ fn check_foo() {
 ```
 By leveraging the stubbing feature, we can replace the (expensive) `gcd` call with a *verified abstraction* of its behavior, greatly reducing verification time for `foo`.
 
-> **Note:** A verified stub havocs its return value with `kani::any()`. If the
-> `kani::Arbitrary` implementation for that return type calls the stubbed
+> **Note:** On the CBMC backend, a verified stub generates a nondeterministic
+> pointer for a thin raw pointer return and one per field for a tuple of thin raw
+> pointers. In other cases, the stub uses `kani::any()`.
+>
+> A postcondition with only `kani::mem::can_dereference(*r)` or
+> `kani::mem::can_write(*r)` is insufficient because the generated pointer may
+> point to unallocated memory, where these predicates fail verification
+> ([#2690](https://github.com/model-checking/kani/issues/2690)). Use
+> `kani::mem::same_allocation(*r, p) && kani::mem::can_dereference(*r)`, with
+> `p` pointing into a live allocation. A verified stub cannot replace a function
+> that returns a pointer to a fresh allocation.
+>
+> If the `kani::Arbitrary` implementation for the return type calls the stubbed
 > function, the stub re-enters itself and the recursion never terminates. Kani
 > reports this as a compile-time error naming the call path. To fix it, derive
 > `Arbitrary` (which generates field-by-field values without calling user

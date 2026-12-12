@@ -1,0 +1,12 @@
+Checking harness check_without_allocation_guard...
+Failed Checks: Kani does not support reasoning about pointer to unallocated memory
+Failed Checks: dereference failure:
+Verification failed for - check_without_allocation_guard
+
+Checking harness check_with_allocation_guard...
+Status: SUCCESS\
+Description: "the stub result reads from the input allocation"
+Status: SATISFIED\
+Description: "the caller reaches the end after reading through the stub result"
+
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.
