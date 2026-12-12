@@ -1,0 +1,12 @@
+delayed_ub_through_ctor.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+delayed_ub_through_ctor_second_call.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+Summary:
+Verification failed for - delayed_ub_through_ctor
+Verification failed for - delayed_ub_through_ctor_second_call
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

@@ -100,6 +100,10 @@ uint8_t *__rust_realloc(uint8_t *ptr, size_t old_size, size_t align, size_t new_
     // https://github.com/model-checking/kani/issues/1168
     __KANI_assert(__KANI_is_nonzero_power_of_two(align), "Alignment is power of two");
 
+    // The layout passed to realloc must be the one the memory was allocated with.
+    __KANI_assert(__CPROVER_OBJECT_SIZE(ptr) == old_size,
+                  "rust_realloc must be called on an object whose allocated size matches its layout");
+
     uint8_t *result = malloc(new_size);
     if (result) {
         size_t bytes_to_copy = new_size < old_size ? new_size : old_size;
