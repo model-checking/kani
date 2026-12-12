@@ -1,0 +1,21 @@
+from_field.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+from_branch.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+overwritten_through_reference.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+from_opaque_call.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+track_caller_target.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

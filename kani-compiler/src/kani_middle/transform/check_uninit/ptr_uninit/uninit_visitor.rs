@@ -17,8 +17,13 @@ use crate::{
         },
     },
     kani_middle::{
+        attributes::{KaniAttributes, fn_marker},
         nonnull_pointee,
-        points_to::{resolve_callee, unsupported_call_reason},
+        points_to::{
+            FnPtrTargets, fn_ptr_call_targets, fn_ptr_target, resolve_callee,
+            unsupported_call_reason,
+        },
+        transform::instance_body,
     },
 };
 use rustc_middle::ty::TyCtxt;
@@ -32,16 +37,20 @@ use rustc_public::{
         mono::{Instance, InstanceKind},
         visit::{Location, PlaceContext},
     },
-    ty::{AdtKind, ConstantKind, RigidTy, Ty, TyConstKind, TyKind},
+    ty::{AdtKind, ConstantKind, FnDef, RigidTy, Ty, TyConstKind, TyKind},
 };
 use std::collections::HashSet;
 
-pub struct CheckUninitVisitor<'tcx> {
+pub struct CheckUninitVisitor<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     instance: Instance,
     locals: Vec<LocalDecl>,
     /// Locals that only ever hold a pointer read out of a `Box` (see `box_pointer_locals`).
     box_pointers: HashSet<Local>,
+    /// Functions whose body a stub replaces.
+    stubbed: &'a HashSet<FnDef>,
+    /// The targets of calls through function pointers that are instrumented as calls to them.
+    fn_ptr_targets: FnPtrTargets,
     /// All target instructions in the body.
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
@@ -55,10 +64,11 @@ pub struct CheckUninitVisitor<'tcx> {
     address_only_from: Option<usize>,
 }
 
-impl TargetFinder for CheckUninitVisitor<'_> {
+impl TargetFinder for CheckUninitVisitor<'_, '_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
         self.locals = body.locals().to_vec();
         self.box_pointers = box_pointer_locals(body, &self.locals);
+        self.fn_ptr_targets = self.proven_fn_ptr_targets(body);
         for (bb_idx, bb) in body.blocks().iter().enumerate() {
             // Set the first target to start iterating from.
             self.current_target = if !bb.statements.is_empty() {
@@ -110,13 +120,15 @@ impl TargetFinder for CheckUninitVisitor<'_> {
     }
 }
 
-impl<'tcx> CheckUninitVisitor<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance) -> Self {
+impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
+    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance, stubbed: &'a HashSet<FnDef>) -> Self {
         Self {
             tcx,
             instance,
             locals: vec![],
             box_pointers: HashSet::new(),
+            stubbed,
+            fn_ptr_targets: FnPtrTargets::new(),
             targets: vec![],
             address_only_from: None,
             current_target: InitRelevantInstruction {
@@ -157,6 +169,56 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
             let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
             prefix.ty(&self.locals).unwrap().kind().is_union()
         })
+    }
+
+    /// The proven targets of the calls through function pointers in `body` (see
+    /// `fn_ptr_call_targets`) that the points-to analysis follows too: the target is the same in
+    /// the body before Kani's transformations, which that analysis reads, and Kani does not
+    /// replace the target's body, which that analysis reads before any transformation as well.
+    fn proven_fn_ptr_targets(&self, body: &MutableBody) -> FnPtrTargets {
+        let targets = fn_ptr_call_targets(self.tcx, body.blocks(), body.locals(), body.arg_count());
+        if targets.values().all(Option::is_none) || self.has_loop_contract(body) {
+            return FnPtrTargets::new();
+        }
+        let Some(original) = instance_body(self.tcx, self.instance) else {
+            return FnPtrTargets::new();
+        };
+        let original = fn_ptr_call_targets(
+            self.tcx,
+            &original.blocks,
+            original.locals(),
+            original.arg_locals().len(),
+        );
+        targets
+            .into_iter()
+            .map(|(span, target)| {
+                let target = target.filter(|target| {
+                    original.get(&span) == Some(&Some(*target)) && !self.has_replaced_body(*target)
+                });
+                (span, target)
+            })
+            .collect()
+    }
+
+    /// Whether `body` has a loop contract, which havocs the locals that its loop writes.
+    fn has_loop_contract(&self, body: &MutableBody) -> bool {
+        body.blocks().iter().any(|block| {
+            let TerminatorKind::Call { func, .. } = &block.terminator.kind else { return false };
+            let TyKind::RigidTy(RigidTy::FnDef(def, _)) = func.ty(&self.locals).unwrap().kind()
+            else {
+                return false;
+            };
+            fn_marker(def).as_deref() == Some("kani_register_loop_contract")
+        })
+    }
+
+    /// Whether a stub, a contract or a Kani model may replace the body of `instance`.
+    fn has_replaced_body(&self, instance: Instance) -> bool {
+        let attributes = KaniAttributes::for_instance(self.tcx, instance);
+        attributes.fn_marker().is_some()
+            || attributes.has_contract()
+            || matches!(instance.ty().kind(), TyKind::RigidTy(RigidTy::FnDef(def, _))
+                if self.stubbed.contains(&def))
     }
 
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
@@ -294,7 +356,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
     }
 }
 
-impl CheckUninitVisitor<'_> {
+impl CheckUninitVisitor<'_, '_> {
     /// For an aggregate `place = kind(operands)`, copy the state of each operand that is a place
     /// containing a union to the field of `place` it initializes.
     fn assign_union_fields(&mut self, place: &Place, kind: &AggregateKind, operands: &[Operand]) {
@@ -424,7 +486,7 @@ fn has_nested_union(ty: Ty) -> bool {
     )
 }
 
-impl MirVisitor for CheckUninitVisitor<'_> {
+impl MirVisitor for CheckUninitVisitor<'_, '_> {
     fn visit_statement(&mut self, stmt: &Statement, location: Location) {
         // Leave it as an exhaustive match to be notified when a new kind is added.
         match &stmt.kind {
@@ -658,10 +720,19 @@ impl MirVisitor for CheckUninitVisitor<'_> {
         match &term.kind {
             TerminatorKind::Call { func, args, destination, .. } => 'call: {
                 self.super_terminator(term, location);
-                let instance = match resolve_callee(self.tcx, func.ty(&self.locals).unwrap()) {
+                let func_ty = func.ty(&self.locals).unwrap();
+                let instance = match resolve_callee(self.tcx, func_ty) {
                     Ok(instance) => instance,
                     Err(reason) => {
-                        self.push_target(MemoryInitOp::Unsupported { reason });
+                        // A call through a function pointer with a proven target calls an
+                        // ordinary function with a body, as a direct call to that target does.
+                        let span = term.source_info.span;
+                        match fn_ptr_target(&self.fn_ptr_targets, func_ty, span) {
+                            Some(target) => {
+                                self.instrument_call_with_body(&target, args, destination)
+                            }
+                            _ => self.push_target(MemoryInitOp::Unsupported { reason }),
+                        }
                         // Publish entry loads and operand checks through the terminator epilogue.
                         break 'call;
                     }

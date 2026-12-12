@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z uninit-checks
 
-//! The points-to analysis behind the delayed UB checks cannot follow calls through function
-//! pointers or vtables. It used to crash on them; now they are reported as unsupported.
+//! The points-to analysis behind the delayed UB checks cannot follow calls through vtables. It
+//! used to crash on them; now they are reported as unsupported. A call through a local function
+//! pointer that reifies a single function is followed into that function.
 //!
 //! The analysis only runs when a body casts a pointer to one whose pointee has a different
 //! layout, so each harness makes such a cast: `(u8, u16)` has a padding byte where `u32` has data.
