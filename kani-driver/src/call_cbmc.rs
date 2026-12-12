@@ -130,8 +130,8 @@ pub enum FailedProperties {
 pub enum ExitStatus {
     Timeout,
     OutOfMemory,
-    /// CBMC printed a result array but not the overall status that follows the complete array,
-    /// so the results may be truncated; the integer is the process exit status
+    /// CBMC printed a result array but did not finish the report.
+    /// The integer is the process exit status.
     IncompleteResults(i32),
     /// the integer is the process exit status
     Other(i32),
@@ -231,25 +231,34 @@ impl KaniSession {
             Ok(process_cbmc_output(&mut cbmc_process, filter).await)
         };
 
-        let mut result = if let Ok(output) = res {
-            // The timeout wasn't reached
-            VerificationResult::from(output?, harness.attributes.should_panic, start_time)
-        } else {
-            // An error occurs if the timeout was reached
-
-            // Kill the process
-            cbmc_process.kill().await?;
-
-            VerificationResult {
-                status: VerificationStatus::Failure,
-                failed_properties: FailedProperties::None,
-                results: Err(ExitStatus::Timeout),
-                runtime: start_time.elapsed(),
-                generated_concrete_test: false,
-                ignored_quantifiers: 0,
-                coverage_results: None,
-                warnings: Vec::new(),
-                warnings_truncated: 0,
+        let mut result = match res {
+            Ok(Ok(output)) => {
+                if let Some(error) = &output.parse_error {
+                    eprintln!("error: {error:#}");
+                }
+                VerificationResult::from(output, harness.attributes.should_panic, start_time)
+            }
+            Ok(Err(error)) => {
+                if let Err(cleanup_error) = cbmc_process.kill().await {
+                    return Err(error.context(format!(
+                        "Failed to stop CBMC after an output error: {cleanup_error}"
+                    )));
+                }
+                return Err(error);
+            }
+            Err(_) => {
+                cbmc_process.kill().await?;
+                VerificationResult {
+                    status: VerificationStatus::Failure,
+                    failed_properties: FailedProperties::None,
+                    results: Err(ExitStatus::Timeout),
+                    runtime: start_time.elapsed(),
+                    generated_concrete_test: false,
+                    ignored_quantifiers: 0,
+                    coverage_results: None,
+                    warnings: Vec::new(),
+                    warnings_truncated: 0,
+                }
             }
         };
         (result.warnings, result.warnings_truncated) =
@@ -467,12 +476,14 @@ fn cbmc_reported_out_of_memory(items: &[ParserItem]) -> bool {
     })
 }
 
-/// Whether CBMC reported its overall status (`cProverStatus`). When CBMC prints a result array,
-/// it prints its overall status only after the complete array (`output_overall_result` in
-/// `goto-checker/report_util.cpp`), so a result array without it may be truncated, whatever
-/// stopped CBMC.
+/// Checks for `cProverStatus` after the `result` array.
+/// CBMC writes this entry after the complete array (see `output_overall_result`
+/// in `goto-checker/report_util.cpp`).
 fn cbmc_reported_prover_status(items: &[ParserItem]) -> bool {
-    items.iter().any(|item| matches!(item, ParserItem::ProverStatus { .. }))
+    items
+        .iter()
+        .skip_while(|item| !matches!(item, ParserItem::Result { .. }))
+        .any(|item| matches!(item, ParserItem::ProverStatus { .. }))
 }
 
 impl VerificationResult {
@@ -486,8 +497,9 @@ impl VerificationResult {
     ///      (Do not mistake lack of results for success: report it as failure.)
     ///
     /// Results are only used if CBMC finished reporting them: it must have printed its overall
-    /// status after the result array (see `cbmc_reported_prover_status`), must not have run out
-    /// of memory, and its exit status must agree (see `cbmc_completed_results`).
+    /// status after the result array (see `cbmc_reported_prover_status`) and closed the root
+    /// array. It must not have run out of memory, and its exit status must agree (see
+    /// `cbmc_completed_results`).
     pub(crate) fn from(
         output: VerificationOutput,
         should_panic: bool,
@@ -495,11 +507,15 @@ impl VerificationResult {
     ) -> VerificationResult {
         let runtime = start_time.elapsed();
         let ignored_quantifiers = count_ignored_quantifiers(&output.processed_items);
+        let malformed_report = output.parse_error.is_some();
+        let finished_reporting = !malformed_report
+            && output.complete
+            && cbmc_reported_prover_status(&output.processed_items);
         let (remaining_items, results) = extract_results(output.processed_items);
         let reported_results = results.is_some();
 
         if let Some(results) = results
-            && cbmc_reported_prover_status(&remaining_items)
+            && finished_reporting
             && !cbmc_reported_out_of_memory(&remaining_items)
             && cbmc_completed_results(output.process_status, &results)
         {
@@ -536,7 +552,7 @@ impl VerificationResult {
             let exit_status =
                 if output.process_status == 137 || cbmc_reported_out_of_memory(&remaining_items) {
                     ExitStatus::OutOfMemory
-                } else if reported_results && !cbmc_reported_prover_status(&remaining_items) {
+                } else if !malformed_report && reported_results && !finished_reporting {
                     ExitStatus::IncompleteResults(output.process_status)
                 } else {
                     ExitStatus::Other(output.process_status)
@@ -640,7 +656,7 @@ impl VerificationResult {
                         format!(
                             "CBMC did not finish reporting its results (exit status {exit_status})"
                         ),
-                        "CBMC's output ended before its overall verification status, so the \
+                        "CBMC's output did not contain a complete verification report, so the \
                     results it reported may be incomplete and were not used.\n",
                     ),
                     ExitStatus::Other(exit_status) => {
@@ -796,7 +812,7 @@ pub fn resolve_harness_timeout(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::args;
     use crate::cbmc_output_parser::{PropertyId, SourceLocation};
     use crate::metadata::tests::mock_proof_harness;
@@ -910,6 +926,8 @@ mod tests {
     #[test]
     fn verification_result_from_ignored_quantifiers_overrides_without_error_status_property() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Message {
@@ -929,6 +947,8 @@ mod tests {
     #[test]
     fn verification_result_from_without_ignored_quantifiers_does_not_override() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Result { result: vec![property("assertion", 1, CheckStatus::Success)] },
@@ -944,6 +964,8 @@ mod tests {
     #[test]
     fn verification_result_from_no_results_reports_out_of_memory_for_process_status_137() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 137,
             processed_items: vec![ParserItem::Message {
                 message_text: "Killed".to_string(),
@@ -958,7 +980,12 @@ mod tests {
 
     #[test]
     fn verification_result_from_no_results_reports_other_for_non_137_process_status() {
-        let output = VerificationOutput { process_status: 6, processed_items: vec![] };
+        let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
+            process_status: 6,
+            processed_items: vec![],
+        };
         let vr = VerificationResult::from(output, false, Instant::now());
         assert!(matches!(vr.status, VerificationStatus::Failure));
         assert!(matches!(vr.failed_properties, FailedProperties::Other));
@@ -1042,7 +1069,8 @@ mod tests {
                     "printf '  {{\\n    \"messageText\": \"warning {i}\",\\n    \"messageType\": \"WARNING\"\\n  }},\\n'; "
                 ));
             }
-            script.push_str("exec sleep 100");
+            // Deliver a result prefix and leave stdout open while the parser awaits more.
+            script.push_str("printf '  {\\n    \"result\": [\\n      {\\n'; exec sleep 100");
 
             let mut child = TokioCommand::new("sh")
                 .arg("-c")
@@ -1069,8 +1097,10 @@ mod tests {
             )
             .await;
             assert_eq!(all_seen.ok(), Some(true), "the fake process must emit every warning and stay blocked");
+            assert!(tokio::time::timeout(Duration::from_millis(20), parse.as_mut()).await.is_err());
             drop(parse);
             child.kill().await.unwrap();
+            assert!(!child.wait().await.unwrap().success());
 
             let (warnings, truncated) =
                 std::mem::take(&mut *captured.lock().unwrap()).into_parts();
@@ -1127,11 +1157,60 @@ mod tests {
             let item = format!(r#"{{ "cProverStatus": "{status}" }}"#);
             processed_items.push(serde_json::from_str(&item).unwrap());
         }
-        VerificationOutput { process_status, processed_items }
+        VerificationOutput { complete: true, parse_error: None, process_status, processed_items }
     }
 
     fn verify(output: VerificationOutput) -> VerificationResult {
         VerificationResult::from(output, false, Instant::now())
+    }
+
+    pub(crate) fn fixture_verification(
+        mut output: VerificationOutput,
+        format: &OutputFormat,
+    ) -> VerificationResult {
+        let (filter, captured) = warning_capturing_filter(true, |item| {
+            kani_cbmc_output_filter(item, false, true, format, None)
+        });
+        output.processed_items = output.processed_items.into_iter().filter_map(filter).collect();
+        let mut result = verify(output);
+        (result.warnings, result.warnings_truncated) =
+            std::mem::take(&mut *captured.lock().unwrap()).into_parts();
+        result.runtime = Duration::ZERO;
+        result
+    }
+
+    #[test]
+    fn streamed_fixture_preserves_regular_and_terse_reports() {
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let bytes = json_ui_fixture(1, 1);
+        for format in [OutputFormat::Regular, OutputFormat::Terse] {
+            let [buffered, streamed] =
+                compare_fixture(&bytes, 10).map(|output| fixture_verification(output, &format));
+            assert_eq!(streamed.status, VerificationStatus::Failure);
+            assert_eq!(streamed.results.as_ref().unwrap(), buffered.results.as_ref().unwrap());
+            let rendered = streamed.render(&format, false);
+            assert_eq!(rendered, buffered.render(&format, false));
+            assert_eq!(rendered.contains("Check 1:"), matches!(format, OutputFormat::Regular));
+            assert!(rendered.contains("1 of 2 cover properties satisfied"));
+            assert!(rendered.contains("Failed Checks: failed check"));
+        }
+    }
+
+    #[test]
+    fn streamed_cover_without_failed_checks_accepts_cbmc_exit_10() {
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let mut events: serde_json::Value = serde_json::from_str(&json_ui_fixture(1, 1)).unwrap();
+        events[2]["result"].as_array_mut().unwrap().remove(1);
+        let bytes = format!("{}\n", serde_json::to_string_pretty(&events).unwrap());
+        for output in compare_fixture(&bytes, 10) {
+            let result = fixture_verification(output, &OutputFormat::Regular);
+            assert_eq!(result.status, VerificationStatus::Success);
+            let properties = result.results.unwrap();
+            assert_eq!(properties[1].status, CheckStatus::Satisfied);
+            assert_eq!(properties[2].status, CheckStatus::Unsatisfiable);
+        }
     }
 
     /// CBMC's exit status for complete results must not change the verdict the properties give.
