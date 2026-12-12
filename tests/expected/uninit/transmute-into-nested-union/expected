@@ -1,0 +1,15 @@
+Checking harness transmute_padding_byte_ub...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u8>`
+VERIFICATION:- FAILED
+
+Checking harness transmute_data_byte_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness for_loop_over_array_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness array_into_iter_ok...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - transmute_padding_byte_ub
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.

@@ -5,17 +5,21 @@
 
 use crate::{
     intrinsics::Intrinsic,
-    kani_middle::nonnull_pointee,
     kani_middle::transform::{
         body::{InsertPosition, MutableBody, SourceInstruction},
         check_uninit::{
             PointeeInfo, TargetFinder,
             relevant_instruction::{InitRelevantInstruction, MemoryInitOp},
-            ty_layout::{LayoutComputationError, tys_layout_compatible_to_size},
+            ty_layout::{
+                PointeeLayout, TransmuteRequirement, transmute_requirement,
+                tys_layout_compatible_to_size,
+            },
         },
     },
+    kani_middle::{nonnull_pointee, points_to::resolve_call},
 };
-use rustc_public::CrateDefType;
+use rustc_middle::ty::TyCtxt;
+use rustc_public::{CrateDefType, rustc_internal};
 use rustc_public::{
     mir::{
         AggregateKind, BorrowKind, CastKind, Local, LocalDecl, MirVisitor, NonDivergingIntrinsic,
@@ -29,7 +33,9 @@ use rustc_public::{
 };
 use std::collections::HashSet;
 
-pub struct CheckUninitVisitor {
+pub struct CheckUninitVisitor<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    instance: Instance,
     locals: Vec<LocalDecl>,
     /// Locals that only ever hold a pointer read out of a `Box` (see `box_pointer_locals`).
     box_pointers: HashSet<Local>,
@@ -37,9 +43,16 @@ pub struct CheckUninitVisitor {
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
     current_target: InitRelevantInstruction,
+    /// While visiting the place `P` of `&raw const P` or `&raw mut P`: the index in `P`'s
+    /// projection from which on its elements only compute an address, which is the index of its
+    /// last dereference, or 0 if it has none. Taking the address of `P` reads none of the memory
+    /// that these elements reach, so `visit_place` must not check it. A dereference before the
+    /// last one, as in `&raw const (*(*pp).f)`, reads the pointer it goes through, and that read
+    /// is still checked.
+    address_only_from: Option<usize>,
 }
 
-impl TargetFinder for CheckUninitVisitor {
+impl TargetFinder for CheckUninitVisitor<'_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
         self.locals = body.locals().to_vec();
         self.box_pointers = box_pointer_locals(body, &self.locals);
@@ -65,9 +78,21 @@ impl TargetFinder for CheckUninitVisitor {
                     .enumerate()
                     .skip(1)
                     .take(body.arg_count())
-                    .filter(|(_, local)| local.ty.kind().is_union())
+                    .filter(|(_, local)| has_union_bytes(local.ty))
                     .collect();
-                if !union_args.is_empty() {
+                // Guard shim entry when parameters or the return value may carry
+                // memory initialization state, before loading union arguments.
+                if self.instance.kind == InstanceKind::Shim
+                    && body
+                        .locals()
+                        .iter()
+                        .take(body.arg_count() + 1)
+                        .any(|local| shim_type_may_carry_shadow(self.tcx, local.ty))
+                {
+                    self.push_target(MemoryInitOp::Unsupported {
+                        reason: unsupported_call_reason("shadow transfers through Shim instances"),
+                    });
+                } else if !union_args.is_empty() {
                     for (idx, _) in union_args {
                         self.push_target(MemoryInitOp::LoadArgument {
                             operand: Operand::Copy(Place { local: idx, projection: vec![] }),
@@ -82,12 +107,15 @@ impl TargetFinder for CheckUninitVisitor {
     }
 }
 
-impl CheckUninitVisitor {
-    pub fn new() -> Self {
+impl<'tcx> CheckUninitVisitor<'tcx> {
+    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance) -> Self {
         Self {
+            tcx,
+            instance,
             locals: vec![],
             box_pointers: HashSet::new(),
             targets: vec![],
+            address_only_from: None,
             current_target: InitRelevantInstruction {
                 source: SourceInstruction::Statement { idx: 0, bb: 0 },
                 before_instruction: vec![],
@@ -100,15 +128,295 @@ impl CheckUninitVisitor {
         self.current_target.push_operation(source_op);
     }
 
+    /// Whether the projection element at `idx` of the place being visited only computes an address
+    /// (see `address_only_from`).
+    fn is_address_only(&self, idx: usize) -> bool {
+        self.address_only_from.is_some_and(|from| idx >= from)
+    }
+
+    /// Whether the last dereference in `place` goes through a raw pointer that is not read out of
+    /// a `Box`, as in `(*p).f` for `p: *const S`: the address of `place` then lies in memory whose
+    /// initialization is already tracked.
+    fn is_address_through_raw_ptr(&self, place: &Place) -> bool {
+        let Some(idx) = place.projection.iter().rposition(|elem| *elem == ProjectionElem::Deref)
+        else {
+            return false;
+        };
+        let ptr = Place { local: place.local, projection: place.projection[..idx].to_vec() };
+        let ptr_ty = ptr.ty(&self.locals).unwrap();
+        ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) && !self.is_inside_box(&ptr)
+    }
+
+    /// Whether `place` is a union or lies in one, as `u.b` does: the state of a union's bytes is
+    /// tracked, so marking memory in it initialized would overwrite that state.
+    fn is_in_union(&self, place: &Place) -> bool {
+        (0..=place.projection.len()).any(|len| {
+            let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
+            prefix.ty(&self.locals).unwrap().kind().is_union()
+        })
+    }
+
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
     /// ever holds one (MIR dereferences `*b` as `*(b.0 as *const T)`, possibly via a temporary).
     fn is_inside_box(&self, place: &Place) -> bool {
         (place.projection.is_empty() && self.box_pointers.contains(&place.local))
             || is_inside_box(place, &self.locals)
     }
+
+    /// Store the state of the call arguments that contain a union in the argument buffer, for the
+    /// callee to load (see `LoadArgument`).
+    ///
+    /// The arguments are numbered as the callee's body numbers its parameters. A call through the
+    /// `rust-call` ABI (e.g. `Fn::call(&c, (u, x))`, resolved to the closure) passes the last
+    /// arguments as one tuple, which a closure body receives as separate parameters: each field of
+    /// that tuple is then its own argument.
+    fn store_union_arguments(&mut self, callee: &Instance, args: &[Operand]) {
+        if !args.iter().any(|arg| has_union_bytes(arg.ty(&self.locals).unwrap())) {
+            return;
+        }
+        let untupled = args.last().and_then(|last| {
+            let RigidTy::Tuple(fields) = last.ty(&self.locals).unwrap().kind().rigid()?.clone()
+            else {
+                return None;
+            };
+            // The callee's parameters after the ordinary arguments are the tuple's fields.
+            let body = callee.body()?;
+            let params: Vec<Ty> = body.arg_locals().iter().map(|local| local.ty).collect();
+            let rest = params.get(args.len() - 1..)?;
+            (body.spread_arg().is_none() && rest == fields.as_slice())
+                .then_some((last.clone(), fields))
+        });
+        let ordinary = if untupled.is_some() { &args[..args.len() - 1] } else { args };
+        for (idx, operand) in ordinary.iter().enumerate() {
+            if has_union_bytes(operand.ty(&self.locals).unwrap()) {
+                self.store_union_argument(operand.clone(), idx + 1); // arguments are 1-indexed
+            }
+        }
+        let Some((tuple, fields)) = untupled else { return };
+        let first = ordinary.len() + 1;
+        let place = match &tuple {
+            Operand::Copy(place) | Operand::Move(place) => place.clone(),
+            Operand::Constant(_) | Operand::RuntimeChecks(_) => {
+                // The fields of a constant tuple have no place of their own either.
+                self.store_union_argument(tuple.clone(), first);
+                return;
+            }
+        };
+        for (idx, field_ty) in fields.into_iter().enumerate() {
+            if has_union_bytes(field_ty) {
+                let mut field = place.clone();
+                field.projection.push(ProjectionElem::Field(idx, field_ty));
+                self.store_union_argument(Operand::Copy(field), first + idx);
+            }
+        }
+    }
+
+    /// Pass the state of unions across a call to a function whose body Kani instruments: store
+    /// the arguments that contain a union in the argument buffer for the callee to load, and copy
+    /// the state of a returned value containing a union, which the callee stores in the buffer
+    /// before it returns, to the destination. Then mark the destination's data and padding bytes
+    /// as for any write.
+    fn instrument_call_with_body(
+        &mut self,
+        callee: &Instance,
+        args: &[Operand],
+        destination: &Place,
+    ) {
+        self.store_union_arguments(callee, args);
+        let destination_ty = destination.ty(&self.locals).unwrap();
+        if !has_union_bytes(destination_ty) {
+            return;
+        }
+        self.push_target(MemoryInitOp::LoadReturnValue {
+            operand: Operand::Copy(destination.clone()),
+        });
+        if !destination_ty.kind().is_union() {
+            self.push_target(MemoryInitOp::SetRef {
+                operand: Operand::Copy(destination.clone()),
+                value: true,
+                position: InsertPosition::After,
+            });
+        }
+    }
+
+    /// Store the state of `operand`, which contains a union, as the callee's argument
+    /// `argument_no`.
+    fn store_union_argument(&mut self, operand: Operand, argument_no: usize) {
+        if let Operand::Constant(_) = operand {
+            // A constant has no place to point the argument buffer at. The callee marks an
+            // argument it finds no state for as initialized, which is right exactly when every
+            // byte of the constant is.
+            if !constant_init_mask(&operand).is_some_and(|mask| mask.iter().all(|byte| *byte)) {
+                self.push_target(MemoryInitOp::Unsupported {
+                    reason: "Kani does not support passing a constant with uninitialized \
+                             bytes in a union to a function."
+                        .to_string(),
+                });
+            }
+            return;
+        }
+        self.push_target(MemoryInitOp::StoreArgument { operand, argument_no })
+    }
+
+    /// Give `*dst` the state of the value `src`, whose type contains a union.
+    fn store_union_value(&mut self, dst: &Operand, src: &Operand) {
+        let (Operand::Copy(dst_ptr) | Operand::Move(dst_ptr)) = dst else {
+            self.push_target(MemoryInitOp::Unsupported {
+                reason: "Kani does not support storing a union through a constant pointer."
+                    .to_string(),
+            });
+            return;
+        };
+        let mut lvalue = dst_ptr.clone();
+        lvalue.projection.push(ProjectionElem::Deref);
+        match src {
+            Operand::Constant(_) => self.set_from_constant(&lvalue, src),
+            _ => self.push_target(MemoryInitOp::AssignUnion { lvalue, rvalue: src.clone() }),
+        }
+    }
+
+    /// The operation that gives the place `lvalue` the state of the constant `operand`: its
+    /// bytes' state is known, or the assignment is unsupported.
+    fn set_from_constant(&mut self, lvalue: &Place, operand: &Operand) {
+        match constant_init_mask(operand) {
+            Some(mask) => self.push_target(MemoryInitOp::SetMasked {
+                operand: Operand::Copy(lvalue.clone()),
+                mask,
+            }),
+            None => self.push_target(MemoryInitOp::Unsupported {
+                reason: "Kani does not support assigning this constant containing a union."
+                    .to_string(),
+            }),
+        }
+    }
 }
 
-impl MirVisitor for CheckUninitVisitor {
+impl CheckUninitVisitor<'_> {
+    /// For an aggregate `place = kind(operands)`, copy the state of each operand that is a place
+    /// containing a union to the field of `place` it initializes.
+    fn assign_union_fields(&mut self, place: &Place, kind: &AggregateKind, operands: &[Operand]) {
+        let num_operands = operands.len() as u64;
+        for (idx, operand) in operands.iter().enumerate() {
+            let (Operand::Copy(_) | Operand::Move(_)) = operand else { continue };
+            let operand_ty = operand.ty(&self.locals).unwrap();
+            if !has_union_bytes(operand_ty) {
+                continue;
+            }
+            let elem = match kind {
+                AggregateKind::Adt(adt_def, _, _, _, None) if adt_def.kind() == AdtKind::Struct => {
+                    ProjectionElem::Field(idx, operand_ty)
+                }
+                AggregateKind::Tuple => ProjectionElem::Field(idx, operand_ty),
+                AggregateKind::Array(_) => ProjectionElem::ConstantIndex {
+                    offset: idx as u64,
+                    min_length: num_operands,
+                    from_end: false,
+                },
+                // Enum variants and closures keep their union bytes uninitialized, which can
+                // only cause false alarms.
+                _ => continue,
+            };
+            let mut field = place.clone();
+            field.projection.push(elem);
+            self.push_target(MemoryInitOp::AssignUnion { lvalue: field, rvalue: operand.clone() });
+        }
+    }
+}
+
+/// Which bytes of the constant `operand` are initialized, if it is a constant whose bytes are
+/// known.
+fn constant_init_mask(operand: &Operand) -> Option<Vec<bool>> {
+    let Operand::Constant(constant) = operand else { return None };
+    match constant.const_.kind() {
+        ConstantKind::Allocated(allocation) => {
+            Some(allocation.bytes.iter().map(Option::is_some).collect())
+        }
+        ConstantKind::ZeroSized => Some(vec![]),
+        _ => None,
+    }
+}
+
+/// Whether `ty` contains a reference, e.g. `&T` or a struct with a `&T` field.
+fn contains_reference(ty: Ty) -> bool {
+    contains_ty(ty, |kind| matches!(kind, RigidTy::Ref(..)))
+}
+
+/// Whether `ty` contains a raw pointer, e.g. a union with a `*const T` field.
+fn contains_raw_pointer(ty: Ty) -> bool {
+    contains_ty(ty, |kind| matches!(kind, RigidTy::RawPtr(..)))
+}
+
+/// Whether `ty` or a type nested in it (an element or a field, for every variant of an enum and
+/// every field of a union) satisfies `is_match`. Deeply nested or recursive types count as a
+/// match, which is the conservative answer for both callers.
+fn contains_ty(ty: Ty, is_match: impl Fn(&RigidTy) -> bool + Copy) -> bool {
+    fn walk(ty: Ty, depth: usize, is_match: impl Fn(&RigidTy) -> bool + Copy) -> bool {
+        if depth > 16 {
+            return true;
+        }
+        let Some(kind) = ty.kind().rigid().cloned() else { return false };
+        if is_match(&kind) {
+            return true;
+        }
+        match kind {
+            RigidTy::Array(elem, _) | RigidTy::Slice(elem) => walk(elem, depth + 1, is_match),
+            RigidTy::Tuple(elems) => elems.iter().any(|elem| walk(*elem, depth + 1, is_match)),
+            RigidTy::Adt(def, args) => def.variants_iter().any(|variant| {
+                variant
+                    .fields()
+                    .iter()
+                    .any(|field| walk(field.ty_with_args(&args), depth + 1, is_match))
+            }),
+            _ => false,
+        }
+    }
+    walk(ty, 0, is_match)
+}
+
+/// Whether `ty` is a union or contains one (see `UnionMask`).
+fn has_union_bytes(ty: Ty) -> bool {
+    ty.kind().is_union() || has_nested_union(ty)
+}
+
+/// The state of the bytes of a `dst_ty` value transmuted from a `src_ty` value without unions: a
+/// byte of a union nested in `dst_ty` is initialized exactly when the corresponding byte of
+/// `src_ty` is a data byte, and the other bytes are marked as for any write of `dst_ty`. `None` if
+/// `src_ty` contains a union, or either layout is unknown or not a sized layout of the same size.
+fn transmute_init_mask(src_ty: Ty, dst_ty: Ty) -> Option<Vec<bool>> {
+    if has_union_bytes(src_ty) {
+        return None;
+    }
+    let src_info = PointeeInfo::from_ty(src_ty).ok()?;
+    let dst_info = PointeeInfo::from_ty(dst_ty).ok()?;
+    let PointeeLayout::Sized { layout: src_data, .. } = src_info.layout() else { return None };
+    let PointeeLayout::Sized { layout: dst_data, union_mask } = dst_info.layout() else {
+        return None;
+    };
+    if src_data.len() != dst_data.len() || union_mask.len() != dst_data.len() {
+        return None;
+    }
+    Some(
+        dst_data
+            .iter()
+            .zip(union_mask)
+            .zip(src_data)
+            .map(|((&data, &union), &src_data)| if union { src_data } else { data })
+            .collect(),
+    )
+}
+
+/// Whether `ty` is not a union but contains one, e.g. `[MaybeUninit<T>; N]`.
+fn has_nested_union(ty: Ty) -> bool {
+    matches!(
+        PointeeInfo::from_ty(ty).map(|info| match info.layout() {
+            PointeeLayout::Sized { union_mask, .. } => !union_mask.is_empty(),
+            _ => false,
+        }),
+        Ok(true)
+    )
+}
+
+impl MirVisitor for CheckUninitVisitor<'_> {
     fn visit_statement(&mut self, stmt: &Statement, location: Location) {
         // Leave it as an exhaustive match to be notified when a new kind is added.
         match &stmt.kind {
@@ -139,19 +447,67 @@ impl MirVisitor for CheckUninitVisitor {
                     });
                 }
 
-                // Preemptively check if we do not support computing the layout of a type because of
-                // inner union fields. This allows to inject `assert!(false)` early.
-                if let Err(reason @ LayoutComputationError::UnionAsField(_)) =
-                    PointeeInfo::from_ty(place.ty(&self.locals).unwrap())
-                {
-                    self.push_target(MemoryInitOp::Unsupported {
-                        reason: format!(
-                            "Checking memory initialization of type {} is not supported. {}",
-                            place.ty(&self.locals).unwrap(),
-                            reason
-                        ),
-                    });
-                    return;
+                // A write of a whole value whose type contains unions (e.g. an array of
+                // `MaybeUninit<T>`): the union bytes take the source's state, which the type does not
+                // determine. Copy it for a copy or move of another place; for a transmute from a
+                // value without unions (e.g. `[T; N]` to `[MaybeUninit<T>; N]` in `into_iter`), a
+                // union byte is initialized exactly where the source has a data byte; otherwise,
+                // e.g. for `[MaybeUninit::uninit(); N]`, mark them uninitialized, which can only
+                // cause false alarms. The data and padding bytes are then marked as for any write:
+                // through a pointer below, or here for other places; those writes leave the union
+                // bytes unchanged, so their order relative to the copies does not matter.
+                let place_ty = place.ty(&self.locals).unwrap();
+                if !place_ty.kind().is_union() && has_nested_union(place_ty) {
+                    let transmuted_mask = match rvalue {
+                        Rvalue::Cast(CastKind::Transmute, operand, _) => {
+                            transmute_init_mask(operand.ty(&self.locals).unwrap(), place_ty)
+                        }
+                        _ => None,
+                    };
+                    match rvalue {
+                        Rvalue::Use(operand @ (Operand::Copy(_) | Operand::Move(_)), _) => self
+                            .push_target(MemoryInitOp::AssignUnion {
+                                lvalue: place.clone(),
+                                rvalue: operand.clone(),
+                            }),
+                        Rvalue::Use(operand @ Operand::Constant(_), _) => {
+                            self.set_from_constant(place, operand)
+                        }
+                        // The mask also gives the data and padding bytes the state that the write
+                        // below marks, so the order of the two does not matter either.
+                        Rvalue::Cast(CastKind::Transmute, ..)
+                            if let Some(mask) = transmuted_mask =>
+                        {
+                            self.push_target(MemoryInitOp::SetMasked {
+                                operand: Operand::Copy(place.clone()),
+                                mask,
+                            })
+                        }
+                        _ => {
+                            // Reset before the write: operations inserted after an instruction do
+                            // not run in the order they are pushed, and the copies below must
+                            // come after the reset. The rvalue does not read union state from
+                            // the place it overwrites, except in an aggregate that reuses it,
+                            // which can only cause false alarms.
+                            self.push_target(MemoryInitOp::SetRef {
+                                operand: Operand::Copy(place.clone()),
+                                value: false,
+                                position: InsertPosition::Before,
+                            });
+                            // A struct, tuple or array built from values that contain unions,
+                            // e.g. `S { u }`: each such field takes the state of its operand.
+                            if let Rvalue::Aggregate(kind, operands) = rvalue {
+                                self.assign_union_fields(place, kind, operands);
+                            }
+                        }
+                    }
+                    if try_remove_topmost_deref(place).is_none() {
+                        self.push_target(MemoryInitOp::SetRef {
+                            operand: Operand::Copy(place.clone()),
+                            value: true,
+                            position: InsertPosition::After,
+                        });
+                    }
                 }
 
                 // Check whether we are assigning into a dereference (*ptr = _).
@@ -182,8 +538,13 @@ impl MirVisitor for CheckUninitVisitor {
                     }
                 }
                 // Check whether Rvalue creates a new initialized pointer previously not captured inside shadow memory.
+                // `&raw const (*p).f` for a raw pointer `p` creates no such pointer: the memory
+                // behind `p` is tracked already, and marking it initialized would hide reads of
+                // uninitialized memory through the new pointer.
                 if place.ty(&self.locals).unwrap().kind().is_raw_ptr()
-                    && let Rvalue::AddressOf(..) = rvalue
+                    && let Rvalue::AddressOf(_, borrowed) = rvalue
+                    && !self.is_address_through_raw_ptr(borrowed)
+                    && !self.is_in_union(borrowed)
                 {
                     self.push_target(MemoryInitOp::Set {
                         operand: Operand::Copy(place.clone()),
@@ -192,20 +553,17 @@ impl MirVisitor for CheckUninitVisitor {
                     });
                 }
 
-                // TODO: add support for ADTs which could have unions as subfields. Currently,
-                // if a union as a subfield is detected, `assert!(false)` will be injected from
-                // the type layout code.
+                // Whether the place, or a place it projects from, is a union, e.g. `u`, `*p` for
+                // `p: *mut U`, or `u.field`.
                 let is_inside_union = {
-                    let mut place_to_add_projections =
-                        Place { local: place.local, projection: vec![] };
-                    let mut contains_union =
-                        place_to_add_projections.ty(&self.locals).unwrap().kind().is_union();
+                    let mut prefix = Place { local: place.local, projection: vec![] };
+                    let mut contains_union = prefix.ty(&self.locals).unwrap().kind().is_union();
                     for projection_elem in place.projection.iter() {
-                        if place_to_add_projections.ty(&self.locals).unwrap().kind().is_union() {
-                            contains_union = true;
+                        if contains_union {
                             break;
                         }
-                        place_to_add_projections.projection.push(projection_elem.clone());
+                        prefix.projection.push(projection_elem.clone());
+                        contains_union = prefix.ty(&self.locals).unwrap().kind().is_union();
                     }
                     contains_union
                 };
@@ -218,10 +576,14 @@ impl MirVisitor for CheckUninitVisitor {
                             // This is a union-to-union assignment, so we need to copy the
                             // initialization state.
                             if place.ty(&self.locals).unwrap().kind().is_union() {
-                                self.push_target(MemoryInitOp::AssignUnion {
-                                    lvalue: place.clone(),
-                                    rvalue: operand.clone(),
-                                });
+                                if let Operand::Constant(_) = operand {
+                                    self.set_from_constant(place, operand);
+                                } else {
+                                    self.push_target(MemoryInitOp::AssignUnion {
+                                        lvalue: place.clone(),
+                                        rvalue: operand.clone(),
+                                    });
+                                }
                             } else {
                                 // This is assignment to a field of a union.
                                 self.push_target(MemoryInitOp::SetRef {
@@ -285,16 +647,31 @@ impl MirVisitor for CheckUninitVisitor {
         }
         // Leave it as an exhaustive match to be notified when a new kind is added.
         match &term.kind {
-            TerminatorKind::Call { func, args, destination, .. } => {
+            TerminatorKind::Call { func, args, destination, .. } => 'call: {
                 self.super_terminator(term, location);
-                let instance = match try_resolve_instance(&self.locals, func) {
+                let instance = match try_resolve_instance(self.tcx, &self.locals, func) {
                     Ok(instance) => instance,
                     Err(reason) => {
-                        self.super_terminator(term, location);
                         self.push_target(MemoryInitOp::Unsupported { reason });
-                        return;
+                        // Publish entry loads and operand checks through the terminator epilogue.
+                        break 'call;
                     }
                 };
+                // Check arguments and the destination for memory initialization state,
+                // including unions inside tuples, before storing argument state.
+                if instance.kind == InstanceKind::Shim
+                    && (args.iter().any(|arg| {
+                        shim_type_may_carry_shadow(self.tcx, arg.ty(&self.locals).unwrap())
+                    }) || shim_type_may_carry_shadow(
+                        self.tcx,
+                        destination.ty(&self.locals).unwrap(),
+                    ))
+                {
+                    self.push_target(MemoryInitOp::Unsupported {
+                        reason: unsupported_call_reason("shadow transfers through Shim instances"),
+                    });
+                    break 'call;
+                }
                 match instance.kind {
                     InstanceKind::Intrinsic => {
                         match Intrinsic::from_instance(&instance) {
@@ -379,6 +756,14 @@ impl MirVisitor for CheckUninitVisitor {
                                     value: true,
                                     position: InsertPosition::After,
                                 });
+                                // The stored value's union bytes keep the value's state, as for
+                                // an assignment `*dst = src`: marking them initialized would hide
+                                // a store of `MaybeUninit::uninit()`.
+                                if let Some(pointee) = args[1].ty(&self.locals).ok()
+                                    && has_union_bytes(pointee)
+                                {
+                                    self.store_union_value(&args[0], &args[1]);
+                                }
                             }
                             // `volatile_set_memory(dst, val, count)` has the same shape and the
                             // same memory-initialization effect as `write_bytes(dst, val, count)`;
@@ -391,10 +776,15 @@ impl MirVisitor for CheckUninitVisitor {
                                     position: InsertPosition::After,
                                 }),
                             // An intrinsic that Kani does not know, but whose fallback body it uses
-                            // (e.g. `integer_max`, new in nightly-2026-11-17), runs ordinary MIR,
-                            // which is instrumented like any other function: an ordinary call.
+                            // (e.g. `integer_max`, new in nightly-2026-11-17, or
+                            // `select_unpredictable`), runs ordinary MIR, which is instrumented
+                            // like any other function: an ordinary call. Its arguments and return
+                            // value pass union state through the argument buffer as for any call.
                             Intrinsic::Unimplemented { .. }
-                                if !crate::intrinsics::uses_kani_model(&instance) => {}
+                                if !crate::intrinsics::uses_kani_model(&instance) =>
+                            {
+                                self.instrument_call_with_body(&instance, args, destination)
+                            }
                             intrinsic => {
                                 self.push_target(MemoryInitOp::Unsupported {
                                     reason: format!("Kani does not support reasoning about memory initialization of intrinsic `{intrinsic:?}`."),
@@ -402,7 +792,9 @@ impl MirVisitor for CheckUninitVisitor {
                             }
                         }
                     }
-                    InstanceKind::Item => {
+                    InstanceKind::Item | InstanceKind::Shim => {
+                        // Model foreign allocation calls here. Calls with MIR bodies pass the
+                        // state of unions in their arguments and return value.
                         if instance.is_foreign_item() {
                             match instance.name().as_str() {
                                 "alloc::alloc::__rust_alloc" | "alloc::alloc::__rust_realloc" => {
@@ -429,22 +821,12 @@ impl MirVisitor for CheckUninitVisitor {
                                 _ => {}
                             }
                         } else {
-                            let union_args: Vec<_> = args
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, arg)| arg.ty(&self.locals).unwrap().kind().is_union())
-                                .collect();
-                            if !union_args.is_empty() {
-                                for (idx, operand) in union_args {
-                                    self.push_target(MemoryInitOp::StoreArgument {
-                                        operand: operand.clone(),
-                                        argument_no: idx + 1, // since arguments are 1-indexed
-                                    })
-                                }
-                            }
+                            self.instrument_call_with_body(&instance, args, destination);
                         }
                     }
-                    _ => {}
+                    InstanceKind::Virtual { .. } | InstanceKind::LlvmIntrinsic => {
+                        unreachable!("the shared resolver rejects unsupported callees")
+                    }
                 }
             }
             TerminatorKind::Drop { place, .. } => {
@@ -479,6 +861,15 @@ impl MirVisitor for CheckUninitVisitor {
                     });
                 }
             }
+            TerminatorKind::Return if has_union_bytes(self.locals[0].ty) => {
+                // The caller loads the state of a returned value containing a union from the
+                // argument buffer after the call (see `LoadReturnValue`).
+                self.super_terminator(term, location);
+                self.push_target(MemoryInitOp::StoreArgument {
+                    operand: Operand::Copy(Place::from(0)),
+                    argument_no: 0,
+                });
+            }
             TerminatorKind::Goto { .. }
             | TerminatorKind::SwitchInt { .. }
             | TerminatorKind::Resume
@@ -499,7 +890,10 @@ impl MirVisitor for CheckUninitVisitor {
             match elem {
                 ProjectionElem::Deref => {
                     let ptr_ty = intermediate_place.ty(&self.locals).unwrap();
-                    if ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) {
+                    if ptr_ty.kind().is_raw_ptr()
+                        && !points_to_trait_object(ptr_ty)
+                        && !self.is_address_only(idx)
+                    {
                         self.push_target(MemoryInitOp::Check {
                             operand: Operand::Copy(intermediate_place.clone()),
                         });
@@ -511,17 +905,11 @@ impl MirVisitor for CheckUninitVisitor {
                 ProjectionElem::Field(_, _) => {
                     if intermediate_place.ty(&self.locals).unwrap().kind().is_union()
                         && !ptx.is_mutating()
+                        && !self.is_address_only(idx)
                     {
-                        let contains_deref_projection =
-                            { place.projection.contains(&ProjectionElem::Deref) };
-                        if contains_deref_projection {
-                            // We do not currently support having a deref projection in the same
-                            // place as union field access.
-                            self.push_target(MemoryInitOp::Unsupported {
-                                reason: "Kani does not yet support performing a dereference on a union field".to_string(),
-                            });
-                        }
                         // Accessing a place inside the union, need to check if it is initialized.
+                        // This works the same through a pointer (`(*ptr).field`): the check is on
+                        // the field's bytes at its address.
                         self.push_target(MemoryInitOp::CheckRef {
                             operand: Operand::Copy(place.clone()),
                         });
@@ -603,7 +991,55 @@ impl MirVisitor for CheckUninitVisitor {
                 }
                 CastKind::Transmute => {
                     let operand_ty = operand.ty(&self.locals).unwrap();
-                    if !tys_layout_compatible_to_size(&operand_ty, ty) {
+                    let requirement = transmute_requirement(&operand_ty, ty);
+                    if let (
+                        TransmuteRequirement::Dynamic(mask),
+                        Operand::Copy(place) | Operand::Move(place),
+                    ) = (&requirement, operand)
+                    {
+                        // Bytes of a union in the source become data bytes of the target
+                        // (`MaybeUninit::assume_init`): whether they are initialized depends on
+                        // what was written to the union, so check its memory.
+                        self.push_target(MemoryInitOp::CheckMasked {
+                            operand: Operand::Copy(place.clone()),
+                            mask: mask.clone(),
+                        });
+                        // A reference must also point to a valid value, but if the union can
+                        // hold a raw pointer, it may point to uninitialized memory. Reads through
+                        // references are not checked, so check the pointee here. A union holding
+                        // only references (`MaybeUninit<&T>`) needs no check: a reference was
+                        // valid when it was written, and Kani does not track the memory behind
+                        // references, so checking it would be a false alarm.
+                        if contains_raw_pointer(operand_ty) {
+                            match ty.kind().rigid() {
+                                Some(RigidTy::Ref(_, pointee, _))
+                                    if PointeeInfo::from_ty(*pointee).is_ok_and(|info| {
+                                        matches!(
+                                            info.layout(),
+                                            PointeeLayout::Sized { .. }
+                                                | PointeeLayout::Union { .. }
+                                        )
+                                    }) =>
+                                {
+                                    self.push_target(MemoryInitOp::CheckAs {
+                                        operand: operand.clone(),
+                                        pointee_ty: *pointee,
+                                    })
+                                }
+                                _ if contains_reference(*ty) => {
+                                    self.push_target(MemoryInitOp::Unsupported {
+                                        reason:
+                                            "Kani does not support checking the value behind a \
+                                             reference transmuted from a union."
+                                                .to_string(),
+                                    })
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if !matches!(requirement, TransmuteRequirement::Compatible)
+                        && !tys_layout_compatible_to_size(&operand_ty, ty)
+                    {
                         // If transmuting between two types of incompatible layouts, padding
                         // bytes are exposed, which is UB.
                         self.push_target(MemoryInitOp::TriviallyUnsafe {
@@ -640,7 +1076,19 @@ impl MirVisitor for CheckUninitVisitor {
                 _ => {}
             }
         };
-        self.super_rvalue(rvalue, location);
+        if let Rvalue::AddressOf(_, place) = rvalue {
+            self.address_only_from = Some(
+                place
+                    .projection
+                    .iter()
+                    .rposition(|elem| *elem == ProjectionElem::Deref)
+                    .unwrap_or(0),
+            );
+            self.super_rvalue(rvalue, location);
+            self.address_only_from = None;
+        } else {
+            self.super_rvalue(rvalue, location);
+        }
     }
 }
 
@@ -830,15 +1278,57 @@ fn try_remove_topmost_deref(place: &Place) -> Option<Place> {
     }
 }
 
-/// Try retrieving instance for the given function operand.
-fn try_resolve_instance(locals: &[LocalDecl], func: &Operand) -> Result<Instance, String> {
-    let ty = func.ty(locals).unwrap();
-    match ty.kind() {
-        TyKind::RigidTy(RigidTy::FnDef(def, args)) => Ok(Instance::resolve(def, &args).unwrap()),
-        _ => Err(format!(
-            "Kani was not able to resolve the instance of the function operand `{ty:?}`. Currently, memory initialization checks in presence of function pointers and vtable calls are not supported. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
-        )),
+/// Resolve a call operand and discard the checked body.
+fn try_resolve_instance(
+    tcx: TyCtxt,
+    locals: &[LocalDecl],
+    func: &Operand,
+) -> Result<Instance, String> {
+    resolve_call(tcx, func.ty(locals).unwrap()).map(|(instance, _)| instance)
+}
+
+/// Check for unions or unclassified types in a shim's by-value storage.
+/// Follow aggregate fields and captures; stop at pointers and references.
+fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
+    fn inspect<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        ty: rustc_middle::ty::Ty<'tcx>,
+        visited: &mut HashSet<rustc_middle::ty::Ty<'tcx>>,
+    ) -> bool {
+        use rustc_middle::ty::TyKind;
+        if !visited.insert(ty) {
+            return false;
+        }
+        match ty.kind() {
+            TyKind::Adt(def, args) => {
+                def.is_union()
+                    || def.all_fields().any(|field| {
+                        inspect(tcx, field.ty(tcx, *args).skip_normalization(), visited)
+                    })
+            }
+            TyKind::Tuple(fields) => fields.iter().any(|field| inspect(tcx, field, visited)),
+            TyKind::Array(element, _) | TyKind::Pat(element, _) => inspect(tcx, *element, visited),
+            TyKind::Closure(_, args) => inspect(tcx, args.as_closure().tupled_upvars_ty(), visited),
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Never
+            | TyKind::FnDef(..)
+            | TyKind::FnPtr(..)
+            | TyKind::RawPtr(..)
+            | TyKind::Ref(..) => false,
+            _ => true,
+        }
     }
+    inspect(tcx, rustc_internal::internal(tcx, ty), &mut HashSet::new())
+}
+
+fn unsupported_call_reason(kind: &str) -> String {
+    format!(
+        "Kani does not support memory initialization checks across {kind}. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+    )
 }
 
 /// The pointer argument of an allocation shim, as a raw pointer.
