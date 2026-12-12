@@ -20,7 +20,7 @@ use rustc_public::{
     mir::{Body, Mutability, Place, mono::Instance},
     ty::{FnDef, GenericArgs, Ty},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use tracing::trace;
 use uninit_visitor::CheckUninitVisitor;
@@ -34,8 +34,8 @@ pub struct UninitPass {
     pub safety_check_type: CheckType,
     pub unsupported_check_type: CheckType,
     pub mem_init_fn_cache: HashMap<KaniFunction, FnDef>,
-    /// Functions whose body a stub replaces.
-    pub stubbed: HashSet<FnDef>,
+    /// Whether this codegen unit has explicit stubs.
+    pub has_stubs: bool,
 }
 
 impl TransformPass for UninitPass {
@@ -73,7 +73,7 @@ impl TransformPass for UninitPass {
             self.safety_check_type.clone(),
             self.unsupported_check_type.clone(),
             &mut self.mem_init_fn_cache,
-            CheckUninitVisitor::new(tcx, instance, &self.stubbed),
+            CheckUninitVisitor::new(tcx, instance, self.has_stubs),
         );
 
         (changed || instrumentation_added, body)

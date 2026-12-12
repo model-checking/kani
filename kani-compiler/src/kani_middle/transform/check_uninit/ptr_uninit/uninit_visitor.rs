@@ -27,7 +27,7 @@ use crate::{
     },
 };
 use rustc_middle::ty::TyCtxt;
-use rustc_public::{CrateDefType, rustc_internal};
+use rustc_public::{CrateDef, CrateDefType, rustc_internal};
 use rustc_public::{
     mir::{
         AggregateKind, BorrowKind, CastKind, Local, LocalDecl, MirVisitor, NonDivergingIntrinsic,
@@ -37,18 +37,18 @@ use rustc_public::{
         mono::{Instance, InstanceKind},
         visit::{Location, PlaceContext},
     },
-    ty::{AdtKind, ConstantKind, FnDef, RigidTy, Ty, TyConstKind, TyKind},
+    ty::{AdtKind, ConstantKind, RigidTy, Ty, TyConstKind, TyKind},
 };
 use std::collections::HashSet;
 
-pub struct CheckUninitVisitor<'a, 'tcx> {
+pub struct CheckUninitVisitor<'tcx> {
     tcx: TyCtxt<'tcx>,
     instance: Instance,
     locals: Vec<LocalDecl>,
     /// Locals that only ever hold a pointer read out of a `Box` (see `box_pointer_locals`).
     box_pointers: HashSet<Local>,
-    /// Functions whose body a stub replaces.
-    stubbed: &'a HashSet<FnDef>,
+    /// Whether this codegen unit has explicit stubs.
+    has_stubs: bool,
     /// The targets of calls through function pointers that are instrumented as calls to them.
     fn_ptr_targets: FnPtrTargets,
     /// All target instructions in the body.
@@ -64,7 +64,7 @@ pub struct CheckUninitVisitor<'a, 'tcx> {
     address_only_from: Option<usize>,
 }
 
-impl TargetFinder for CheckUninitVisitor<'_, '_> {
+impl TargetFinder for CheckUninitVisitor<'_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
         self.locals = body.locals().to_vec();
         self.box_pointers = box_pointer_locals(body, &self.locals);
@@ -120,14 +120,14 @@ impl TargetFinder for CheckUninitVisitor<'_, '_> {
     }
 }
 
-impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance, stubbed: &'a HashSet<FnDef>) -> Self {
+impl<'tcx> CheckUninitVisitor<'tcx> {
+    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance, has_stubs: bool) -> Self {
         Self {
             tcx,
             instance,
             locals: vec![],
             box_pointers: HashSet::new(),
-            stubbed,
+            has_stubs,
             fn_ptr_targets: FnPtrTargets::new(),
             targets: vec![],
             address_only_from: None,
@@ -173,12 +173,16 @@ impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
 
     /// The proven targets of the calls through function pointers in `body` (see
     /// `fn_ptr_call_targets`) that the points-to analysis follows too. The analysis reads the
-    /// original bodies of the caller and target. A replaced caller can pass different arguments
-    /// even when the call has the same span and target.
+    /// original bodies. A stub can change the arguments reaching a call even when the stubbed
+    /// function and the function containing the indirect call are different.
     fn proven_fn_ptr_targets(&self, body: &MutableBody) -> FnPtrTargets {
+        if self.has_stubs {
+            return FnPtrTargets::new();
+        }
         let targets = fn_ptr_call_targets(self.tcx, body.blocks(), body.locals(), body.arg_count());
         if targets.values().all(Option::is_none)
             || self.has_replaced_body(self.instance)
+            || self.is_enclosed_by_contract()
             || self.has_loop_contract(body)
         {
             return FnPtrTargets::new();
@@ -215,13 +219,23 @@ impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
         })
     }
 
-    /// Whether a stub, a contract or a Kani model may replace the body of `instance`.
+    /// Whether a contract or a Kani model may replace the body of `instance`.
     fn has_replaced_body(&self, instance: Instance) -> bool {
         let attributes = KaniAttributes::for_instance(self.tcx, instance);
-        attributes.fn_marker().is_some()
-            || attributes.has_contract()
-            || matches!(instance.ty().kind(), TyKind::RigidTy(RigidTy::FnDef(def, _))
-                if self.stubbed.contains(&def))
+        attributes.fn_marker().is_some() || attributes.has_contract()
+    }
+
+    /// Contract dispatch replaces a registration helper with a call to a generated closure.
+    /// Points-to reads the original helper. Use the enclosing function's contract attribute
+    /// because the generated marker is on a `let` statement rather than on the closure item.
+    fn is_enclosed_by_contract(&self) -> bool {
+        let def_id = rustc_internal::internal(self.tcx, self.instance.def.def_id());
+        let mut enclosing = def_id;
+        while self.tcx.is_closure_like(enclosing) {
+            let Some(parent) = self.tcx.opt_parent(enclosing) else { return false };
+            enclosing = parent;
+        }
+        enclosing != def_id && KaniAttributes::for_item(self.tcx, enclosing).has_contract()
     }
 
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
@@ -359,7 +373,7 @@ impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
     }
 }
 
-impl CheckUninitVisitor<'_, '_> {
+impl CheckUninitVisitor<'_> {
     /// For an aggregate `place = kind(operands)`, copy the state of each operand that is a place
     /// containing a union to the field of `place` it initializes.
     fn assign_union_fields(&mut self, place: &Place, kind: &AggregateKind, operands: &[Operand]) {
@@ -489,7 +503,7 @@ fn has_nested_union(ty: Ty) -> bool {
     )
 }
 
-impl MirVisitor for CheckUninitVisitor<'_, '_> {
+impl MirVisitor for CheckUninitVisitor<'_> {
     fn visit_statement(&mut self, stmt: &Statement, location: Location) {
         // Leave it as an exhaustive match to be notified when a new kind is added.
         match &stmt.kind {
