@@ -234,7 +234,7 @@ impl KaniSession {
         let mut result = match res {
             Ok(Ok(output)) => {
                 if let Some(error) = &output.parse_error {
-                    eprintln!("error: {error}");
+                    eprintln!("error: {error:#}");
                 }
                 VerificationResult::from(output, harness.attributes.should_panic, start_time)
             }
