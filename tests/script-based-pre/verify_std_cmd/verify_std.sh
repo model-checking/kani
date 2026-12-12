@@ -135,5 +135,32 @@ RUSTFLAGS="--cfg=uninit_checks" kani verify-std \
     -Z mem-predicates \
     -Z uninit-checks
 
+# `kani list --std` writes to `<target-dir>/kani/`, and `--output` overrides it.
+# See https://github.com/model-checking/kani/issues/5124
+echo "[TEST] Run kani list --std"
+pushd "${TMP_DIR}" >& /dev/null
+kani list \
+    -Z function-contracts \
+    -Z mem-predicates \
+    --std library \
+    --format json > list-default.log 2>&1
+kani list \
+    -Z function-contracts \
+    -Z mem-predicates \
+    --std library \
+    --format markdown \
+    --output list-output > list-output.log 2>&1
+popd >& /dev/null
+for list_file in target/kani/kani-list.json list-output/kani-list.md; do
+    [ -f "${TMP_DIR}/${list_file}" ] \
+        && echo "Found ${list_file} as expected" \
+        || echo "Missing ${list_file}"
+done
+for stray_file in kani-list.json kani-list.md; do
+    [ -e "${TMP_DIR}/${stray_file}" ] \
+        && echo "Unexpected ${stray_file} in the current directory" \
+        || echo "No ${stray_file} in the current directory as expected"
+done
+
 # Cleanup
 rm -r ${TMP_DIR}
