@@ -1,8 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // Test that the caller can write through a raw pointer returned by a stub.
-// Use 12 object bits to match the pointer encoding in the tuple test.
-// kani-flags: -Zfunction-contracts -Zstubbing -Zunstable-options --no-assert-contracts --cbmc-args --object-bits 12
+// kani-flags: -Zfunction-contracts -Zstubbing -Zunstable-options --no-assert-contracts
 
 #[kani::ensures(|r| *r == dst.wrapping_add(1))]
 fn next(dst: *mut u64) -> *mut u64 {

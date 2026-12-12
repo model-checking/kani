@@ -133,7 +133,7 @@ impl AnyModifiesPass {
                         && !fields.is_empty()
                         && fields.iter().copied().all(is_thin_raw_pointer)
                     {
-                        raw_returns.push((bb_idx, any_raw, destination.clone(), target, fields));
+                        raw_returns.push((bb_idx, destination.clone(), target, fields));
                         continue;
                     }
                 }
@@ -195,8 +195,10 @@ impl AnyModifiesPass {
             return (changed, body);
         }
 
+        // Entries are only added when the raw pointer generator is available.
+        let any_raw = self.kani_any_raw.unwrap();
         let mut body = MutableBody::from(body);
-        for (bb, any_raw, destination, target, fields) in raw_returns {
+        for (bb, destination, target, fields) in raw_returns {
             let mut source = SourceInstruction::Terminator { bb };
             let span = source.span(body.blocks());
             body.replace_terminator(

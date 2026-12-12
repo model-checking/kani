@@ -1,8 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // Test that a stub can return a tuple of raw pointers that the caller can use.
-// Use 12 object bits to fix the object and offset widths in the boundary pointer comparisons.
-// kani-flags: -Zfunction-contracts -Zstubbing -Zmem-predicates -Zunstable-options --no-assert-contracts --cbmc-args --object-bits 12
+// kani-flags: -Zfunction-contracts -Zstubbing -Zmem-predicates -Zunstable-options --no-assert-contracts
 
 type Cursors = (*const u64, *const u64, *mut u64);
 
