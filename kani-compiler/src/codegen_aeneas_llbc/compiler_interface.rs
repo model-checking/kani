@@ -12,6 +12,7 @@ use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
 use crate::kani_middle::provide;
 use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
 use charon_lib::ast::{DedupSerializer, ItemId, RuntimeChecks, TranslatedCrate};
@@ -25,9 +26,9 @@ use rustc_codegen_ssa::back::archive::{
 };
 use rustc_codegen_ssa::back::link::link_binary;
 use rustc_codegen_ssa::traits::CodegenBackend;
-use rustc_codegen_ssa::{CompiledModules, CrateInfo};
+use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
 use rustc_data_structures::fx::FxHashMap;
-use rustc_data_structures::unord::UnordMap;
+use rustc_data_structures::unord::{UnordMap, UnordSet};
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir::def_id::{DefId as InternalDefId, LOCAL_CRATE};
 use rustc_metadata::EncodedMetadata;
@@ -40,7 +41,7 @@ use rustc_public::ty::FnDef;
 use rustc_public::{CrateDef, DefId};
 use rustc_session::config::{OutputFilenames, OutputType};
 use rustc_session::output::out_filename;
-use rustc_session::{IncrCompSession, Session};
+use rustc_session::{EarlySession, IncrCompSession, Session};
 use rustc_structures::CrateType;
 use std::any::Any;
 use std::fs::File;
@@ -164,6 +165,18 @@ impl LlbcCodegenBackend {
 }
 
 impl CodegenBackend for LlbcCodegenBackend {
+    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
+        TargetConfig {
+            internal_target_features: UnordSet::from_iter(required_target_features(sess)),
+            // The remaining fields keep rustc's defaults.
+            has_reliable_f16: true,
+            has_reliable_f16_math: true,
+            has_reliable_f16b: true,
+            has_reliable_f128: true,
+            has_reliable_f128_math: true,
+        }
+    }
+
     fn provide(&self, providers: &mut Providers) {
         QUERY_DB.with(|db| provide::provide(providers, &db.borrow()));
     }

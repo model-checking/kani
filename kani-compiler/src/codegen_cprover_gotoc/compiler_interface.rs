@@ -14,6 +14,7 @@ use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
 use crate::kani_middle::provide;
 use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
 use cbmc::goto_program::Location;
@@ -43,7 +44,6 @@ use rustc_public::ty::FnDef;
 use rustc_session::config::{OutputFilenames, OutputType};
 use rustc_session::output::out_filename;
 use rustc_session::{EarlySession, IncrCompSession, Session};
-use rustc_span::{Symbol, sym};
 use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
@@ -295,23 +295,7 @@ impl CodegenBackend for GotocCodegenBackend {
     }
 
     fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        // This code is adapted from the cranelift backend:
-        // https://github.com/rust-lang/rust/blob/a124fb3cb7291d75872934f411d81fe298379ace/compiler/rustc_codegen_cranelift/src/lib.rs#L184
-        let target_features = if sess.target.arch == Arch::X86_64 && sess.target.os != Os::None {
-            // x86_64 mandates SSE2 support and rustc requires the x87 feature to be enabled
-            vec![sym::sse, sym::sse2, Symbol::intern("x87")]
-        } else if sess.target.arch == Arch::AArch64 {
-            match sess.target.os {
-                Os::None => vec![],
-                // On macOS the aes, sha2 and sha3 features are enabled by default and ring
-                // fails to compile on macOS when they are not present.
-                Os::MacOs => vec![sym::neon, sym::aes, sym::sha2, sym::sha3],
-                // AArch64 mandates Neon support
-                _ => vec![sym::neon],
-            }
-        } else {
-            vec![]
-        };
+        let target_features = required_target_features(sess);
         let has_reliable_f128 = true;
         let has_reliable_f16 = true;
 
