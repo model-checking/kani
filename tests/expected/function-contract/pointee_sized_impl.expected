@@ -1,0 +1,20 @@
+Checking harness check_caller_foreign...
+Failed Checks: can_dereference(self.0)
+VERIFICATION:- FAILED
+
+Checking harness check_caller_out_of_bounds...
+Failed Checks: can_dereference(self.0)
+VERIFICATION:- FAILED
+
+Checking harness check_caller_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness check_touch_slice...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness check_touch_sized...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - check_caller_foreign
+Verification failed for - check_caller_out_of_bounds
+Complete - 3 successfully verified harnesses, 2 failures, 5 total.
