@@ -35,7 +35,7 @@ In other word, we replace the next function with the nth function to get the cur
 
 We overwrite the returned type R of Rust into_iter() for a type T by a corresponding Kani internal type K which implements KaniIter trait as follows:
 
-T: array ,  R: IntoIter,  K: KaniPtrIter
+T: array ,  R: IntoIter,  K: KaniArrayIter
 T: slice ,  R: IntoIter,  K: KaniPtrIter
 T: Iter  ,  R: Iter,      K: KaniRefIter
 T: Range ,  R: Range,  K: Range
@@ -93,6 +93,35 @@ macro_rules! generate_iter {
             }
             fn len(&self) -> usize {
                 self.len
+            }
+        }
+
+        /// The iterator of a `for` loop over an array. It owns the array, as the array's
+        /// `into_iter` does: `kani_into_iter` takes the array by value, so a pointer to that
+        /// argument would dangle once it returns.
+        pub struct KaniArrayIter<T, const N: usize> {
+            pub array: [T; N],
+        }
+
+        impl<T: Copy, const N: usize> KaniArrayIter<T, N> {
+            pub fn new(array: [T; N]) -> Self {
+                KaniArrayIter { array }
+            }
+        }
+
+        impl<T: Copy, const N: usize> KaniIter for KaniArrayIter<T, N> {
+            type Item = T;
+            fn nth(&self, i: usize) -> Self::Item {
+                self.array[i]
+            }
+            fn first(&self) -> Self::Item {
+                self.nth(0)
+            }
+            fn assumption(&self) -> bool {
+                true
+            }
+            fn len(&self) -> usize {
+                N
             }
         }
 
@@ -394,9 +423,9 @@ macro_rules! generate_iter {
         }
 
         impl<T: Copy, const N: usize> KaniIntoIter for [T; N] {
-            type Iter = KaniPtrIter<T>;
+            type Iter = KaniArrayIter<T, N>;
             fn kani_into_iter(self) -> Self::Iter {
-                KaniPtrIter::new(self.as_ptr(), N)
+                KaniArrayIter::new(self)
             }
         }
 
