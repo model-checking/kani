@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Zfunction-contracts -Zstubbing -Zmem-predicates -Zunstable-options --no-assert-contracts
 
-use kani::mem::{can_dereference, same_allocation};
-
-#[kani::ensures(|r| can_dereference(*r))]
+#[kani::ensures(|r| kani::mem::can_dereference(*r))]
 fn return_readable(p: *const u8) -> *const u8 {
     p
 }
 
-#[kani::ensures(|r| same_allocation(*r, p) && can_dereference(*r))]
+#[kani::ensures(|r| kani::mem::same_allocation(*r, p) && kani::mem::can_dereference(*r))]
 fn return_readable_in_allocation(p: *const u8) -> *const u8 {
     p
 }
