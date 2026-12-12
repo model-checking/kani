@@ -34,11 +34,16 @@ use rustc_middle::ty::{EarlyBinder, TyCtxt, TypingEnv};
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
+use rustc_span::def_id::DefId;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
 pub use internal_mir::RustcInternalMir;
+
+pub(super) fn is_adt_constructor(tcx: TyCtxt, def_id: DefId) -> bool {
+    matches!(tcx.def_kind(def_id), DefKind::Ctor(..))
+}
 
 /// Build the `Body` for an instance whose body `rustc_public` does not surface.
 ///
@@ -51,7 +56,7 @@ pub use internal_mir::RustcInternalMir;
 /// representation. Returns `None` for any other instance.
 fn build_missing_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
     let internal_instance = rustc_internal::internal(tcx, instance);
-    if !matches!(tcx.def_kind(internal_instance.def_id()), DefKind::Ctor(..)) {
+    if !is_adt_constructor(tcx, internal_instance.def_id()) {
         return None;
     }
     let internal_body = tcx.instance_mir(internal_instance.def).clone();
