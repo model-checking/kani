@@ -1,0 +1,11 @@
+assigns.1\
+- Status: SUCCESS\
+- Description: "Check that *var_\
+zst_target_order_fail.rs:11:5 in function write_outside::
+
+assigns.2\
+- Status: FAILURE\
+- Description: "Check that *var_\
+zst_target_order_fail.rs:12:5 in function write_outside::
+
+VERIFICATION:- FAILED

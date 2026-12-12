@@ -29,10 +29,9 @@ use crate::{
     kani_middle::{
         points_to::{MemLoc, PointsToGraph},
         reachability::CallGraph,
-        transform::{RustcInternalMir, instance_body},
+        transform::{RustcInternalMir, instance_body, is_adt_constructor},
     },
 };
-use rustc_hir::def::DefKind;
 use rustc_middle::{
     mir::{
         BasicBlock, BinOp, Body, CallReturnPlaces, Location, NonDivergingIntrinsic, Operand, Place,
@@ -214,14 +213,12 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     ) {
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
             // Instrumentation stops execution at unsupported calls before their effects occur.
-            let Ok(instance) = resolve_callee(rustc_internal::stable(func.ty(self.body, self.tcx)))
+            let Ok(callee) =
+                resolve_callee(self.tcx, rustc_internal::stable(func.ty(self.body, self.tcx)))
             else {
                 return;
             };
-            let Ok(body) = self.callee_internal_body(instance) else {
-                return;
-            };
-            let instance = rustc_internal::internal(self.tcx, instance);
+            let instance = rustc_internal::internal(self.tcx, callee);
             match instance.def {
                 // Intrinsics could introduce aliasing edges we care about, so need to handle them.
                 InstanceKind::Intrinsic(_) => {
@@ -350,6 +347,14 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                         }
                     } else {
                         // Otherwise, handle this as a regular function call.
+                        let Some(body) = self.callee_internal_body(callee, instance) else {
+                            // If MIR availability and loading ever disagree, stop before
+                            // analyzing the caller without the callee's memory effects.
+                            self.tcx.dcx().span_fatal(
+                                terminator.source_info.span,
+                                bodyless_call_reason(callee),
+                            );
+                        };
                         if self.active_calls.borrow().contains(&instance) {
                             self.tcx.dcx().span_err(
                                 terminator.source_info.span,
@@ -357,7 +362,6 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                             );
                             self.tcx.dcx().abort_if_errors();
                         }
-                        let Some(body) = body else { return };
                         self.apply_regular_call_effect(state, instance, &body, args, destination);
                     }
                 }
@@ -375,48 +379,37 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     }
 }
 
-/// Resolve a supported direct callee and return its MIR body.
-/// Intrinsics and foreign items return no body.
-pub fn resolve_call(
-    tcx: TyCtxt,
-    func_ty: StableTy,
-) -> Result<(StableInstance, Option<StableBody>), String> {
-    let instance = resolve_callee(func_ty)?;
-    Ok((instance, callee_body(tcx, instance)?))
-}
-
-/// Resolve a direct callee without loading its body.
-fn resolve_callee(func_ty: StableTy) -> Result<StableInstance, String> {
+/// Resolve a supported direct callee without loading its body.
+pub(crate) fn resolve_callee(tcx: TyCtxt, func_ty: StableTy) -> Result<StableInstance, String> {
     let StableTyKind::RigidTy(StableRigidTy::FnDef(def, args)) = func_ty.kind() else {
         return Err(unsupported_call_reason("calls through function pointers"));
     };
-    StableInstance::resolve(def, &args).map_err(|err| {
+    let instance = StableInstance::resolve(def, &args).map_err(|err| {
         format!("Kani could not resolve function item `{func_ty:?}` for memory initialization checks: {err:?}.")
-    })
-}
-
-/// The MIR body of a resolved callee, `None` for intrinsics and foreign items, or why Kani does not
-/// support calls to it.
-fn callee_body(tcx: TyCtxt, instance: StableInstance) -> Result<Option<StableBody>, String> {
+    })?;
     let reason = match instance.kind {
-        StableInstanceKind::Intrinsic => return Ok(None),
-        StableInstanceKind::Item if instance.is_foreign_item() => return Ok(None),
-        StableInstanceKind::Item | StableInstanceKind::Shim => {
-            // Check MIR availability for the instance, including compiler-generated shims and
-            // constructors from other crates, and report explicit tail calls before converting
-            // user code to stable MIR.
-            if let Some(body) = instance_body(tcx, instance) {
-                return Ok(Some(body));
-            }
-            format!("calls to bodyless {:?} instances", instance.kind)
+        // rustc generates MIR for shims even when their definitions have no item body.
+        StableInstanceKind::Intrinsic | StableInstanceKind::Shim => return Ok(instance),
+        StableInstanceKind::Item
+            if instance.is_foreign_item()
+                || instance.has_body()
+                || is_adt_constructor(tcx, rustc_internal::internal(tcx, instance).def_id()) =>
+        {
+            // instance_body also builds MIR for constructors whose item MIR is missing.
+            return Ok(instance);
         }
+        StableInstanceKind::Item => return Err(bodyless_call_reason(instance)),
         StableInstanceKind::Virtual { .. } => "trait object method calls".to_string(),
         StableInstanceKind::LlvmIntrinsic => "calls to LlvmIntrinsic instances".to_string(),
     };
     Err(unsupported_call_reason(&reason))
 }
 
-fn unsupported_call_reason(kind: &str) -> String {
+fn bodyless_call_reason(instance: StableInstance) -> String {
+    unsupported_call_reason(&format!("calls to bodyless {:?} instances", instance.kind))
+}
+
+pub(crate) fn unsupported_call_reason(kind: &str) -> String {
     format!(
         "Kani does not support memory initialization checks across {kind}. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
     )
@@ -483,22 +476,22 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
     }
 
-    /// [callee_body], converted to internal MIR. A constructor's body is loaded at most once per
+    /// Load a regular callee's internal MIR. A constructor's body is loaded at most once per
     /// analysis run.
-    fn callee_internal_body(&self, instance: StableInstance) -> Result<Option<Rc<Body<'tcx>>>, ()> {
-        if let Some(body) = self.ctor_bodies.borrow().get(&instance) {
-            return Ok(Some(body.clone()));
+    fn callee_internal_body(
+        &self,
+        callee: StableInstance,
+        instance: Instance<'tcx>,
+    ) -> Option<Rc<Body<'tcx>>> {
+        if let Some(body) = self.ctor_bodies.borrow().get(&callee) {
+            return Some(body.clone());
         }
-        let body = callee_body(self.tcx, instance)
-            .map_err(|_| ())?
-            .map(|body| Rc::new(body.internal_mir(self.tcx)));
-        if let Some(body) = &body {
-            let def_id = rustc_internal::internal(self.tcx, instance).def_id();
-            if matches!(self.tcx.def_kind(def_id), DefKind::Ctor(..)) {
-                self.ctor_bodies.borrow_mut().insert(instance, body.clone());
-            }
+        let body = instance_body(self.tcx, callee)?;
+        let body = Rc::new(body.internal_mir(self.tcx));
+        if is_adt_constructor(self.tcx, instance.def_id()) {
+            self.ctor_bodies.borrow_mut().insert(callee, body.clone());
         }
-        Ok(body)
+        Some(body)
     }
 
     /// Update the analysis state according to the regular function call.
