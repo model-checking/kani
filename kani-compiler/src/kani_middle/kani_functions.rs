@@ -97,6 +97,16 @@ pub enum KaniModel {
     AnyByteStrRef,
     #[strum(serialize = "AnyCStrRefModel")]
     AnyCStrRef,
+    #[strum(serialize = "AnyCharArrayRefSearcherModel")]
+    AnyCharArrayRefSearcher,
+    #[strum(serialize = "AnyCharArraySearcherModel")]
+    AnyCharArraySearcher,
+    #[strum(serialize = "DebugCLikeEnumWriteStrModel")]
+    DebugCLikeEnumWriteStr,
+    #[strum(serialize = "DebugStructFieldsFinishModel")]
+    DebugStructFieldsFinish,
+    #[strum(serialize = "AnyCharSliceSearcherModel")]
+    AnyCharSliceSearcher,
     #[strum(serialize = "AnyFormatterModel")]
     AnyFormatter,
     #[strum(serialize = "AnyPtrModel")]
@@ -135,10 +145,14 @@ pub enum KaniModel {
     CopyInitState,
     #[strum(serialize = "CopyInitStateSingleModel")]
     CopyInitStateSingle,
+    #[strum(serialize = "CopyInitStateMaskedModel")]
+    CopyInitStateMasked,
     #[strum(serialize = "LoadArgumentModel")]
     LoadArgument,
     #[strum(serialize = "InitializeMemoryInitializationStateModel")]
     InitializeMemoryInitializationState,
+    #[strum(serialize = "InitializeUntypedWriteStateModel")]
+    InitializeUntypedWriteState,
     #[strum(serialize = "EnterContractClauseModel")]
     EnterContractClause,
     #[strum(serialize = "ExitContractClauseModel")]
@@ -149,6 +163,8 @@ pub enum KaniModel {
     IsPtrInitialized,
     #[strum(serialize = "IsStrPtrInitializedModel")]
     IsStrPtrInitialized,
+    #[strum(serialize = "IsUntypedWriteModel")]
+    IsUntypedWrite,
     #[strum(serialize = "IsSliceChunkPtrInitializedModel")]
     IsSliceChunkPtrInitialized,
     #[strum(serialize = "IsSlicePtrInitializedModel")]
@@ -161,6 +177,12 @@ pub enum KaniModel {
     PtrOffsetFromUnsigned,
     #[strum(serialize = "ResetContractClauseDepthModel")]
     ResetContractClauseDepth,
+    #[strum(serialize = "SetPanicsOnlyIfModel")]
+    SetPanicsOnlyIf,
+    #[strum(serialize = "SetPanicsIfModel")]
+    SetPanicsIf,
+    #[strum(serialize = "RestorePanicPermissionModel")]
+    RestorePanicPermission,
     #[strum(serialize = "RunContractModel")]
     RunContract,
     #[strum(serialize = "RunLoopContractModel")]
@@ -171,10 +193,18 @@ pub enum KaniModel {
     SetSliceChunkPtrInitialized,
     #[strum(serialize = "SetSlicePtrInitializedModel")]
     SetSlicePtrInitialized,
+    #[strum(serialize = "SetPtrInitializedKeepModel")]
+    SetPtrInitializedKeep,
+    #[strum(serialize = "SetSliceChunkPtrInitializedKeepModel")]
+    SetSliceChunkPtrInitializedKeep,
+    #[strum(serialize = "SetSlicePtrInitializedKeepModel")]
+    SetSlicePtrInitializedKeep,
     #[strum(serialize = "PanicStub")]
     PanicStub,
     #[strum(serialize = "SetStrPtrInitializedModel")]
     SetStrPtrInitialized,
+    #[strum(serialize = "SetUntypedWriteModel")]
+    SetUntypedWrite,
     #[strum(serialize = "SizeOfDynObjectModel")]
     SizeOfDynObject,
     #[strum(serialize = "SizeOfSliceObjectModel")]
@@ -222,6 +252,8 @@ pub enum KaniHook {
     IsAllocated,
     #[strum(serialize = "PanicHook")]
     Panic,
+    #[strum(serialize = "PanicAssertHook")]
+    PanicAssert,
     #[strum(serialize = "PointerObjectHook")]
     PointerObject,
     #[strum(serialize = "PointerOffsetHook")]

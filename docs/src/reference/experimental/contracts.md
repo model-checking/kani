@@ -62,13 +62,30 @@ fn check_foo() {
 ```
 By leveraging the stubbing feature, we can replace the (expensive) `gcd` call with a *verified abstraction* of its behavior, greatly reducing verification time for `foo`.
 
-> **Note:** A verified stub havocs its return value with `kani::any()`. If the
-> `kani::Arbitrary` implementation for that return type calls the stubbed
+> **Note:** On the CBMC backend, a verified stub generates a nondeterministic
+> pointer for a thin raw pointer return and one per field for a tuple of thin raw
+> pointers. In other cases, the stub uses `kani::any()`.
+>
+> A postcondition with only `kani::mem::can_dereference(*r)` or
+> `kani::mem::can_write(*r)` is insufficient because the generated pointer may
+> point to unallocated memory, where these predicates fail verification
+> ([#2690](https://github.com/model-checking/kani/issues/2690)). Use
+> `kani::mem::same_allocation(*r, p) && kani::mem::can_dereference(*r)`, with
+> `p` pointing into a live allocation. A verified stub cannot replace a function
+> that returns a pointer to a fresh allocation.
+>
+> If the `kani::Arbitrary` implementation for the return type calls the stubbed
 > function, the stub re-enters itself and the recursion never terminates. Kani
 > reports this as a compile-time error naming the call path. To fix it, derive
 > `Arbitrary` (which generates field-by-field values without calling user
 > functions), or avoid calling the stubbed function from the `Arbitrary`
 > implementation.
+
+Contracts can also state when a function is allowed to panic.
+For example, `#[kani::panics_if(max == 0 || min == 0)]` would say that `gcd` panics if and only if one of its arguments is zero, instead of excluding those inputs with `requires`.
+`#[kani::panics_only_if(cond)]` states the only condition under which a function may panic, without requiring it to.
+Kani still checks for undefined behavior on the panicking inputs, and callers of a verified stub have to account for the panic.
+See the `contracts` module documentation for details.
 
 There is far more to learn about contracts.
 We highly recommend reading our [blog post about contracts](https://model-checking.github.io/kani-verifier-blog/2024/01/29/function-contracts.html) (from which this `gcd` example is taken). We also recommend looking at the `contracts` module in our [documentation](../../crates/index.md).

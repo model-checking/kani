@@ -1,0 +1,16 @@
+Status: SATISFIED\
+Description: "proof_for_contract: written words read"
+
+Status: SATISFIED\
+Description: "stub_verified, initialized target: written words read"
+
+Status: SATISFIED\
+Description: "stub_verified, uninitialized target: written words read"
+
+Status: SATISFIED\
+Description: "stub_verified, before reading past the target: written words read"
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*mut u64`\
+in read_past_target
+
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.

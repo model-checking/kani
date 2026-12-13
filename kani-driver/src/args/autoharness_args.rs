@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use crate::args::list_args::Format;
-use crate::args::{ValidateArgs, VerificationArgs, validate_std_path};
+use crate::args::list_args::{Format, validate_list_output};
+use crate::args::{OutputFormat, ValidateArgs, VerificationArgs, validate_std_path};
 use crate::util::warning;
 use clap::{Error, Parser, error::ErrorKind};
 use kani_metadata::{
@@ -33,8 +33,9 @@ pub struct CommonAutoharnessArgs {
     #[arg(long)]
     pub bounded_arguments: bool,
 
-    /// The maximum length for nondeterministic `&[T]`/`&mut [T]` arguments generated under
-    /// `--bounded-arguments`. Verification results only hold up to this bound.
+    /// The maximum length for nondeterministic `&[T]`/`&mut [T]` arguments, and for the needle of
+    /// a `core::str::pattern::CharSliceSearcher` argument, generated under `--bounded-arguments`.
+    /// Verification results only hold up to this bound.
     #[arg(
         long,
         default_value_t = AUTOHARNESS_SLICE_BOUND,
@@ -43,8 +44,9 @@ pub struct CommonAutoharnessArgs {
     )]
     pub slice_bound: u64,
 
-    /// The maximum length, in bytes, for nondeterministic `&str` arguments generated under
-    /// `--bounded-arguments`. Verification results only hold up to this bound.
+    /// The maximum length, in bytes, for nondeterministic `&str` arguments, and for the haystack
+    /// of a `core::str::pattern` searcher argument, generated under `--bounded-arguments`.
+    /// Verification results only hold up to this bound.
     #[arg(
         long,
         default_value_t = AUTOHARNESS_STR_BOUND,
@@ -89,6 +91,12 @@ pub struct CommonAutoharnessArgs {
     /// The format of the `list` output. Requires --list.
     #[arg(long, default_value = "pretty", requires = "list")]
     pub format: Format,
+
+    /// Write the `list` results, `kani-list.md` or `kani-list.json`, to this directory instead of
+    /// `<target-dir>/kani/` (`cargo kani`) or the current directory (`kani`). Kani creates the
+    /// directory if it does not exist. Requires --list.
+    #[arg(long, value_name = "DIR", requires = "list")]
+    pub output: Option<PathBuf>,
 }
 
 /// The bounds automatic harnesses use for arguments that can only be generated up to a bound,
@@ -204,7 +212,7 @@ impl ValidateArgs for CommonAutoharnessArgs {
             }
         }
 
-        Ok(())
+        validate_list_output(self.format, self.output.as_deref())
     }
 }
 
@@ -241,6 +249,16 @@ impl ValidateArgs for CargoAutoharnessArgs {
             return Err(Error::raw(
                 ErrorKind::ArgumentConflict,
                 "The autoharness subcommand does not support concrete playback",
+            ));
+        }
+
+        if self.common_autoharness_args.constructor_args
+            && self.verify_opts.output_format() == OutputFormat::Old
+        {
+            return Err(Error::raw(
+                ErrorKind::ArgumentConflict,
+                "Conflicting options: --constructor-args isn't compatible with \
+                    --output-format=old, since `old` cannot detect a vacuous harness.",
             ));
         }
 
@@ -293,6 +311,16 @@ impl ValidateArgs for StandaloneAutoharnessArgs {
             return Err(Error::raw(
                 ErrorKind::ArgumentConflict,
                 "The autoharness subcommand does not support concrete playback",
+            ));
+        }
+
+        if self.common_autoharness_args.constructor_args
+            && self.verify_opts.output_format() == OutputFormat::Old
+        {
+            return Err(Error::raw(
+                ErrorKind::ArgumentConflict,
+                "Conflicting options: --constructor-args isn't compatible with \
+                    --output-format=old, since `old` cannot detect a vacuous harness.",
             ));
         }
 
@@ -351,5 +379,50 @@ mod tests {
         assert_eq!(args.slice_bound, AUTOHARNESS_SLICE_BOUND);
         assert_eq!(args.string_bound, AUTOHARNESS_STR_BOUND);
         assert_eq!(args.bounded_arbitrary_bound, AUTOHARNESS_BOUNDED_ARBITRARY_BOUND);
+    }
+
+    #[test]
+    fn output_requires_list() {
+        let err = CommonAutoharnessArgs::try_parse_from(["autoharness", "--output", "out"])
+            .expect_err("expected --output to require --list");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn output_conflicts_with_pretty_format() {
+        let args =
+            CommonAutoharnessArgs::try_parse_from(["autoharness", "--list", "--output", "out"])
+                .expect("--output parses with --list; validation rejects the pretty format");
+        let err = args.validate().expect_err("expected --output to reject the pretty format");
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    /// Both subcommand forms reject `--constructor-args` with `--output-format=old`, and accept
+    /// either option on its own.
+    #[test]
+    fn constructor_args_reject_old_output_format() {
+        // `validate` also checks the standalone input is a regular file, so use a real one.
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.rs");
+        std::fs::write(&input, "").unwrap();
+        let validate = |options: &[&str]| {
+            let mut args = vec!["autoharness", "-Z", "autoharness"];
+            args.extend_from_slice(options);
+            let cargo = CargoAutoharnessArgs::try_parse_from(&args).unwrap().validate();
+            args.push(input.to_str().unwrap());
+            let standalone = StandaloneAutoharnessArgs::try_parse_from(&args).unwrap().validate();
+            [cargo, standalone]
+        };
+
+        for result in validate(&["--constructor-args", "--output-format=old"]) {
+            let err = result.expect_err("expected --constructor-args to reject old output");
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+            assert!(err.to_string().contains("--constructor-args"), "{err}");
+        }
+        for options in [["--constructor-args"], ["--output-format=old"]] {
+            for result in validate(&options) {
+                assert!(result.is_ok(), "{options:?}: {:?}", result.err());
+            }
+        }
     }
 }
