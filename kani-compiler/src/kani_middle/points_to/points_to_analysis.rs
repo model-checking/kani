@@ -61,6 +61,10 @@ type CtorBodies<'tcx> = RefCell<HashMap<StableInstance, Rc<Body<'tcx>>>>;
 struct PointsToAnalysis<'a, 'tcx> {
     /// Function instances whose points-to analysis is currently in progress.
     active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
+    /// The functions that a call through a function pointer may call (`fn_ptr_callees`) but whose
+    /// effect the analysis did not follow, because their analysis was in progress: the call may be
+    /// recursive. The instrumentation reports the calls that may reach them as unsupported.
+    unfollowed_fn_ptr_callees: &'a RefCell<HashSet<StableInstance>>,
     /// Constructor bodies shared by every function analyzed in this run. A constructor from
     /// another crate has no body in `rustc_public`, so `build_missing_body` builds one, and the
     /// fixpoint solver visits each call terminator several times.
@@ -78,33 +82,41 @@ struct PointsToAnalysis<'a, 'tcx> {
 }
 
 /// Public points-to analysis entry point. Performs the analysis on a body, outputting the graph
-/// containing aliasing information of the body itself and any body reachable from it.
+/// containing aliasing information of the body itself and any body reachable from it. Adds the
+/// callees of calls through function pointers that the analysis did not follow, because the call
+/// may be recursive, to `unfollowed_fn_ptr_callees`.
 pub fn run_points_to_analysis<'tcx>(
     body: &StableBody,
     tcx: TyCtxt<'tcx>,
     instance: StableInstance,
     call_graph: &CallGraph,
+    unfollowed_fn_ptr_callees: &mut HashSet<StableInstance>,
 ) -> PointsToGraph<'tcx> {
     // Dataflow analysis does not yet work with StableMIR, so need to perform backward
     // conversion.
     let internal_instance = rustc_internal::internal(tcx, instance);
     let internal_body = body.internal_mir(tcx);
     let active_calls = RefCell::new(HashSet::new());
+    let unfollowed = RefCell::new(HashSet::new());
     let ctor_bodies = RefCell::new(HashMap::new());
-    PointsToAnalysis::run(
+    let graph = PointsToAnalysis::run(
         &internal_body,
         tcx,
         internal_instance,
         call_graph,
         PointsToGraph::empty(),
         &active_calls,
+        &unfollowed,
         &ctor_bodies,
-    )
+    );
+    unfollowed_fn_ptr_callees.extend(unfollowed.into_inner());
+    graph
 }
 
 impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
     /// Perform the analysis on a body, outputting the graph containing aliasing information of the
     /// body itself and any body reachable from it.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         body: &'a Body<'tcx>,
         tcx: TyCtxt<'tcx>,
@@ -112,11 +124,20 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
         call_graph: &'a CallGraph,
         initial_graph: PointsToGraph<'tcx>,
         active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
+        unfollowed_fn_ptr_callees: &'a RefCell<HashSet<StableInstance>>,
         ctor_bodies: &'a CtorBodies<'tcx>,
     ) -> PointsToGraph<'tcx> {
         active_calls.borrow_mut().insert(instance);
-        let analysis =
-            Self { active_calls, ctor_bodies, body, tcx, instance, call_graph, initial_graph };
+        let analysis = Self {
+            active_calls,
+            unfollowed_fn_ptr_callees,
+            ctor_bodies,
+            body,
+            tcx,
+            instance,
+            call_graph,
+            initial_graph,
+        };
         // This creates a fixpoint solver using the initial graph, the body, and extra information
         // and solves the dataflow problem, producing the cursor, which contains dataflow state for
         // each instruction in the body.
@@ -220,12 +241,19 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
             let Ok(callee) = resolve_callee(self.tcx, func_ty) else {
                 // A call through a function pointer has the effects of any function it may call
                 // (`fn_ptr_callees`). The instrumentation reports it as unsupported if the
-                // analysis cannot follow one of them.
+                // analysis cannot follow one of them, or does not follow one because it may be a
+                // recursive call (`unfollowed_fn_ptr_callees`): the candidates are all functions
+                // with as many parameters whose address the program takes, so a call through a
+                // function pointer often has a candidate whose analysis is in progress.
                 if let StableTyKind::RigidTy(StableRigidTy::FnPtr(sig)) = func_ty.kind()
                     && let Some(callees) = fn_ptr_callees(self.tcx, self.call_graph, &sig.value)
                 {
                     for callee in callees {
                         let instance = rustc_internal::internal(self.tcx, callee);
+                        if self.active_calls.borrow().contains(&instance) {
+                            self.unfollowed_fn_ptr_callees.borrow_mut().insert(callee);
+                            continue;
+                        }
                         let Some(body) = self.callee_internal_body(callee, instance) else {
                             // `fn_ptr_callees` only returns functions with a body.
                             self.tcx.dcx().span_fatal(
@@ -233,13 +261,6 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                                 bodyless_call_reason(callee),
                             );
                         };
-                        if self.active_calls.borrow().contains(&instance) {
-                            self.tcx.dcx().span_err(
-                                terminator.source_info.span,
-                                "Kani does not support memory initialization checks across recursive calls.",
-                            );
-                            self.tcx.dcx().abort_if_errors();
-                        }
                         self.apply_regular_call_effect(state, instance, &body, args, destination);
                     }
                 }
@@ -637,6 +658,7 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
             self.call_graph,
             initial_graph,
             self.active_calls,
+            self.unfollowed_fn_ptr_callees,
             self.ctor_bodies,
         );
         // Merge the results into the current state.

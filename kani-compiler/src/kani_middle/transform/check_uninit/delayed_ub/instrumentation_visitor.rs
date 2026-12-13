@@ -5,7 +5,7 @@
 //! UB. In practice, that means collecting all instructions where the place is featured.
 
 use crate::kani_middle::{
-    points_to::{MemLoc, PointsToGraph, fn_ptr_callees},
+    points_to::{MemLoc, PointsToGraph, fn_ptr_callees, unsupported_call_reason},
     reachability::CallGraph,
     transform::{
         body::{InsertPosition, MutableBody, SourceInstruction},
@@ -37,6 +37,9 @@ pub struct InstrumentationVisitor<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     /// The call graph, for the callees of calls through function pointers.
     call_graph: &'a CallGraph,
+    /// The callees of calls through function pointers that the points-to analysis did not follow
+    /// (see `points_to::run_points_to_analysis`).
+    unfollowed_fn_ptr_callees: &'a HashSet<Instance>,
     /// The locals of the body being visited.
     locals: Vec<LocalDecl>,
 }
@@ -63,6 +66,7 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
         current_instance: Instance,
         tcx: TyCtxt<'tcx>,
         call_graph: &'a CallGraph,
+        unfollowed_fn_ptr_callees: &'a HashSet<Instance>,
     ) -> Self {
         Self {
             targets: vec![],
@@ -76,6 +80,7 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
             current_instance,
             tcx,
             call_graph,
+            unfollowed_fn_ptr_callees,
             locals: vec![],
         }
     }
@@ -115,17 +120,27 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
         }
         // The local visitor checks call operands and reports unsupported calls. It supports
         // calls through function pointers; the points-to analysis follows them only if it can
-        // follow every function they may call (`fn_ptr_callees`), so report the others here.
+        // follow every function they may call (`fn_ptr_callees`), and only into the functions
+        // whose analysis is not in progress, so report the others here.
         if let TerminatorKind::Call { func, .. } = &term.kind
             && let TyKind::RigidTy(RigidTy::FnPtr(sig)) = func.ty(&self.locals).unwrap().kind()
-            && fn_ptr_callees(self.tcx, self.call_graph, &sig.value).is_none()
         {
-            self.push_target(MemoryInitOp::Unsupported {
-                reason: "Kani does not support memory initialization checks across calls through \
-                         function pointers. For more information about planned support, see \
-                         https://github.com/model-checking/kani/issues/3300."
-                    .to_string(),
-            });
+            let reason = match fn_ptr_callees(self.tcx, self.call_graph, &sig.value) {
+                None => Some("calls through function pointers"),
+                Some(callees)
+                    if callees
+                        .iter()
+                        .any(|callee| self.unfollowed_fn_ptr_callees.contains(callee)) =>
+                {
+                    Some("calls through function pointers that may be recursive")
+                }
+                Some(_) => None,
+            };
+            if let Some(kind) = reason {
+                self.push_target(MemoryInitOp::Unsupported {
+                    reason: unsupported_call_reason(kind),
+                });
+            }
         }
         self.super_terminator(term, location);
         // Push the current target from the terminator onto the list.

@@ -93,6 +93,7 @@ impl GlobalPass for DelayedUbPass {
         // does not support (`InstrumentationVisitor`), which the local pass accepts.
         let mut analysis_targets = HashSet::new();
         let mut global_points_to_graph = PointsToGraph::empty();
+        let mut unfollowed_fn_ptr_callees = HashSet::new();
         if !targets.is_empty() {
             // Analyze aliasing for every harness.
             for entry_item in starting_items {
@@ -107,7 +108,13 @@ impl GlobalPass for DelayedUbPass {
                 };
                 if let Some(instance) = entry_fn {
                     let body = instance_body(tcx, instance).unwrap();
-                    let results = run_points_to_analysis(&body, tcx, instance, call_graph);
+                    let results = run_points_to_analysis(
+                        &body,
+                        tcx,
+                        instance,
+                        call_graph,
+                        &mut unfollowed_fn_ptr_callees,
+                    );
                     global_points_to_graph.join(&results);
                 }
             }
@@ -132,6 +139,7 @@ impl GlobalPass for DelayedUbPass {
                 instance,
                 tcx,
                 call_graph,
+                &unfollowed_fn_ptr_callees,
             );
             let (instrumentation_added, body) = UninitInstrumenter::run(
                 body,
