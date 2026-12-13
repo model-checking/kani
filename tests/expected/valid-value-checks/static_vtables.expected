@@ -1,0 +1,12 @@
+Checking harness two_as_bool_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `dyn E + std::marker::Sync`
+VERIFICATION:- FAILED
+
+Checking harness two_as_u8_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness static_vtables_are_distinct...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - two_as_bool_should_fail
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

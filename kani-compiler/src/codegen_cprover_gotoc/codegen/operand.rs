@@ -477,7 +477,14 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     unreachable!()
                 };
                 let name = format!("{}::{alloc_id:?}", self.full_crate_name());
-                let addr = self.codegen_const_allocation(&alloc, Some(name.clone()), loc, false);
+                // Each vtable gets its own symbol rather than sharing one with a constant of the
+                // same bytes: the vtables of an empty trait for `u8` and `bool` are equal byte for
+                // byte, and the valid-value check finds the dynamic type from the vtable's address
+                // (see `record_const_vtable`).
+                if self.symbol_table.lookup(&name).is_none() {
+                    self.codegen_alloc_in_memory(alloc.clone(), name.clone(), loc, false, false);
+                }
+                let addr = self.symbol_table.lookup(&name).unwrap().to_expr().address_of();
                 if let rustc_middle::mir::interpret::GlobalAlloc::VTable(concrete_ty, dyn_ty) =
                     self.tcx.global_alloc(rustc_internal::internal(self.tcx, alloc_id))
                 {

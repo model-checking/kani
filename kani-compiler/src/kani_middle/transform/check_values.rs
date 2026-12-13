@@ -677,6 +677,87 @@ struct CheckValueVisitor<'a, 'b> {
 }
 
 impl<'a, 'b> CheckValueVisitor<'a, 'b> {
+    /// The checks of a `PtrToPtr` cast. Returning early skips only these checks: the caller still
+    /// visits the operand, whose read may be of untyped bytes.
+    fn check_ptr_to_ptr_cast(&mut self, op: &Operand, dest_ty: &Ty) {
+        // For mutable raw pointer, if the type we are casting to is less restrictive
+        // than the original type, writing to the pointer could generate UB if the
+        // value is ever read again using the original pointer.
+        let TyKind::RigidTy(RigidTy::RawPtr(dest_pointee_ty, Mutability::Mut)) = dest_ty.kind()
+        else {
+            // We only care about *mut T as *mut U
+            return;
+        };
+        if dest_pointee_ty.kind().is_unit() {
+            // Ignore cast to *mut () since nothing can be written to it.
+            // This is a common pattern
+            return;
+        }
+
+        let src_ty = op.ty(self.locals).unwrap();
+        debug!(?src_ty, ?dest_ty, "visit_rvalue mutcast");
+        let TyKind::RigidTy(RigidTy::RawPtr(src_pointee_ty, _)) = src_ty.kind() else {
+            unreachable!()
+        };
+
+        // Writes through a pointer to a type without validity requirements are
+        // recorded as untyped (see `record_store`), and the reads that cover them
+        // are checked.
+        if matches!(
+            ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0),
+            Ok(ranges) if ranges.is_empty()
+        ) {
+            return;
+        }
+
+        // A trait object is only read at its dynamic type: by a dereference of a raw
+        // pointer to it, which checks the trait object at that type, or by the code
+        // its vtable points to, through references to the concrete type. A store
+        // through the cast pointer, of a type whose validity Kani can express, is
+        // recorded as untyped (see `record_store`), and the reads that cover it are
+        // checked.
+        if matches!(src_pointee_ty.kind(), TyKind::RigidTy(RigidTy::Dynamic(..)))
+            && ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0).is_ok()
+        {
+            return;
+        }
+
+        if src_pointee_ty.kind().is_unit() {
+            // We cannot track what was the initial type. Thus, fail.
+            self.push_target(SourceOp::UnsupportedCheck {
+                check: "mutable cast".to_string(),
+                ty: src_ty,
+            });
+            return;
+        }
+
+        if let Ok(src_validity) = ty_validity_per_offset(self.tcx, &self.machine, src_pointee_ty, 0)
+        {
+            if !src_validity.is_empty() {
+                if let Ok(dest_validity) =
+                    ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0)
+                {
+                    if dest_validity != src_validity {
+                        self.push_target(SourceOp::UnsupportedCheck {
+                            check: "mutable cast".to_string(),
+                            ty: src_ty,
+                        })
+                    }
+                } else {
+                    self.push_target(SourceOp::UnsupportedCheck {
+                        check: "mutable cast".to_string(),
+                        ty: *dest_ty,
+                    })
+                }
+            }
+        } else {
+            self.push_target(SourceOp::UnsupportedCheck {
+                check: "mutable cast".to_string(),
+                ty: src_ty,
+            })
+        }
+    }
+
     fn find_next(
         tcx: TyCtxt<'b>,
         body: &'a MutableBody,
@@ -1125,87 +1206,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
     fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
         match rvalue {
             Rvalue::Cast(kind, op, dest_ty) => match kind {
-                CastKind::PtrToPtr => {
-                    // For mutable raw pointer, if the type we are casting to is less restrictive
-                    // than the original type, writing to the pointer could generate UB if the
-                    // value is ever read again using the original pointer.
-                    let TyKind::RigidTy(RigidTy::RawPtr(dest_pointee_ty, Mutability::Mut)) =
-                        dest_ty.kind()
-                    else {
-                        // We only care about *mut T as *mut U
-                        return;
-                    };
-                    if dest_pointee_ty.kind().is_unit() {
-                        // Ignore cast to *mut () since nothing can be written to it.
-                        // This is a common pattern
-                        return;
-                    }
-
-                    let src_ty = op.ty(self.locals).unwrap();
-                    debug!(?src_ty, ?dest_ty, "visit_rvalue mutcast");
-                    let TyKind::RigidTy(RigidTy::RawPtr(src_pointee_ty, _)) = src_ty.kind() else {
-                        unreachable!()
-                    };
-
-                    // Writes through a pointer to a type without validity requirements are
-                    // recorded as untyped (see `record_store`), and the reads that cover them
-                    // are checked.
-                    if matches!(
-                        ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0),
-                        Ok(ranges) if ranges.is_empty()
-                    ) {
-                        return;
-                    }
-
-                    // A trait object is only read at its dynamic type: by a dereference of a raw
-                    // pointer to it, which checks the trait object at that type, or by the code
-                    // its vtable points to, through references to the concrete type. A store
-                    // through the cast pointer, of a type whose validity Kani can express, is
-                    // recorded as untyped (see `record_store`), and the reads that cover it are
-                    // checked.
-                    if matches!(src_pointee_ty.kind(), TyKind::RigidTy(RigidTy::Dynamic(..)))
-                        && ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0)
-                            .is_ok()
-                    {
-                        return;
-                    }
-
-                    if src_pointee_ty.kind().is_unit() {
-                        // We cannot track what was the initial type. Thus, fail.
-                        self.push_target(SourceOp::UnsupportedCheck {
-                            check: "mutable cast".to_string(),
-                            ty: src_ty,
-                        });
-                        return;
-                    }
-
-                    if let Ok(src_validity) =
-                        ty_validity_per_offset(self.tcx, &self.machine, src_pointee_ty, 0)
-                    {
-                        if !src_validity.is_empty() {
-                            if let Ok(dest_validity) =
-                                ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0)
-                            {
-                                if dest_validity != src_validity {
-                                    self.push_target(SourceOp::UnsupportedCheck {
-                                        check: "mutable cast".to_string(),
-                                        ty: src_ty,
-                                    })
-                                }
-                            } else {
-                                self.push_target(SourceOp::UnsupportedCheck {
-                                    check: "mutable cast".to_string(),
-                                    ty: *dest_ty,
-                                })
-                            }
-                        }
-                    } else {
-                        self.push_target(SourceOp::UnsupportedCheck {
-                            check: "mutable cast".to_string(),
-                            ty: src_ty,
-                        })
-                    }
-                }
+                CastKind::PtrToPtr => self.check_ptr_to_ptr_cast(op, dest_ty),
                 CastKind::Transmute | CastKind::BoxDerefTransmute | CastKind::Subtype => {
                     debug!(?dest_ty, "transmute");
                     // For transmute, we care about the destination type only.
@@ -2038,10 +2039,15 @@ fn pointer_metadata_validity(
         if let Some(elem_size) = elem_size
             && elem_size > 0
         {
-            // The size of the unsized layout is the size of the sized prefix. Not rounding the
-            // total size up to the alignment makes the bound weaker, never stronger.
+            // The size of the unsized layout is the size of the sized prefix. The value's size
+            // is that prefix plus the tail, rounded up to the alignment, and must not exceed
+            // `isize::MAX` (see `size_of_slice_object`). Rounding up stays under the limit
+            // exactly when the unrounded size is at most the largest multiple of the alignment
+            // under it.
             let prefix = layout.size.bytes() as u128;
-            let max = (isize::MAX as u128).saturating_sub(prefix) / elem_size as u128;
+            let align = (align as u128).max(1);
+            let max_size = (isize::MAX as u128) / align * align;
+            let max = max_size.saturating_sub(prefix) / elem_size as u128;
             reqs.push(req(
                 offset + ptr_size.bytes(),
                 ValidityRange::Single(WrappingRange { start: 0, end: max }),
@@ -2050,10 +2056,6 @@ fn pointer_metadata_validity(
     }
     reqs
 }
-
-/// The maximum number of ranges the valid tags of an enum are checked against. An enum with more
-/// gaps in its discriminants is checked against the tag's valid range, which contains them.
-const MAX_TAG_RANGES: usize = 16;
 
 /// The validity of a multi-variant enum `ty` at `current_offset`, with its `tag` at `tag_offset`:
 ///  - The tag must encode the discriminant of an inhabited variant.
@@ -2119,10 +2121,11 @@ fn enum_validity(
                     _ => ranges.push(WrappingRange { start: tag, end: tag }),
                 }
             }
+            // One range per run of consecutive tags, so at most one per variant: the cost is
+            // the same order as the variants' own requirements.
             let valid_range = match ranges.len() {
                 1 => ValidityRange::Single(ranges[0]),
-                n if n <= MAX_TAG_RANGES => ValidityRange::Multiple(ranges),
-                _ => ValidityRange::Single(*tag_range),
+                _ => ValidityRange::Multiple(ranges),
             };
             let req = tag_req(valid_range);
             if !req.is_full() {
