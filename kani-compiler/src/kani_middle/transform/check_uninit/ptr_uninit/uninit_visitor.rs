@@ -16,7 +16,10 @@ use crate::{
             },
         },
     },
-    kani_middle::{nonnull_pointee, points_to::resolve_call},
+    kani_middle::{
+        nonnull_pointee,
+        points_to::{resolve_callee, unsupported_call_reason},
+    },
 };
 use rustc_middle::ty::TyCtxt;
 use rustc_public::{CrateDefType, rustc_internal};
@@ -180,7 +183,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
                 return None;
             };
             // The callee's parameters after the ordinary arguments are the tuple's fields.
-            let body = callee.body()?;
+            let body = crate::kani_middle::checked_body(self.tcx, *callee)?;
             let params: Vec<Ty> = body.arg_locals().iter().map(|local| local.ty).collect();
             let rest = params.get(args.len() - 1..)?;
             (body.spread_arg().is_none() && rest == fields.as_slice())
@@ -306,14 +309,19 @@ impl CheckUninitVisitor<'_> {
                 AggregateKind::Adt(adt_def, _, _, _, None) if adt_def.kind() == AdtKind::Struct => {
                     ProjectionElem::Field(idx, operand_ty)
                 }
-                AggregateKind::Tuple => ProjectionElem::Field(idx, operand_ty),
+                // The operands of a closure are its captured variables, which are its fields in
+                // the same order.
+                AggregateKind::Tuple | AggregateKind::Closure(..) => {
+                    ProjectionElem::Field(idx, operand_ty)
+                }
                 AggregateKind::Array(_) => ProjectionElem::ConstantIndex {
                     offset: idx as u64,
                     min_length: num_operands,
                     from_end: false,
                 },
-                // Enum variants and closures keep their union bytes uninitialized, which can
-                // only cause false alarms.
+                // Enum variants keep their union bytes uninitialized, which can only cause false
+                // alarms: the layout of an enum has the union bytes of its first variant only.
+                // Coroutines do not get here, since their layout is not supported.
                 _ => continue,
             };
             let mut field = place.clone();
@@ -494,8 +502,9 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                 value: false,
                                 position: InsertPosition::Before,
                             });
-                            // A struct, tuple or array built from values that contain unions,
-                            // e.g. `S { u }`: each such field takes the state of its operand.
+                            // A struct, tuple, array or closure built from values that contain
+                            // unions, e.g. `S { u }` or `move || u`: each such field takes the
+                            // state of its operand.
                             if let Rvalue::Aggregate(kind, operands) = rvalue {
                                 self.assign_union_fields(place, kind, operands);
                             }
@@ -649,7 +658,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
         match &term.kind {
             TerminatorKind::Call { func, args, destination, .. } => 'call: {
                 self.super_terminator(term, location);
-                let instance = match try_resolve_instance(self.tcx, &self.locals, func) {
+                let instance = match resolve_callee(self.tcx, func.ty(&self.locals).unwrap()) {
                     Ok(instance) => instance,
                     Err(reason) => {
                         self.push_target(MemoryInitOp::Unsupported { reason });
@@ -1278,15 +1287,6 @@ fn try_remove_topmost_deref(place: &Place) -> Option<Place> {
     }
 }
 
-/// Resolve a call operand and discard the checked body.
-fn try_resolve_instance(
-    tcx: TyCtxt,
-    locals: &[LocalDecl],
-    func: &Operand,
-) -> Result<Instance, String> {
-    resolve_call(tcx, func.ty(locals).unwrap()).map(|(instance, _)| instance)
-}
-
 /// Check for unions or unclassified types in a shim's by-value storage.
 /// Follow aggregate fields and captures; stop at pointers and references.
 fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
@@ -1323,12 +1323,6 @@ fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
         }
     }
     inspect(tcx, rustc_internal::internal(tcx, ty), &mut HashSet::new())
-}
-
-fn unsupported_call_reason(kind: &str) -> String {
-    format!(
-        "Kani does not support memory initialization checks across {kind}. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
-    )
 }
 
 /// The pointer argument of an allocation shim, as a raw pointer.
