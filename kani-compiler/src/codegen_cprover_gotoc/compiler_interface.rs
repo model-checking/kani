@@ -957,10 +957,10 @@ mod tests {
     fn arm64_char_signedness_follows_the_os() {
         let char_is_unsigned =
             |os: &Os| machine_model_for(&Arch::AArch64, os, 64, 1, false).char_is_unsigned;
-        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None] {
+        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None, Os::Uefi] {
             assert!(char_is_unsigned(&os), "{os:?}");
         }
-        for os in [Os::MacOs, Os::IOs, Os::Windows] {
+        for os in [Os::MacOs, Os::IOs, Os::TvOs, Os::WatchOs, Os::VisionOs, Os::Windows] {
             assert!(!char_is_unsigned(&os), "{os:?}");
         }
     }
