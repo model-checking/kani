@@ -5,7 +5,8 @@
 //! UB. In practice, that means collecting all instructions where the place is featured.
 
 use crate::kani_middle::{
-    points_to::{MemLoc, PointsToGraph},
+    points_to::{MemLoc, PointsToGraph, fn_ptr_callees, unsupported_call_reason},
+    reachability::CallGraph,
     transform::{
         body::{InsertPosition, MutableBody, SourceInstruction},
         check_uninit::{
@@ -16,10 +17,11 @@ use crate::kani_middle::{
 };
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::{
-    MirVisitor, Operand, Place, Rvalue, Statement, Terminator,
+    LocalDecl, MirVisitor, Operand, Place, Rvalue, Statement, Terminator, TerminatorKind,
     mono::Instance,
     visit::{Location, PlaceContext},
 };
+use rustc_public::ty::{RigidTy, TyKind};
 use std::collections::HashSet;
 
 pub struct InstrumentationVisitor<'a, 'tcx> {
@@ -33,10 +35,18 @@ pub struct InstrumentationVisitor<'a, 'tcx> {
     analysis_targets: &'a HashSet<MemLoc<'tcx>>,
     current_instance: Instance,
     tcx: TyCtxt<'tcx>,
+    /// The call graph, for the callees of calls through function pointers.
+    call_graph: &'a CallGraph,
+    /// The callees of calls through function pointers that the points-to analysis did not follow
+    /// (see `points_to::run_points_to_analysis`).
+    unfollowed_fn_ptr_callees: &'a HashSet<Instance>,
+    /// The locals of the body being visited.
+    locals: Vec<LocalDecl>,
 }
 
 impl TargetFinder for InstrumentationVisitor<'_, '_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
+        self.locals = body.locals().to_vec();
         for (bb_idx, bb) in body.blocks().iter().enumerate() {
             self.current_target = InitRelevantInstruction {
                 source: SourceInstruction::Statement { idx: 0, bb: bb_idx },
@@ -55,6 +65,8 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
         analysis_targets: &'a HashSet<MemLoc<'tcx>>,
         current_instance: Instance,
         tcx: TyCtxt<'tcx>,
+        call_graph: &'a CallGraph,
+        unfollowed_fn_ptr_callees: &'a HashSet<Instance>,
     ) -> Self {
         Self {
             targets: vec![],
@@ -67,6 +79,9 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
             analysis_targets,
             current_instance,
             tcx,
+            call_graph,
+            unfollowed_fn_ptr_callees,
+            locals: vec![],
         }
     }
 
@@ -103,7 +118,30 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
         } else {
             unreachable!()
         }
-        // The local visitor checks call operands and reports unsupported calls.
+        // The local visitor checks call operands and reports unsupported calls. It supports
+        // calls through function pointers; the points-to analysis follows them only if it can
+        // follow every function they may call (`fn_ptr_callees`), and only into the functions
+        // whose analysis is not in progress, so report the others here.
+        if let TerminatorKind::Call { func, .. } = &term.kind
+            && let TyKind::RigidTy(RigidTy::FnPtr(sig)) = func.ty(&self.locals).unwrap().kind()
+        {
+            let reason = match fn_ptr_callees(self.tcx, self.call_graph, &sig.value) {
+                None => Some("calls through function pointers"),
+                Some(callees)
+                    if callees
+                        .iter()
+                        .any(|callee| self.unfollowed_fn_ptr_callees.contains(callee)) =>
+                {
+                    Some("calls through function pointers that may be recursive")
+                }
+                Some(_) => None,
+            };
+            if let Some(kind) = reason {
+                self.push_target(MemoryInitOp::Unsupported {
+                    reason: unsupported_call_reason(kind),
+                });
+            }
+        }
         self.super_terminator(term, location);
         // Push the current target from the terminator onto the list.
         self.targets.push(self.current_target.clone());

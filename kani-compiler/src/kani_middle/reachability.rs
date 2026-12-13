@@ -172,9 +172,14 @@ impl<'tcx, 'a> MonoItemsCollector<'tcx, 'a> {
     fn visit_fn(&mut self, instance: Instance) -> Vec<CollectedItem> {
         let _guard = debug_span!("visit_fn", function=?instance).entered();
         let body = self.transformer.body_ref(self.tcx, instance);
-        let mut collector =
-            MonoItemsFnCollector { tcx: self.tcx, collected: FxHashSet::default(), body };
+        let mut collector = MonoItemsFnCollector {
+            tcx: self.tcx,
+            collected: FxHashSet::default(),
+            fn_ptr_targets: FxHashSet::default(),
+            body,
+        };
         collector.visit_body(body);
+        self.call_graph.fn_ptr_targets.extend(collector.fn_ptr_targets);
         collector.collected.into_iter().collect()
     }
 
@@ -196,6 +201,7 @@ impl<'tcx, 'a> MonoItemsCollector<'tcx, 'a> {
             let alloc = def.eval_initializer().unwrap();
             debug!(?alloc, "visit_static: initializer");
             for (_, prov) in alloc.provenance.ptrs {
+                collect_alloc_fn_ptrs(self.tcx, prov.0, &mut self.call_graph.fn_ptr_targets);
                 next_items.extend(
                     collect_alloc_items(self.tcx, prov.0)
                         .into_iter()
@@ -216,6 +222,9 @@ impl<'tcx, 'a> MonoItemsCollector<'tcx, 'a> {
 struct MonoItemsFnCollector<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     collected: FxHashSet<CollectedItem>,
+    /// The functions whose address the body takes, including foreign ones (see
+    /// [CallGraph::fn_ptr_targets]).
+    fn_ptr_targets: FxHashSet<Instance>,
     body: &'a Body,
 }
 
@@ -299,6 +308,7 @@ impl MonoItemsFnCollector<'_, '_> {
     fn collect_allocation(&mut self, alloc: &Allocation) {
         debug!(?alloc, "collect_allocation");
         for (_, id) in &alloc.provenance.ptrs {
+            collect_alloc_fn_ptrs(self.tcx, id.0, &mut self.fn_ptr_targets);
             self.collected.extend(
                 collect_alloc_items(self.tcx, id.0)
                     .into_iter()
@@ -356,6 +366,7 @@ impl MirVisitor for MonoItemsFnCollector<'_, '_> {
                 let fn_kind = operand.ty(self.body.locals()).unwrap().kind();
                 if let RigidTy::FnDef(fn_def, args) = fn_kind.rigid().unwrap() {
                     let instance = Instance::resolve_for_fn_ptr(*fn_def, args).unwrap();
+                    self.fn_ptr_targets.insert(instance);
                     self.collect_instance(instance, false);
                 } else {
                     unreachable!("Expected FnDef type, but got: {:?}", fn_kind);
@@ -372,6 +383,7 @@ impl MirVisitor for MonoItemsFnCollector<'_, '_> {
                         let instance =
                             Instance::resolve_closure(*def_id, args, ClosureKind::FnOnce)
                                 .expect("failed to normalize and resolve closure during codegen");
+                        self.fn_ptr_targets.insert(instance);
                         self.collect_instance(instance, false);
                     }
                     _ => unreachable!("Unexpected type: {:?}", source_ty),
@@ -537,6 +549,27 @@ fn collect_alloc_items(tcx: TyCtxt, alloc_id: AllocId) -> Vec<MonoItem> {
     items
 }
 
+/// Add the functions whose address the allocation holds, directly or through other
+/// allocations, to `fn_ptrs`, including foreign functions (see [CallGraph::fn_ptr_targets]).
+/// The methods in a vtable are called through the trait object, so they are not included.
+fn collect_alloc_fn_ptrs(tcx: TyCtxt, alloc_id: AllocId, fn_ptrs: &mut FxHashSet<Instance>) {
+    let ptrs = match GlobalAlloc::from(alloc_id) {
+        // The initializer of a named static is visited with the static (`visit_static`).
+        GlobalAlloc::Static(def) if is_anon_static(tcx, def.def_id()) => {
+            def.eval_initializer().unwrap().provenance.ptrs
+        }
+        GlobalAlloc::Memory(alloc) => alloc.provenance.ptrs,
+        GlobalAlloc::Function(instance) => {
+            fn_ptrs.insert(instance);
+            return;
+        }
+        GlobalAlloc::Static(_) | GlobalAlloc::VTable(..) | GlobalAlloc::TypeId { .. } => return,
+    };
+    for (_, prov) in ptrs {
+        collect_alloc_fn_ptrs(tcx, prov.0, fn_ptrs);
+    }
+}
+
 /// Call graph with edges annotated with the reason why they were added to the graph.
 #[derive(Debug, Default)]
 pub struct CallGraph {
@@ -546,6 +579,8 @@ pub struct CallGraph {
     edges: HashMap<Node, Vec<CollectedNode>>,
     /// Since the graph is directed, we also store back edges.
     back_edges: HashMap<Node, Vec<CollectedNode>>,
+    /// The functions whose address the reachable code takes (see [CallGraph::fn_ptr_targets]).
+    fn_ptr_targets: FxHashSet<Instance>,
 }
 
 /// Newtype around MonoItem.
@@ -557,6 +592,13 @@ struct Node(pub MonoItem);
 struct CollectedNode(pub CollectedItem);
 
 impl CallGraph {
+    /// The functions whose address the reachable code takes, by a coercion to a function pointer
+    /// or in a constant or static: the functions that a call through a function pointer created
+    /// by Rust code may call. Unlike the graph, this includes foreign functions.
+    pub fn fn_ptr_targets(&self) -> &FxHashSet<Instance> {
+        &self.fn_ptr_targets
+    }
+
     /// Add a new node into a graph.
     fn add_node(&mut self, item: MonoItem) {
         let node = Node(item);

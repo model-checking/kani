@@ -1,0 +1,3 @@
+Checking harness fn_ptr_recursion_unsupported...
+Failed Checks: Kani does not support memory initialization checks across calls through function pointers that may be recursive.
+VERIFICATION:- FAILED

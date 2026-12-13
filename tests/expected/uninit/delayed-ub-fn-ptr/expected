@@ -1,0 +1,33 @@
+delayed_ub_fn_ptr_laundered.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+delayed_ub_fn_ptr_write.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+delayed_ub_fn_ptr_static.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+delayed_ub_fn_ptr_const.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u128`"
+
+Checking harness fn_ptr_closure_unsupported...
+Failed Checks: Kani does not support memory initialization checks across calls through function pointers.
+
+Checking harness fn_ptr_c_abi_unsupported...
+Failed Checks: Kani does not support memory initialization checks across calls through function pointers.
+
+Checking harness fn_ptr_foreign_unsupported...
+Failed Checks: Kani does not support memory initialization checks across calls through function pointers.
+
+Verification failed for - delayed_ub_fn_ptr_laundered
+Verification failed for - delayed_ub_fn_ptr_write
+Verification failed for - delayed_ub_fn_ptr_static
+Verification failed for - delayed_ub_fn_ptr_const
+Verification failed for - fn_ptr_closure_unsupported
+Verification failed for - fn_ptr_c_abi_unsupported
+Verification failed for - fn_ptr_foreign_unsupported
+Complete - 2 successfully verified harnesses, 7 failures, 9 total.
