@@ -26,6 +26,7 @@ mod iter;
 mod mem;
 mod mem_init;
 mod models;
+mod valid_value;
 
 pub use kani_macros::*;
 
@@ -62,6 +63,10 @@ macro_rules! kani_lib {
 
             mod mem_init {
                 kani_core::kani_mem_init!(core);
+            }
+
+            mod valid_value {
+                kani_core::kani_valid_value!(core);
             }
         }
     };
@@ -106,6 +111,14 @@ macro_rules! kani_lib {
             //!    That is, reference and pointer accesses cannot be interleaved.
             //!
             //! Kani is able to verify #1, #2, and #3 today.
+            //!
+            //! The functions here accept pointers to any `T: PointeeSized`. For a type with no known
+            //! size or alignment, such as an `extern type`, the predicates that depend on them return
+            //! `false`, and `checked_size_of_raw` and `checked_align_of_raw` return `None`. Under
+            //! concrete playback these run as ordinary Rust, which can only compute the size of a
+            //! value whose size is known at run time, so there `T` must be `MetaSized`: code that
+            //! relies on the looser bound does not build for concrete playback. `same_allocation`
+            //! does not depend on size and accepts any `T: PointeeSized` in both modes.
             kani_core::kani_mem!(std);
         }
 
@@ -124,6 +137,15 @@ macro_rules! kani_lib {
             //! Note that for each harness, tracked object and tracked offset are chosen non-deterministically,
             //! so calls to `is_xxx_initialized` should be only used in assertion contexts.
             kani_core::kani_mem_init!(std);
+        }
+
+        mod valid_value {
+            //! State for `-Z valid-value-checks`: whether the bytes a typed read covers may have
+            //! been written without a type check, as `write_bytes` and copies write them. Like
+            //! memory initialization, it is tracked for one byte chosen nondeterministically per
+            //! harness, so a read of an invalid value at any byte is found by the execution that
+            //! tracks that byte.
+            kani_core::kani_valid_value!(std);
         }
     };
 }
@@ -558,6 +580,19 @@ macro_rules! kani_intrinsics {
             panic!("{}", message)
         }
 
+        /// A Rust assertion: like [`assert`], but a failure is a panic rather than a Kani check.
+        ///
+        /// Kani's `assert!`, `assert_eq!` and `assert_ne!` overrides call this function, so
+        /// `#[kani::should_panic]` and `--prove-safety-only` treat their failures as panics, and
+        /// treat `kani::assert` failures as failed checks. For concrete executions, it invokes the
+        /// regular `core::assert!()` macro.
+        #[inline(never)]
+        #[kanitool::fn_marker = "PanicAssertHook"]
+        #[doc(hidden)]
+        pub const fn panic_assert(cond: bool, msg: &'static str) {
+            assert!(cond, "{}", msg);
+        }
+
         #[doc(hidden)]
         #[allow(dead_code)]
         #[kanitool::fn_marker = "SafetyCheckHook"]
@@ -710,10 +745,39 @@ macro_rules! kani_intrinsics {
 
             /// Fill in a slice with kani::any.
             /// Intended as a post compilation replacement for write_any
+            ///
+            /// Each element is written through a raw pointer with `write_any_slim`, so the target
+            /// may hold uninitialized memory under `-Z uninit-checks`, see
+            /// <https://github.com/model-checking/kani/issues/5181>.
             #[kanitool::fn_marker = "WriteAnySliceModel"]
             #[inline(always)]
             pub unsafe fn write_any_slice<T: Arbitrary>(slice: *mut [T]) {
-                (*slice).fill_with(T::any)
+                let data = slice.cast::<T>();
+                let len = slice.len();
+                let size = match len.checked_mul(core::mem::size_of::<T>()) {
+                    Some(size) if size <= isize::MAX as usize => size,
+                    _ => {
+                        super::safety_check(
+                            false,
+                            "Slice modifies target size must not exceed isize::MAX",
+                        );
+                        return;
+                    }
+                };
+
+                // A slice pointer must be aligned and non-null even when the slice is empty.
+                // A nonempty byte range must be allocated before any element is written.
+                super::safety_check(data.is_aligned(), "Slice modifies target must be aligned");
+                super::safety_check(!data.is_null(), "Slice modifies target must be non-null");
+                super::safety_check(
+                    // SAFETY: only used as an assertion.
+                    size == 0 || unsafe { super::mem::is_allocated(data.cast::<()>(), size) },
+                    "Slice modifies target must be allocated",
+                );
+                for i in 0..len {
+                    // SAFETY: the element is within the target checked above.
+                    unsafe { write_any_slim(data.add(i)) };
+                }
             }
 
             /// Fill in a pointer with kani::any.
@@ -805,6 +869,99 @@ macro_rules! kani_intrinsics {
             pub fn reset_contract_clause_depth() {
                 unsafe {
                     CONTRACT_CLAUSE_DEPTH = 0;
+                    PANICS_ONLY_IF_SET = false;
+                    PANICS_ONLY_IF = false;
+                    PANICS_IF = false;
+                    PANIC_PERMITTED = false;
+                }
+            }
+
+            /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the
+            /// function under contract verification, for the current call. In a
+            /// `proof_for_contract` harness whose target has one of these clauses, Kani checks
+            /// this flag at every panic site, instead of failing unconditionally.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefixes) and reset at harness entry by
+            /// [reset_contract_clause_depth]. Kani's compiler refers to this symbol by name.
+            #[unsafe(export_name = "__CPROVER_kani_panic_permitted")]
+            static mut PANIC_PERMITTED: bool = false;
+            /// Whether a `panics_only_if` condition was recorded for the current call.
+            #[unsafe(export_name = "__CPROVER_kani_panics_only_if_set")]
+            static mut PANICS_ONLY_IF_SET: bool = false;
+            /// The recorded `panics_only_if` condition.
+            #[unsafe(export_name = "__CPROVER_kani_panics_only_if")]
+            static mut PANICS_ONLY_IF: bool = false;
+            /// The recorded `panics_if` condition, `false` if there is none.
+            #[unsafe(export_name = "__CPROVER_kani_panics_if")]
+            static mut PANICS_IF: bool = false;
+
+            /// The panic-permission state of a call, saved on entry and restored on return.
+            #[doc(hidden)]
+            #[derive(Clone, Copy)]
+            pub struct PanicPermission {
+                only_if_set: bool,
+                only_if: bool,
+                must: bool,
+            }
+
+            /// Record the `panics_only_if` condition of the function under contract
+            /// verification, on entry. Returns the state to restore on return.
+            ///
+            /// A panic is permitted if the `panics_only_if` condition holds or, without a
+            /// `panics_only_if` clause, if the `panics_if` condition holds. All accesses to the
+            /// state happen directly in the `__VERIFIER`-named functions, so that CBMC's
+            /// contract instrumentation does not check them against the write set of the
+            /// function under contract (see [enter_contract_clause]).
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "SetPanicsOnlyIfModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_set_panics_only_if")]
+            pub fn set_panics_only_if(cond: bool) -> PanicPermission {
+                unsafe {
+                    let prev = PanicPermission {
+                        only_if_set: PANICS_ONLY_IF_SET,
+                        only_if: PANICS_ONLY_IF,
+                        must: PANICS_IF,
+                    };
+                    PANICS_ONLY_IF_SET = true;
+                    PANICS_ONLY_IF = cond;
+                    PANIC_PERMITTED = cond;
+                    prev
+                }
+            }
+
+            /// Record the `panics_if` condition of the function under contract verification,
+            /// on entry. Returns the state to restore on return.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "SetPanicsIfModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_set_panics_if")]
+            pub fn set_panics_if(cond: bool) -> PanicPermission {
+                unsafe {
+                    let prev = PanicPermission {
+                        only_if_set: PANICS_ONLY_IF_SET,
+                        only_if: PANICS_ONLY_IF,
+                        must: PANICS_IF,
+                    };
+                    PANICS_IF = cond;
+                    PANIC_PERMITTED = if PANICS_ONLY_IF_SET { PANICS_ONLY_IF } else { cond };
+                    prev
+                }
+            }
+
+            /// Restore the panic-permission state saved by [set_panics_only_if] or
+            /// [set_panics_if], when the function returns.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "RestorePanicPermissionModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_restore_panic_permission")]
+            pub fn restore_panic_permission(prev: PanicPermission) {
+                unsafe {
+                    PANICS_ONLY_IF_SET = prev.only_if_set;
+                    PANICS_ONLY_IF = prev.only_if;
+                    PANICS_IF = prev.must;
+                    PANIC_PERMITTED = if prev.only_if_set { prev.only_if } else { prev.must };
                 }
             }
 

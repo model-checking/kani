@@ -1,0 +1,12 @@
+>.loop_invariant_base.1\
+	 - Status: SUCCESS\
+	 - Description: "Check invariant before entry for loop countdown::<u64,
+
+>.loop_decreases.1\
+	 - Status: SUCCESS\
+	 - Description: "Check variant decreases after step for loop countdown::<u64,
+
+	 - Status: FAILURE\
+	 - Description: "Check that last is assignable"
+
+VERIFICATION:- FAILED

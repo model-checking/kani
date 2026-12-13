@@ -1,0 +1,15 @@
+Checking harness select_then_other_union_return_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness select_uninitialized_ub...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u32>`
+VERIFICATION:- FAILED
+
+Checking harness select_initialized_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness hint_select_pointer_ok...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - select_uninitialized_ub
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.
