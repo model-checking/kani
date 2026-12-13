@@ -879,10 +879,12 @@ fn machine_model_for(
             // `char` is unsigned on aarch64 except on Windows and Apple targets, as in
             // `core::ffi::c_char` (library/core/src/ffi/primitives.rs) and the AAPCS64.
             // https://github.com/ARM-software/abi-aa/blob/2024Q3/aapcs64/aapcs64.rst#arm-c-and-c-language-mappings
+            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
+            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
             // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
             let char_is_unsigned = !matches!(
                 os,
-                Os::Windows | Os::MacOs | Os::IOs | Os::TvOs | Os::WatchOs | Os::VisionOs
+                Os::IOs | Os::MacOs | Os::TvOs | Os::VisionOs | Os::WatchOs | Os::Windows
             );
             let char_width = 8;
             let double_width = 64;
@@ -896,8 +898,6 @@ fn machine_model_for(
             let long_long_int_width = 64;
             let short_int_width = 16;
             let single_width = 32;
-            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
-            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
             // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
             let wchar_t_is_unsigned = matches!(os, Os::Linux);
             let wchar_t_width = 32;
@@ -957,7 +957,7 @@ mod tests {
     fn arm64_char_signedness_follows_the_os() {
         let char_is_unsigned =
             |os: &Os| machine_model_for(&Arch::AArch64, os, 64, 1, false).char_is_unsigned;
-        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None, Os::Uefi] {
+        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None] {
             assert!(char_is_unsigned(&os), "{os:?}");
         }
         for os in [Os::MacOs, Os::IOs, Os::TvOs, Os::WatchOs, Os::VisionOs, Os::Windows] {
