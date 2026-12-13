@@ -1,0 +1,50 @@
+Checking harness maybe_dangling_freed_ref_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness maybe_dangling_misaligned_ref_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::MaybeDangling<&u16>`
+VERIFICATION:- FAILED
+
+Checking harness maybe_dangling_null_ref_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::MaybeDangling<&u8>`
+VERIFICATION:- FAILED
+
+Checking harness mention_null_box_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::boxed::Box<()>`
+VERIFICATION:- FAILED
+
+Checking harness overwritten_box_field_misaligned_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::boxed::Box<Aligned>`
+VERIFICATION:- FAILED
+
+Checking harness reborrow_null_zst_ref_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `&()`
+VERIFICATION:- FAILED
+
+Checking harness slice_ref_too_big_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `&[u8]`
+VERIFICATION:- FAILED
+
+Checking harness tailed_ref_too_big_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `&Tailed`
+VERIFICATION:- FAILED
+
+Checking harness transmute_misaligned_box_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::ManuallyDrop<std::boxed::Box<u32>>`
+VERIFICATION:- FAILED
+
+Checking harness transmute_misaligned_mut_ref_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::ManuallyDrop<&mut u32>`
+VERIFICATION:- FAILED
+
+Checking harness transmute_misaligned_ref_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::ManuallyDrop<&u32>`
+VERIFICATION:- FAILED
+
+Checking harness zst_ref_at_dangling_address_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness zst_slice_ref_max_len_valid...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 3 successfully verified harnesses, 10 failures, 13 total.
