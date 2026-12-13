@@ -5,7 +5,10 @@
 use crate::kani_middle::resolve::{ResolveError, resolve_path, validate_kind};
 use quote::ToTokens;
 use rustc_hir::def::DefKind;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::{
+    Binder, ExistentialPredicate, ExistentialPredicateStableCmpExt as _, ExistentialTraitRef,
+    GenericArg, GenericParamDefKind, TraitRef, TyCtxt, elaborate,
+};
 use rustc_public::CrateDef;
 use rustc_public::mir::Mutability;
 use rustc_public::rustc_internal;
@@ -13,7 +16,7 @@ use rustc_public::ty::{
     AdtDef, FloatTy, GenericArgKind, GenericArgs, IntTy, Region, RegionKind, RigidTy, Ty, TyKind,
     UintTy,
 };
-use rustc_span::def_id::LocalDefId;
+use rustc_span::def_id::{DefId, LocalDefId};
 use std::str::FromStr;
 use strum_macros::{EnumString, IntoStaticStr};
 use syn::{Expr, ExprLit, Lit, Type, TypePath};
@@ -133,165 +136,186 @@ pub fn resolve_ty<'tcx>(
         Type::ImplTrait(_) => invalid("trait impl paths"),
         Type::Infer(_) => invalid("inferred paths"),
         Type::TraitObject(trait_object) => {
-            // `dyn Trait` as a type argument: one principal (non-auto) trait, its
-            // resolvable type arguments, plus auto traits; lifetimes are erased like
-            // every other path argument. Associated-type bindings and marker-only
-            // objects keep the previous behavior (unsupported).
-            let mut principal: Option<(rustc_span::def_id::DefId, Vec<Ty>)> = None;
-            let mut autos: Vec<rustc_span::def_id::DefId> = Vec::new();
-            for bound in &trait_object.bounds {
-                match bound {
-                    syn::TypeParamBound::Trait(trait_bound) => {
-                        if !matches!(trait_bound.modifier, syn::TraitBoundModifier::None) {
-                            return unsupported("`?`-modified trait object bound");
-                        }
-                        // A higher-ranked binder (`dyn for<'a> Get<&'a u8>`) is erased along
-                        // with its lifetimes, like the `BareFn` arm above; a sibling impl bound
-                        // to a concrete region could match instead. Binding the late-bound
-                        // regions is the same follow-up tracked for bare fns
-                        // (https://github.com/model-checking/kani/issues/4933).
-                        let def_id = resolve_path(tcx, current_module, &trait_bound.path)?;
-                        validate_kind!(tcx, def_id, "trait", DefKind::Trait)?;
-                        if tcx.trait_is_auto(def_id) {
-                            if !matches!(
-                                trait_bound.path.segments.last().map(|seg| &seg.arguments),
-                                None | Some(syn::PathArguments::None)
-                            ) {
-                                return unsupported(
-                                    "trait object with generic arguments on an auto trait",
-                                );
-                            }
-                            autos.push(def_id);
-                        } else if principal.is_some() {
-                            return unsupported("trait object with two principal traits");
-                        } else {
-                            if matches!(
-                                trait_bound.path.segments.last().map(|seg| &seg.arguments),
-                                Some(syn::PathArguments::Parenthesized(_))
-                            ) {
-                                return unsupported(
-                                    "trait object with parenthesized trait arguments",
-                                );
-                            }
-                            let mut args = Vec::new();
-                            if let Some(syn::PathArguments::AngleBracketed(syn_args)) =
-                                trait_bound.path.segments.last().map(|seg| &seg.arguments)
-                            {
-                                for arg in &syn_args.args {
-                                    match arg {
-                                        syn::GenericArgument::Type(syn_ty) => {
-                                            args.push(resolve_ty(tcx, current_module, syn_ty)?)
-                                        }
-                                        syn::GenericArgument::Lifetime(_) => {}
-                                        syn::GenericArgument::AssocType(_) => {
-                                            return unsupported(
-                                                "trait object with an associated type binding",
-                                            );
-                                        }
-                                        syn::GenericArgument::Const(_)
-                                        | syn::GenericArgument::AssocConst(_)
-                                        | syn::GenericArgument::Constraint(_) => {
-                                            return unsupported(
-                                                "trait object with non-type generic arguments",
-                                            );
-                                        }
-                                        _ => {
-                                            return unsupported(
-                                                "trait object with non-type generic arguments",
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            principal = Some((def_id, args));
-                        }
-                    }
-                    syn::TypeParamBound::Lifetime(_) => {}
-                    syn::TypeParamBound::PreciseCapture(_) | syn::TypeParamBound::Verbatim(_) => {
-                        return unsupported("trait object bound");
-                    }
-                    _ => return unsupported("trait object bound"),
-                }
-            }
-            let Some((principal_id, principal_args)) = principal else {
-                return unsupported("trait object without a principal trait");
-            };
-            if !tcx.is_dyn_compatible(principal_id) {
-                return unsupported("trait object for a non-dyn-compatible trait");
-            }
-            // A principal trait with associated types requires those bindings in a
-            // well-formed `dyn` (`dyn Iterator<Item = ..>`). This arm never builds
-            // projection predicates (a written binding is already rejected above), so
-            // it cannot construct such a `dyn`; building a projection-less one trips
-            // `new_dynamic`'s debug projection-count assertion (an ICE in debug builds).
-            // Reject instead. The count mirrors that assertion exactly: associated items
-            // across the principal's supertraits that a `dyn` must name with a binding.
-            let expected_projections: usize = rustc_middle::ty::elaborate::supertraits(
-                tcx,
-                rustc_middle::ty::Binder::dummy(rustc_middle::ty::TraitRef::identity(
-                    tcx,
-                    principal_id,
-                )),
-            )
-            .map(|principal| {
-                tcx.associated_items(principal.def_id())
-                    .in_definition_order()
-                    .filter(|item| item.can_have_equality_constraint(tcx))
-                    .filter(|item| !item.is_impl_trait_in_trait())
-                    .filter(|item| !tcx.generics_require_sized_self(item.def_id))
-                    .count()
-            })
-            .sum();
-            if expected_projections > 0 {
-                return unsupported("trait object with an unspecified associated type");
-            }
-            // Trait generics start with the implicit `Self`; the written arguments
-            // must match the remaining parameters exactly, and those must all be
-            // type parameters. The kind guard also protects `TraitRef::new`, which
-            // asserts argument kinds against the generics.
-            // This count also rejects a valid `dyn` whose principal trait has a
-            // lifetime parameter or a defaulted (type or const) parameter:
-            // lifetime args aren't in `principal_args`, and omitted defaults
-            // aren't filled here (unlike the struct path in
-            // `instantiate_path_args`). Such a `dyn` degrades to a clean
-            // resolution error; widening it is a follow-up.
-            let generics = tcx.generics_of(principal_id);
-            if generics.own_params.len() != principal_args.len() + 1 {
-                return unsupported("trait object with mismatched generic arguments");
-            }
-            if generics.own_params.iter().skip(1).any(|param| {
-                !matches!(param.kind, rustc_middle::ty::GenericParamDefKind::Type { .. })
-            }) {
-                return unsupported("trait object with non-type trait parameters");
-            }
-            let internal_args = std::iter::once(rustc_middle::ty::GenericArg::from(tcx.types.unit))
-                .chain(principal_args.iter().map(|ty| {
-                    rustc_middle::ty::GenericArg::from(rustc_internal::internal(tcx, *ty))
-                }));
-            let trait_ref = rustc_middle::ty::TraitRef::new(tcx, principal_id, internal_args);
-            let existential = rustc_middle::ty::ExistentialTraitRef::erase_self_ty(tcx, trait_ref);
-            autos.sort_by_key(|def_id| tcx.def_path_hash(*def_id));
-            autos.dedup();
-            let mut predicates = vec![rustc_middle::ty::Binder::dummy(
-                rustc_middle::ty::ExistentialPredicate::Trait(existential),
-            )];
-            predicates.extend(autos.into_iter().map(|d| {
-                rustc_middle::ty::Binder::dummy(rustc_middle::ty::ExistentialPredicate::AutoTrait(
-                    d,
-                ))
-            }));
-            let dyn_ty = rustc_middle::ty::Ty::new_dynamic(
-                tcx,
-                tcx.mk_poly_existential_predicates(&predicates),
-                tcx.lifetimes.re_erased,
-            );
-            Ok(rustc_internal::stable(dyn_ty))
+            resolve_trait_object_ty(tcx, current_module, trait_object)
         }
         Type::Verbatim(_) => unsupported("unknown paths"),
         _ => {
             unreachable!()
         }
     }
+}
+
+/// The error for a `dyn` that the resolver does not build.
+fn unsupported_dyn<'tcx, T>(kind: &'static str) -> Result<T, ResolveError<'tcx>> {
+    Err(ResolveError::UnsupportedPath { kind })
+}
+
+/// The principal trait of a trait object, with its type arguments.
+struct Principal {
+    def_id: DefId,
+    args: Vec<Ty>,
+}
+
+/// Resolves `dyn Trait` written as a type argument: one principal (non-auto) trait with
+/// resolvable type arguments, plus auto traits. Lifetimes are erased like every other path
+/// argument. Associated-type bindings and marker-only objects are unsupported.
+fn resolve_trait_object_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    current_module: LocalDefId,
+    trait_object: &syn::TypeTraitObject,
+) -> Result<Ty, ResolveError<'tcx>> {
+    let (principal, auto_traits) = resolve_trait_object_bounds(tcx, current_module, trait_object)?;
+    check_principal_trait(tcx, &principal)?;
+    Ok(new_dynamic_ty(tcx, &principal, &auto_traits))
+}
+
+/// Splits the bounds of a trait object into its principal trait and its auto traits.
+fn resolve_trait_object_bounds<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    current_module: LocalDefId,
+    trait_object: &syn::TypeTraitObject,
+) -> Result<(Principal, Vec<DefId>), ResolveError<'tcx>> {
+    let mut principal = None;
+    let mut auto_traits = Vec::new();
+    for bound in &trait_object.bounds {
+        let trait_bound = match bound {
+            syn::TypeParamBound::Trait(trait_bound) => trait_bound,
+            syn::TypeParamBound::Lifetime(_) => continue,
+            _ => return unsupported_dyn("trait object bound"),
+        };
+        if !matches!(trait_bound.modifier, syn::TraitBoundModifier::None) {
+            return unsupported_dyn("`?`-modified trait object bound");
+        }
+        // A higher-ranked binder (`dyn for<'a> Get<&'a u8>`) is erased along with its
+        // lifetimes, like the `BareFn` arm of `resolve_ty`; a sibling impl bound to a concrete
+        // region could match instead. Binding the late-bound regions is the same follow-up
+        // tracked for bare fns (https://github.com/model-checking/kani/issues/4933).
+        let def_id = resolve_path(tcx, current_module, &trait_bound.path)?;
+        validate_kind!(tcx, def_id, "trait", DefKind::Trait)?;
+        let arguments = trait_bound.path.segments.last().map(|segment| &segment.arguments);
+        if tcx.trait_is_auto(def_id) {
+            if !matches!(arguments, None | Some(syn::PathArguments::None)) {
+                return unsupported_dyn("trait object with generic arguments on an auto trait");
+            }
+            auto_traits.push(def_id);
+        } else if principal.is_some() {
+            return unsupported_dyn("trait object with two principal traits");
+        } else {
+            let args = resolve_principal_args(tcx, current_module, arguments)?;
+            principal = Some(Principal { def_id, args });
+        }
+    }
+    let Some(principal) = principal else {
+        return unsupported_dyn("trait object without a principal trait");
+    };
+    Ok((principal, auto_traits))
+}
+
+/// Resolves the type arguments written on the principal trait of a trait object.
+fn resolve_principal_args<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    current_module: LocalDefId,
+    arguments: Option<&syn::PathArguments>,
+) -> Result<Vec<Ty>, ResolveError<'tcx>> {
+    let syn_args = match arguments {
+        None | Some(syn::PathArguments::None) => return Ok(Vec::new()),
+        Some(syn::PathArguments::Parenthesized(_)) => {
+            return unsupported_dyn("trait object with parenthesized trait arguments");
+        }
+        Some(syn::PathArguments::AngleBracketed(syn_args)) => syn_args,
+    };
+    let mut args = Vec::new();
+    for arg in &syn_args.args {
+        match arg {
+            syn::GenericArgument::Type(syn_ty) => {
+                args.push(resolve_ty(tcx, current_module, syn_ty)?)
+            }
+            syn::GenericArgument::Lifetime(_) => {}
+            syn::GenericArgument::AssocType(_) => {
+                return unsupported_dyn("trait object with an associated type binding");
+            }
+            _ => return unsupported_dyn("trait object with non-type generic arguments"),
+        }
+    }
+    Ok(args)
+}
+
+/// Checks that the resolver can build a well-formed `dyn` for `principal`.
+fn check_principal_trait<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    principal: &Principal,
+) -> Result<(), ResolveError<'tcx>> {
+    if !tcx.is_dyn_compatible(principal.def_id) {
+        return unsupported_dyn("trait object for a non-dyn-compatible trait");
+    }
+    // A principal trait with associated types requires those bindings in a well-formed `dyn`
+    // (`dyn Iterator<Item = ..>`). The resolver never builds projection predicates (a written
+    // binding is already rejected), so it cannot construct such a `dyn`; building a
+    // projection-less one trips `new_dynamic`'s debug projection-count assertion (an ICE in
+    // debug builds). Reject it instead.
+    if required_projection_count(tcx, principal.def_id) > 0 {
+        return unsupported_dyn("trait object with an unspecified associated type");
+    }
+    // Trait generics start with the implicit `Self`; the written arguments must match the
+    // remaining parameters exactly, and those must all be type parameters. The kind check also
+    // protects `TraitRef::new`, which asserts argument kinds against the generics.
+    // This count also rejects a valid `dyn` whose principal trait has a lifetime parameter or a
+    // defaulted (type or const) parameter: lifetime arguments aren't in `principal.args`, and
+    // omitted defaults aren't filled here (unlike the struct path in `instantiate_path_args`).
+    // Such a `dyn` degrades to a clean resolution error; widening it is a follow-up.
+    let generics = tcx.generics_of(principal.def_id);
+    if generics.own_params.len() != principal.args.len() + 1 {
+        return unsupported_dyn("trait object with mismatched generic arguments");
+    }
+    if generics
+        .own_params
+        .iter()
+        .skip(1)
+        .any(|param| !matches!(param.kind, GenericParamDefKind::Type { .. }))
+    {
+        return unsupported_dyn("trait object with non-type trait parameters");
+    }
+    Ok(())
+}
+
+/// The number of associated items, across `trait_id` and its supertraits, that a `dyn` of
+/// `trait_id` must bind. This mirrors the projection-count assertion in `Ty::new_dynamic`.
+fn required_projection_count(tcx: TyCtxt, trait_id: DefId) -> usize {
+    let identity = Binder::dummy(TraitRef::identity(tcx, trait_id));
+    elaborate::supertraits(tcx, identity)
+        .map(|supertrait| {
+            tcx.associated_items(supertrait.def_id())
+                .in_definition_order()
+                .filter(|item| item.can_have_equality_constraint(tcx))
+                .filter(|item| !item.is_impl_trait_in_trait())
+                .filter(|item| !tcx.generics_require_sized_self(item.def_id))
+                .count()
+        })
+        .sum()
+}
+
+/// Builds `dyn Principal<Args> + AutoTraits` with an erased region.
+fn new_dynamic_ty(tcx: TyCtxt, principal: &Principal, auto_traits: &[DefId]) -> Ty {
+    let args = std::iter::once(GenericArg::from(tcx.types.unit)).chain(
+        principal.args.iter().map(|ty| GenericArg::from(rustc_internal::internal(tcx, *ty))),
+    );
+    let trait_ref = TraitRef::new(tcx, principal.def_id, args);
+    let mut predicates: Vec<_> = std::iter::once(ExistentialPredicate::Trait(
+        ExistentialTraitRef::erase_self_ty(tcx, trait_ref),
+    ))
+    .chain(auto_traits.iter().map(|def_id| ExistentialPredicate::AutoTrait(*def_id)))
+    .map(Binder::dummy)
+    .collect();
+    // `mk_poly_existential_predicates` requires rustc's canonical order (as in
+    // `rustc_hir_analysis`'s lowering of `dyn` types), and a repeated auto trait is redundant.
+    predicates.sort_by(|a, b| a.skip_binder().stable_cmp(tcx, &b.skip_binder()));
+    predicates.dedup();
+    let dyn_ty = rustc_middle::ty::Ty::new_dynamic(
+        tcx,
+        tcx.mk_poly_existential_predicates(&predicates),
+        tcx.lifetimes.re_erased,
+    );
+    rustc_internal::stable(dyn_ty)
 }
 
 /// If `path`'s final segment carries angle-bracketed generic arguments, instantiate `ty`

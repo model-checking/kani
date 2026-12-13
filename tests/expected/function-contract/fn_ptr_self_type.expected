@@ -1,1 +1,1 @@
-Kani currently cannot resolve self type
+Kani currently cannot resolve items in self type `fn(u8) -> u8`

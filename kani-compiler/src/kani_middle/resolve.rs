@@ -202,6 +202,8 @@ pub enum ResolveError<'tcx> {
     UnexpectedType { tcx: TyCtxt<'tcx>, item: DefId, expected: &'static str },
     /// Error triggered when the identifier is not currently supported.
     UnsupportedPath { kind: &'static str },
+    /// Items cannot be resolved in this self type (e.g. a function pointer).
+    UnsupportedSelfType { ty: Ty },
     /// Trait-level const generic arguments are not supported.
     UnsupportedTraitConstGenerics,
 }
@@ -265,6 +267,9 @@ impl fmt::Display for ResolveError<'_> {
             }
             ResolveError::UnsupportedPath { kind } => {
                 write!(f, "Kani currently cannot resolve {kind}")
+            }
+            ResolveError::UnsupportedSelfType { ty } => {
+                write!(f, "Kani currently cannot resolve items in self type `{ty}`")
             }
             ResolveError::UnsupportedTraitConstGenerics => {
                 write!(f, "Kani currently cannot resolve trait-level const generic arguments")
@@ -745,9 +750,7 @@ where
             RigidTy::Dynamic(..) => {
                 return Err(ResolveError::UnsupportedPath { kind: "trait object self type" });
             }
-            _ => {
-                return Err(ResolveError::UnsupportedPath { kind: "self type" });
-            }
+            _ => return Err(ResolveError::UnsupportedSelfType { ty }),
         },
         TyKind::Alias(_, _) => return Err(ResolveError::UnsupportedPath { kind: "alias" }),
         TyKind::Param(_) | TyKind::Bound(_, _) => {
