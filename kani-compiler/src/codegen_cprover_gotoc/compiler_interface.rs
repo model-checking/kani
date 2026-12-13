@@ -876,9 +876,14 @@ fn machine_model_for(
         }
         Arch::AArch64 => {
             let bool_width = 8;
-            // `char` is unsigned on aarch64 Linux and signed on Apple platforms, see the links
-            // above `wchar_t_is_unsigned`.
-            let char_is_unsigned = matches!(os, Os::Linux);
+            // `char` is unsigned on aarch64 except on Windows and Apple targets, as in
+            // `core::ffi::c_char` (library/core/src/ffi/primitives.rs) and the AAPCS64.
+            // https://github.com/ARM-software/abi-aa/blob/2024Q3/aapcs64/aapcs64.rst#arm-c-and-c-language-mappings
+            // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+            let char_is_unsigned = !matches!(
+                os,
+                Os::Windows | Os::MacOs | Os::IOs | Os::TvOs | Os::WatchOs | Os::VisionOs
+            );
             let char_width = 8;
             let double_width = 64;
             let float_width = 32;
@@ -946,14 +951,17 @@ mod tests {
     use super::machine_model_for;
     use rustc_target::spec::{Arch, Os};
 
-    /// `char` is unsigned on aarch64 Linux but signed on Apple arm64, which CBMC itself also
-    /// encodes for `arm64` on macOS.
-    /// https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+    /// `char` on aarch64 follows `core::ffi::c_char`: unsigned, except on Windows and Apple
+    /// targets.
     #[test]
     fn arm64_char_signedness_follows_the_os() {
-        let linux = machine_model_for(&Arch::AArch64, &Os::Linux, 64, 1, false);
-        let macos = machine_model_for(&Arch::AArch64, &Os::MacOs, 64, 1, false);
-        assert!(linux.char_is_unsigned);
-        assert!(!macos.char_is_unsigned);
+        let char_is_unsigned =
+            |os: &Os| machine_model_for(&Arch::AArch64, os, 64, 1, false).char_is_unsigned;
+        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None] {
+            assert!(char_is_unsigned(&os), "{os:?}");
+        }
+        for os in [Os::MacOs, Os::IOs, Os::Windows] {
+            assert!(!char_is_unsigned(&os), "{os:?}");
+        }
     }
 }
