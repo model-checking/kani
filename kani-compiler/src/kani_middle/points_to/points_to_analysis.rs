@@ -71,14 +71,11 @@ struct RunContext<'a, 'tcx> {
 struct PointsToAnalysis<'a, 'tcx> {
     /// Function instances whose points-to analysis is currently in progress.
     active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
-    /// Constructor bodies shared by every function analyzed in this run. A constructor from
-    /// another crate has no body in `rustc_public`, so `build_missing_body` builds one, and the
-    /// fixpoint solver visits each call terminator several times.
+    /// Cache synthesized constructor bodies across fixpoint iterations.
     ctor_bodies: &'a CtorBodies<'tcx>,
     instance: Instance<'tcx>,
     body: &'a Body<'tcx>,
-    /// The targets of calls through function pointers in `body` that the instrumentation may
-    /// follow (see `fn_ptr_call_targets`).
+    /// Proven indirect call targets in this body.
     fn_ptr_targets: &'a FnPtrTargets,
     tcx: TyCtxt<'tcx>,
     /// Reachability graph passed through the analysis. Calls are resolved from MIR.
@@ -234,8 +231,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     ) {
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
             let func_ty = rustc_internal::stable(func.ty(self.body, self.tcx));
-            // Instrumentation stops execution at unsupported calls before their effects occur.
-            // A call through a function pointer with a proven target calls that target.
+            // Unsupported calls stop execution before their effects occur.
             let Ok(callee) = resolve_callee(self.tcx, func_ty).or_else(|reason| {
                 let span = rustc_internal::stable(terminator.source_info.span);
                 fn_ptr_target(self.fn_ptr_targets, func_ty, span).ok_or(reason)

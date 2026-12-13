@@ -49,7 +49,7 @@ pub struct CheckUninitVisitor<'a, 'tcx> {
     box_pointers: HashSet<Local>,
     /// Whether this codegen unit has explicit stubs.
     has_stubs: bool,
-    /// The targets of calls through function pointers that are instrumented as calls to them.
+    /// Indirect targets eligible for ordinary call instrumentation.
     fn_ptr_targets: FnPtrTargets,
     fn_ptr_calls: &'a mut HashSet<FnPtrCallSite>,
     /// All target instructions in the body.
@@ -232,9 +232,8 @@ impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
         attributes.fn_marker().is_some() || attributes.has_contract()
     }
 
-    /// Contract dispatch replaces a registration helper with a call to a generated closure.
-    /// Points-to reads the original helper. Use the enclosing function's contract attribute
-    /// because the generated marker is on a `let` statement rather than on the closure item.
+    /// Contract dispatch calls generated closures absent from the original registration helper.
+    /// Their markers are on `let` statements, so inspect the enclosing function's attributes.
     fn is_enclosed_by_contract(&self) -> bool {
         let def_id = rustc_internal::internal(self.tcx, self.instance.def.def_id());
         let mut enclosing = def_id;
@@ -748,8 +747,6 @@ impl MirVisitor for CheckUninitVisitor<'_, '_> {
                 let instance = match resolve_callee(self.tcx, func_ty) {
                     Ok(instance) => instance,
                     Err(reason) => {
-                        // A call through a function pointer with a proven target calls an
-                        // ordinary function with a body, as a direct call to that target does.
                         let span = term.source_info.span;
                         match fn_ptr_target(&self.fn_ptr_targets, func_ty, span) {
                             Some(target) => {

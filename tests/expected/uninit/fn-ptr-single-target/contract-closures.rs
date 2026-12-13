@@ -37,3 +37,34 @@ fn replace_contract() {
 fn plain_caller() {
     assert!(PRECONDITION(42));
 }
+
+#[inline(never)]
+fn seed() {
+    let mut destination = 0u8;
+    unsafe { std::ptr::copy_nonoverlapping(&7, &mut destination, 1) };
+    assert_eq!(destination, 7);
+}
+
+fn is_zero(value: u8) -> bool {
+    value == 0
+}
+
+#[kani::requires(value < 100)]
+fn checked_double(value: u8) -> u8 {
+    value * 2
+}
+
+#[kani::proof]
+#[kani::stub(is_nonzero, is_zero)]
+fn stubbed_target() {
+    seed();
+    let call: fn(u8) -> bool = is_nonzero;
+    assert!(call(0));
+}
+
+#[kani::proof]
+fn target_with_contract() {
+    seed();
+    let call: fn(u8) -> u8 = checked_double;
+    assert_eq!(call(1), 2);
+}

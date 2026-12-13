@@ -42,3 +42,27 @@ fn replaced_ancestor() {
     outer(&raw mut first, &raw mut second);
     let _read: u128 = second; // The replacement writes padding into this value.
 }
+
+#[inline(never)]
+fn caller(ptr: *mut u128) {
+    WRITE(ptr);
+}
+
+#[inline(never)]
+fn replacement(_ptr: *mut u128) {
+    let mut local = 0u128;
+    WRITE(&raw mut local);
+}
+
+#[kani::proof]
+fn original_caller() {
+    let mut value = 0u128;
+    caller(&raw mut value);
+}
+
+#[kani::proof]
+#[kani::stub(caller, replacement)]
+fn replaced_caller() {
+    let mut value = 0u128;
+    caller(&raw mut value);
+}

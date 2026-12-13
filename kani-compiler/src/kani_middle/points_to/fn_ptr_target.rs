@@ -1,13 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Find the target of a call through a function pointer when the calling body alone proves it.
-//!
-//! The memory initialization checks follow such a call only when the function pointer has a
-//! single possible value: a constant pointing to a function, or a local whose every assignment
-//! reifies the same function item or copies such a value, and whose address is never taken. The
-//! target must also receive the call arguments as an ordinary Rust function does, so the
-//! arguments map one-to-one onto its parameters. Any other call stays unsupported.
+//! Resolve a single target from a function pointer constant or the calling body's assignments.
 
 use crate::kani_middle::transform::is_adt_constructor;
 use rustc_middle::ty::{InstanceKind as InternalInstanceKind, TyCtxt, TypingEnv};
@@ -20,15 +14,11 @@ use rustc_public::ty::{Abi, ConstantKind, RigidTy, Span, Ty, TyKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// The proven target of the calls through a function pointer in a body, by the span of the call.
-///
-/// The span is what identifies a call in both the body before Kani's transformations, which the
-/// points-to analysis uses, and the instrumented body. Calls sharing a span have a target only if
-/// it is proven for each of them and it is the same.
+/// Targets keyed by the span shared by original and instrumented MIR. Calls at the same span
+/// must all resolve to the same target.
 pub(crate) type FnPtrTargets = HashMap<Span, Option<Instance>>;
 
-/// The proven target of a call through a function pointer of type `func_ty` at `span`. Only a
-/// call of that type has a target, also when another call shares its span.
+/// Direct calls can share a span with an indirect call, so check the operand type too.
 pub(crate) fn fn_ptr_target(targets: &FnPtrTargets, func_ty: Ty, span: Span) -> Option<Instance> {
     if !func_ty.kind().is_fn_ptr() {
         return None;
@@ -68,9 +58,7 @@ pub(crate) fn fn_ptr_call_targets(
     targets
 }
 
-/// The assignments to each local of a body, or `None` for a local that may get its value in any
-/// other way: the return place and the arguments, a local written in part or by a call, and a
-/// local whose address is taken.
+/// Whole-local assignments, with `None` for locals that can receive a value another way.
 struct LocalDefinitions<'a> {
     definitions: Vec<Option<Vec<&'a Rvalue>>>,
     /// The target of each local, once resolved.
@@ -162,11 +150,7 @@ impl<'a> LocalDefinitions<'a> {
         }
     }
 
-    /// The function that every assignment to `local` points it to. A use of a local in MIR reads
-    /// a value that one of its assignments wrote.
-    ///
-    /// A local that copies itself through other locals has no target, and neither has any local
-    /// copied from it, so the result does not depend on where the resolution started.
+    /// Resolve a local only if all assignments agree. A cycle of copies has no proven target.
     fn local_target(&self, local: Local) -> Option<Instance> {
         match self.targets.borrow()[local] {
             Resolution::Done(target) => return target,
@@ -196,8 +180,7 @@ impl<'a> LocalDefinitions<'a> {
     }
 }
 
-/// The function a constant function pointer points to: its provenance is the function and its
-/// offset is zero. This is the function that codegen calls (see `codegen_alloc_pointer`).
+/// Match codegen's function provenance and zero offset (see `codegen_alloc_pointer`).
 fn constant_target(constant: &ConstOperand) -> Option<Instance> {
     let ConstantKind::Allocated(allocation) = constant.const_.kind() else { return None };
     let [(0, provenance)] = allocation.provenance.ptrs.as_slice() else { return None };
@@ -217,9 +200,7 @@ fn reified_target(item_ty: Ty) -> Option<Instance> {
     (Instance::resolve_for_fn_ptr(def, &args).ok()? == target).then_some(target)
 }
 
-/// Whether `target` takes `arg_count` arguments through a pointer of type `fn_ptr_ty` as an
-/// ordinary Rust function: one parameter per argument, of the same type, and the same return
-/// type. A closure or a shim may untuple its arguments (`spread_arg`) or take a receiver first.
+/// Check that arguments map one-to-one to parameters. Shims can unpack a tuple or take a receiver.
 fn receives_plain_arguments(
     tcx: TyCtxt,
     target: Instance,

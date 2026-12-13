@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z uninit-checks
 
-//! Pass union shadow state across the indirect call in each direction independently.
-
 #[repr(C)]
 union Bytes {
     low: u16,
@@ -31,28 +29,18 @@ const FULL: fn(u32) -> Bytes = full_result;
 
 #[kani::proof]
 fn argument_uninitialized() {
-    // The caller stores the union shadow; the failing load of its bytes is in read_argument.
-    let value = Bytes { low: kani::any() };
-    let _read = READ(value);
+    let _read = READ(Bytes { low: kani::any() });
 }
 
 #[kani::proof]
-fn argument_initialized() {
+fn initialized_argument_and_return() {
     let input = kani::any();
-    let value = Bytes { full: input };
-    assert_eq!(READ(value), input);
+    assert_eq!(READ(Bytes { full: input }), input);
+    assert_eq!(unsafe { FULL(input).full }, input);
 }
 
 #[kani::proof]
 fn return_uninitialized() {
-    // The callee takes a scalar. The only failing union read is after loading the return shadow.
     let value = PARTIAL(kani::any());
     let _read = unsafe { value.full };
-}
-
-#[kani::proof]
-fn return_initialized() {
-    let input = kani::any();
-    let value = FULL(input);
-    assert_eq!(unsafe { value.full }, input);
 }

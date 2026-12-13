@@ -36,3 +36,16 @@ fn matching_signature() {
     let value = kani::any();
     assert_eq!(MATCH(value), value);
 }
+
+#[inline(never)]
+extern "C" fn c_identity(value: u8) -> u8 {
+    value
+}
+
+const ABI_MISMATCH: MatchingPointer =
+    unsafe { std::mem::transmute::<extern "C" fn(u8) -> u8, MatchingPointer>(c_identity) };
+
+#[kani::proof]
+fn abi_mismatch() {
+    let _read = ABI_MISMATCH(kani::any());
+}
