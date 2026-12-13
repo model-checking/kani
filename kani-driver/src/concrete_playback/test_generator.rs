@@ -533,6 +533,32 @@ mod tests {
         TraceValue,
     };
 
+    #[test]
+    fn streamed_fixture_preserves_playback_values_and_order() {
+        use crate::args::OutputFormat;
+        use crate::call_cbmc::tests::fixture_verification;
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let bytes = json_ui_fixture(1, 2);
+        let [buffered, streamed] = compare_fixture(&bytes, 10).map(|output| {
+            let result = fixture_verification(output, &OutputFormat::Regular);
+            let properties = result.results.unwrap();
+            extract_harness_values(&properties)
+                .into_iter()
+                .map(|(property, items)| {
+                    let lines: Vec<_> = format_concrete_items(&items).collect();
+                    (property.property_id.to_cbmc_id(), lines)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(streamed, buffered);
+        assert_eq!(streamed.len(), 2);
+        assert_eq!(streamed[0].0, "check.assertion.999");
+        assert_eq!(streamed[1].0, "check.cover.1");
+        assert_eq!(streamed[0].1.iter().filter(|line| line.trim() == "vec![42],").count(), 2);
+        assert_eq!(streamed[1].1.iter().filter(|line| line.trim() == "vec![1],").count(), 1);
+    }
+
     /// util function for unit tests taht generates the rustfmt args used for formatting specific lines inside specific files.
     /// note - adding this within the test mod because it gives a lint warning without it.
     fn rustfmt_args(file_line_ranges: &[FileLineRange]) -> Vec<OsString> {

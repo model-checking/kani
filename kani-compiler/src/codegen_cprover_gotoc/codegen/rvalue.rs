@@ -4,7 +4,7 @@
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::codegen::place::ProjectedPlace;
 use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type_stable;
-use crate::codegen_cprover_gotoc::utils::{dynamic_fat_ptr, slice_fat_ptr};
+use crate::codegen_cprover_gotoc::utils::{cast_bool_for_ordering, dynamic_fat_ptr, slice_fat_ptr};
 use crate::codegen_cprover_gotoc::{GotocCtx, VtableCtx};
 use crate::kani_middle::abi::LayoutOf;
 use crate::kani_middle::coercion::{
@@ -479,10 +479,13 @@ impl GotocCtx<'_, '_> {
         let value_expr = self.codegen_operand_stable(value);
         let distance_expr = self.codegen_operand_stable(distance);
         let value_width = value_expr.typ().sizeof_in_bits(&self.symbol_table);
-        let value_width_expr = Expr::int_constant(value_width, distance_expr.typ().clone());
+        // Compare as unsigned: a width of 128 does not fit in an `i8` distance. Negative
+        // distances are ruled out by the check below, which runs first.
+        let unsigned_typ = distance_expr.typ().to_unsigned().unwrap();
+        let value_width_expr = Expr::int_constant(value_width, unsigned_typ.clone());
 
         let excessive_distance_check = self.codegen_assert_assume(
-            distance_expr.clone().lt(value_width_expr),
+            distance_expr.clone().cast_to(unsigned_typ).lt(value_width_expr),
             PropertyClass::ArithmeticOverflow,
             "attempt to shift by excessive shift distance",
             loc,
@@ -1843,6 +1846,12 @@ impl GotocCtx<'_, '_> {
         res_ty: Ty,
         is_float: bool,
     ) -> Expr {
+        let (left, right) = if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            (cast_bool_for_ordering(left), cast_bool_for_ordering(right))
+        } else {
+            (left, right)
+        };
+
         match op {
             BinOp::Eq => {
                 if is_float {
