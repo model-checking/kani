@@ -3,7 +3,7 @@
 - **RFC PR:** [#5111](https://github.com/model-checking/kani/pull/5111)
 - **Status:** Under Review
 - **Version:** 0
-- **Proof-of-concept:** branch [`aliasing-contracts`](https://github.com/feliperodri/kani/tree/aliasing-contracts); first PR [#5120](https://github.com/model-checking/kani/pull/5120)
+- **Proof-of-concept:** branch [`aliasing-core`](https://github.com/feliperodri/kani/tree/aliasing-core); first PR [#5120](https://github.com/model-checking/kani/pull/5120) (draft)
 
 -------------------
 
@@ -11,8 +11,8 @@
 
 A new check, `-Z aliasing-checks`, reports memory accesses that break Rust's aliasing rules, as
 defined by Tree Borrows, the aliasing model Miri implements. A harness that verifies with the
-check enabled has no execution that violates those rules, or Kani reports the access it could not
-check.
+check enabled has no execution that violates those rules. Where the check cannot follow a
+pointer, it reports a failure, never a success.
 
 ## User Impact
 
@@ -30,16 +30,15 @@ What users get:
   with one extra flag;
 - a check that never reports success for an access it could not follow. It gives up instead,
   with a message that says so;
-- the check works with loop and function contracts, so unbounded loops and recursive functions
-  can be verified free of aliasing violations, not only up to an unwinding bound.
+- loops with loop contracts checked for every iteration, not only up to an unwinding bound.
 
 The downsides:
-- **Cost:** the checks are expensive. On the verify-rust-std challenges we ran, harnesses take 10
-  to 20 times longer with the checks than without, and a few run out of memory (see "Current
-  results" below).
-- **Inconclusive results:** some programs can't be checked yet, for example `&self` method calls
-  through `&dyn Trait`. Those results are inconclusive, so users will see failures that aren't
-  bugs and will need to read the message to tell them apart.
+- **Cost:** the checks are expensive, and some harnesses run out of memory or time with them.
+- **Inconclusive results:** many programs can't be checked yet: a quarter of the regression
+  programs and a third of the verify-rust-std challenge harnesses we ran. Common causes are
+  pointers whose origin the checks lose, shared references to unsized values such as
+  `&dyn Trait`, and calls that a function contract replaces. These results fail with their own
+  message, so users must read it to tell them from bugs.
 - **Only Tree Borrows:** the rules are Tree Borrows'. Programs that only Stacked Borrows rejects
   pass. Rust has not adopted an official aliasing model, and a future official model may differ
   from both.
@@ -47,9 +46,10 @@ The downsides:
 ## User Experience
 
 The check is enabled with `-Z aliasing-checks`, for `kani`, `cargo kani`, `kani verify-std` and
-`autoharness`. No library API or attribute changes. Existing harnesses work as they are, including
-those with loop contracts and function contracts: users don't write anything about tags or
-permissions in invariants, `requires`, `ensures` or `modifies`.
+`autoharness`, and can be combined with `-Z uninit-checks` and `-Z valid-value-checks`. There are
+no library API or attribute changes. Existing harnesses work as they are, including those with
+loop contracts and `proof_for_contract`: users don't write anything about tags or permissions in
+invariants, `requires`, `ensures` or `modifies`.
 
 ```rust
 #[kani::proof]
@@ -66,23 +66,22 @@ fn check() {
 Failed Checks: Undefined Behavior: memory accessed through a reference or pointer whose borrow was invalidated by a conflicting access (aliasing checks)
 ```
 
-Each kind of violation has its own message, ending with "(aliasing checks)":
-- an access through an invalidated reference or pointer;
-- a write through a pointer that only has read permission, derived from a shared reference or
-  from a mutable reference frozen by a later read;
-- a write that invalidates a reference argument of a function that is still running (protector);
-- deallocating memory that a reference argument of a running function points to;
-- an access through a pointer created from an integer that no exposed pointer allows.
+Each kind of violation has its own message, ending with "(aliasing checks)": an access through an
+invalidated reference or pointer; a write through a pointer with only read permission (from a
+shared reference, or from a mutable reference frozen by a later read); a write that breaks the
+protector of a reference argument of a running function; deallocating memory such an argument
+points to; and an access through a pointer created from an integer that no exposed pointer allows.
 
-When the check cannot tell which reference a pointer comes from, the access fails with:
+When the check cannot decide an access, it fails with a message that starts with "Kani's aliasing
+checks" and says what it could not follow, most often:
 
 ```
 Failed Checks: Kani's aliasing checks do not know which reference this pointer was derived from, so they cannot check this access
 ```
 
-This result is inconclusive: it is not a proof of undefined behavior. It is reported as a failure
-so that a successful verification never depends on an access the check skipped. The user
-documentation lists the constructs that lead to it.
+This result is inconclusive: it is not a proof of undefined behavior. It is reported as a failure,
+and the execution stops there, so that a successful verification never depends on an access the
+check skipped.
 
 Like `-Z uninit-checks`, the check tracks the state of one byte of memory per execution, chosen
 nondeterministically, so if any byte is accessed against the rules, some execution tracks it and
@@ -90,55 +89,77 @@ the check fails. The trace shows that execution.
 
 ## Software Design
 
-The proof-of-concept implements the design below. It is described briefly here; the details are in
-the branch and its documentation (`docs/src/reference/experimental/aliasing-checks.md`).
-
 **Instrumentation** (`kani-compiler`, a new MIR transformation pass,
 `kani_middle/transform/check_aliasing.rs`). Every reference the program creates gets a *tag*: a
-small integer held in a ghost local next to the pointer. Raw pointers keep their parent's tag.
-The pass inserts calls to a library model for:
+small integer held in a ghost local next to the pointer, or next to each pointer in a local
+aggregate. Raw pointers keep their parent's tag. The pass inserts calls to a library model for:
 - every memory access (reads, writes, and the memory intrinsics);
-- every reborrow;
+- every retag (below);
 - function entry and return (reference arguments are protected while the function runs);
-- deallocation;
+- deallocation, which is also a write access;
 - exposing a pointer's address, and creating a pointer from an integer.
 
-Tags travel across direct calls through a small call-state buffer. Accesses by calls to
-foreign (C) functions are checked for the C functions Kani models (`memcpy`, `memset`, `strlen`,
-...); any other foreign call that receives a pointer is reported as unsupported.
+Tags travel across direct calls, and calls through `dyn`, through a small buffer: up to 8 pointers
+in the arguments and 4 in the returned value. Calls to the C functions that CBMC models
+(`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`, `strlen`) are checked as the accesses they
+perform, and calls to Rust's allocator as allocations and deallocations. A call to any other
+foreign function, or to a foreign function through a function pointer, fails as unsupported.
+
+**Retags.** The checks retag where Miri retags:
+- creating a reference gives it a new tag, a child of the tag of the pointer it goes through,
+  after a read through that tag (outside `UnsafeCell` bytes for a shared reference);
+- at function entry, every reference and `Box` in the arguments, inside aggregates too, gets a new
+  tag, protected until the function returns: strongly for references, weakly for `Box`es;
+- so do the references and `Box`es of every value that Miri validates under its default retag
+  mode, without a protector: copies with a retag, aggregates, repeats, transmutes, unsizing and
+  subtyping casts, reborrow rvalues, typed swaps (`mem::swap`), and the returned value, before
+  the function's protectors end.
+
+Only a `Box` with the global allocator is retagged (`Ty::is_box_global`, the test Miri uses); the
+pointer of any other `Box` keeps its tag, like a raw pointer. A retag the checks cannot perform
+fails as unsupported where Miri performs it: a reference or `Box` more than 8 levels deep in a
+value, after its first 16 pointers, inside a slice or trait object passed by value, or past the 8
+argument pointers of a call; and a transmute whose source holds references or `Box`es that the
+checks cannot match with the destination's pointers.
 
 **Tags of pointers in memory** (*shadow tags*). When a pointer is stored in memory, its tag is
-stored in CBMC's shadow memory, and it is read back when the pointer is loaded. Writes the
-instrumentation can't see make the stored tags stale; those writes advance a generation counter
-that invalidates the stored tags. Examples are loop contracts' havoc and calls to C functions.
+stored in CBMC's shadow memory, and it is read back when the pointer is loaded. Other writes
+forget the tags in the words they overwrite, and the memory intrinsics, which copy bytes without
+their tags, forget the tags of the object they write. Writes the instrumentation can't see, by C
+functions and by a loop contract's havoc, advance a generation counter that invalidates every
+stored tag. A pointer loaded where no valid tag is stored gets the unknown tag.
 
-**The monitor** (`library/kani_core`, the `kani_aliasing!` macros). The model tracks, for the one
-tracked byte, up to 64 live tags. For each tag it keeps its ancestors and its Tree Borrows
-permission (reserved, active, frozen or disabled, with the conflicted and interior-mutable
-variants), as bit masks. Each step is a few bitwise operations, which keeps symbolic execution
-cheap. A reborrow past 64 live tags gets the unknown tag, so the bound can make a result
-inconclusive but can't make it pass.
+**The monitor** (`library/kani_core`, the `kani_aliasing!` and `kani_aliasing_monitor!` macros).
+The model tracks, for the one tracked byte, up to 64 live tags. For each tag it keeps its
+ancestors, its Tree Borrows permission (reserved, active, frozen or disabled, with the conflicted
+and interior-mutable variants), its protector and whether it is exposed, as bit masks. Each step
+is a few bitwise operations, which keeps symbolic execution cheap. A reborrow past 64 live tags
+gets the unknown tag, and a protected one fails as unsupported, so the bound can make a result
+inconclusive but can't make it pass. Pointers created from integers follow Tree Borrows' wildcard
+rules over the exposed tags of the tracked byte's allocation; an access whose result depends on
+the order in which Tree Borrows visits those tags fails as unsupported.
 
 Tags are dropped once nothing can reach them, so that loops don't run into the bound: a returning
-function drops the tags it created, except the ones it returns, stores in memory or exposes; and a
-reference that nothing else holds the tag of (assigned once by a reborrow, and otherwise only used
-through a dereference) has its tag dropped when its storage ends. Only the most recent tag is
-dropped, so a tag with a live child stays.
+function drops the tags it created, except the ones it returns, stores in memory or exposes; and
+a reference that nothing else holds the tag of has its tag dropped when its storage ends, if it is
+the most recent tag.
 
-**Code that can only panic** is not checked: a standard-library function that never returns, other
-than `exit` and `abort`, runs with the monitor off, and so do its callees. These are the functions
-that build a panic message on the way to the panic. The execution fails at that panic anyway, so
-skipping them can't turn a failure into a success; it only hides undefined behavior inside panic
-formatting. Harnesses with `#[kani::should_panic]` keep the checks there, since an expected panic
-isn't a failure. On the Challenge 13 reduction below, this halves the symbolic execution.
+**Code that can only panic** is not checked: a standard-library function that never returns,
+other than `exit` and `abort`, runs with the monitor off, and so do its callees, if a scan of
+their bodies shows that every path through them ends at a failed property. These functions build
+panic messages on the way to the panic. The execution fails there anyway, so skipping them can't
+turn a failure into a success; it only hides undefined behavior inside panic formatting. The
+shortcut is off where a panic need not be a failure, or where bodies are replaced:
+`should_panic`, `--prove-safety-only`, `panics_if` and `panics_only_if`, stubs, `stub_verified`.
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's transition functions are
-plain Rust in a macro that a Verus crate also expands, so the proof is about the code Kani
-compiles. The proof has 163 verified obligations and no failures. Its theorems state that each
-operation's result and new state refine the Tree Borrows rules on the abstract tree. Those
-operations are: access, reborrow, deallocation, exposure, wildcard access and function return.
-Verus isn't needed to build or use Kani. Running the proof in CI would add Verus as a CI
-dependency; the proof-of-concept doesn't do that yet.
+plain Rust in a macro that a Verus crate (`library/kani_core/verus`) also expands, so the proof is
+about the code Kani compiles. Verus 0.2026.10.04 verifies its 198 obligations with no errors and
+nothing assumed or admitted. The theorems state that each operation's result and new state refine
+Tree Borrows' rules, transcribed from Miri, on the abstract tree of tags: access, reborrow,
+deallocation, exposure, wildcard access, protector end, function return, and the loop head below.
+What they leave open, such as which undefined behavior message an access reports, is left to the
+tests. Verus isn't needed to build or use Kani; #5120 adds a CI job that runs the proof.
 
 **Loop contracts.** A loop contract replaces the loop with one arbitrary iteration: CBMC havocs
 what the loop may write, assumes the invariant, runs the body once and checks the invariant again.
@@ -147,153 +168,148 @@ an arbitrary iteration can start from. Havocking it completely would report spur
 on every reference used after the loop. Keeping it as at loop entry would be unsound: a reference
 that the first iteration invalidates would still look valid in the second.
 
-The check uses the fact that Tree Borrows permissions only move one way. A tag's permission moves
-along reserved, active, frozen, disabled, possibly skipping steps but never back, and its
-ancestors never change. So at the loop head,
-the instrumentation snapshots the monitor on entry and havocs it to any state where:
-- every tag that existed on entry still has the same ancestors;
-- its permission is the one on entry or a later one in that order.
-
-Every monitor operation keeps this relation, so it holds after any number of iterations of any
-loop body. It is an invariant the check generates itself, with no user annotation. The Verus proof
-covers it in three parts: every monitor operation keeps the relation, including the access roots
-below; dropping the tags of earlier iterations keeps the state well formed; and the havoc in the
-monitor's code can produce every state the relation allows, up to the abstraction, and only
-well-formed ones. What the proof takes from the instrumentation, unproved: the loop's accesses
-act through descendants of its roots, and no access acts through a tag of an earlier iteration.
+Tree Borrows permissions only move one way: along reserved, active, frozen, disabled, possibly
+skipping steps but never back, while a tag's ancestors and protector don't change. So at the loop
+head, the instrumentation havocs the monitor to any state where every tag that existed on entry
+keeps its ancestors and protector, and has its entry permission or a later one. Every monitor
+operation keeps this relation, so it holds after any number of iterations, with no annotation.
 
 That relation alone loses precision: a reference the loop never uses would also be havocked to
-"maybe disabled". The instrumentation refines it with the loop's *access roots*: tags that are
-ancestors of every tag the loop accesses through. Every access in the loop is a child access for
-them, so they stay valid across iterations. This is what lets a loop write through a reborrow of
-`&mut x` and the code use `x` after the loop.
+"maybe disabled". The compiler refines it with what the loop does, from the loop's instructions
+and a scan of the functions it calls:
+- the loop's *roots*, the common ancestors of the tags it accesses memory through, keep their
+  permission (a reserved one may become active): every access of the loop is local to them;
+- the common ancestors of the tags it writes through stay valid if they were: only a foreign
+  write disables a tag;
+- a tag that no write of the loop can be local to stays reserved if it was, or becomes disabled:
+  only a local write makes a tag active.
 
-Three smaller pieces complete the loop abstraction:
-- Tags created by earlier iterations are not kept. The tag locals of pointers the loop assigns are
-  set to the unknown tag at the head, so a reference an earlier iteration created is inconclusive
-  if used, never unchecked. The pass also adds those tag locals to the loop's write set, so CBMC
-  never havocs one into another reference's tag.
-- Shadow tags of memory the loop may write are invalidated at the head.
-- The invariant itself is evaluated in *spec mode*: monitor operations are no-ops while it runs,
-  so reading through a reference in an invariant doesn't change the borrow state.
+This is what lets a loop write through a reborrow of `&mut x` and the code use `x` after the
+loop. The compiler's account is checked, not trusted: where each iteration ends, the
+instrumentation checks that the iteration kept these three facts, and fails as unsupported if it
+did not, so a wrong account costs precision, never soundness. A loop whose iterations can return
+to the head without that check fails as unsupported too.
+
+Tags created by earlier iterations are not kept: the tag locals of pointers the loop assigns are
+set to the unknown tag at the head (and added to the loop's write set), and the shadow tags of
+memory the loop may write are invalidated, so a reference an earlier iteration created is
+inconclusive if used, never unchecked. The invariant itself is evaluated in *spec mode*: monitor
+operations are no-ops while it runs, so reading through a reference in an invariant doesn't
+change the borrow state.
+
+The Verus proof shows that every monitor operation keeps the relation, that the check at the end
+of an iteration decides exactly the three facts above, and that for the iterations it accepts,
+the havoc produces every state the relation allows. It takes as given, unproved, that no access
+acts through a tag of an earlier iteration and that the tracked byte stays the same.
 
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
-harness. A call replaced by its contract (`stub_verified`) is summarized with what Tree Borrows
-already provides, without new contract clauses:
-- reference arguments are retagged and protected for the call, as for a real call;
-- each `modifies` target is havocked through the argument's tag, as a write access, so the
-  replaced call invalidates the references a real write would. Pointers stored in the target lose
-  their shadow tags;
-- the `requires` and `ensures` clauses run in spec mode.
+harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
+replaces (`stub_verified`, and the inner calls of a recursive function under
+`proof_for_contract`) fails as unsupported, unless it runs inside a contract clause: a contract
+describes the values a function reads and writes, not its Tree Borrows events (see "Rationale").
 
-The summary relies on one assumption, which the callee's own `proof_for_contract` does not
-check: the callee accesses the caller's memory only through pointers derived from its arguments.
-`modifies` checks which memory the callee writes, but not through which pointer. Globals and
-exposed pointers are where this assumption can fail.
-Recursive functions work the same way: the recursive call inside `proof_for_contract` is replaced
-by the contract.
-
-**CBMC dependency.** Shadow tags need a CBMC simplification that folds casts of integer pointer
-constants ([diffblue/cbmc#9238](https://github.com/diffblue/cbmc/pull/9238)). Without it, values
-read from shadow memory stay symbolic, and many harnesses run out of memory. The change is merged
-in CBMC but not released. This feature should merge only once Kani's CBMC pin moves to a release
-that contains it.
-
-Loop contracts need a second change,
-[diffblue/cbmc#9392](https://github.com/diffblue/cbmc/pull/9392) (open). To infer a loop's write
-set, CBMC's contracts instrumentation inlines every call in the harness, which now includes the
-monitor: on a trivial loop it ran out of 16 GB. With the change, the inference inlines a summary of
-what each monitor function writes instead of its body, and the same loop takes 2.2 GB and 10 s.
-Without it, aliasing checks and loop contracts can't be combined. CBMC also leaves out of the
-inferred write set writes through pointers loaded from memory
-([diffblue/cbmc#9393](https://github.com/diffblue/cbmc/issues/9393)). This is unsound for
-functions it doesn't instrument, such as the monitor's. The borrow state doesn't rely on CBMC's
-havoc, since the loop head replaces it (above). Whether other state the monitor's functions write
-through such pointers is affected has not been checked yet.
+**CBMC dependency.** The feature needs two CBMC changes, both merged but not yet in a release
+(Kani pins CBMC 6.11.0, which predates them), so it should merge only once Kani's CBMC pin moves
+to a release that contains both:
+- [diffblue/cbmc#9238](https://github.com/diffblue/cbmc/pull/9238) folds casts of integer
+  pointer constants. Without it, values read from shadow memory stay symbolic, and many harnesses
+  run out of memory; the tests that need it are in a `fixme` directory that CI skips.
+- [diffblue/cbmc#9392](https://github.com/diffblue/cbmc/pull/9392), for loop contracts: to infer
+  a loop's write set, CBMC inlines every call in the harness, now including the monitor, and can
+  run out of memory. With the change, it uses a summary of what each monitor function writes.
 
 **Small changes elsewhere:**
-- `kani-driver` keeps CBMC's shadow-memory field declarations bodiless when it generates bodies
-  for missing functions, and passes the flag through.
-- `kani_metadata` gets the new unstable feature.
+- `kani-driver` passes the flag through, compiles the user's crates at `-Zmir-opt-level=0` (MIR
+  optimizations remove reborrows and copies that retag, on the strength of the rules the checks
+  verify), and keeps CBMC's shadow-memory field declarations out of the bodies it generates for
+  missing functions.
+- `kani_metadata` gets the new unstable feature and, for each harness, the statics that hold the
+  checks' state. Harnesses with contracts or loop contracts keep them out of CBMC's havoc of
+  statics, and every `modifies` check lets the instrumentation write them.
+- The uninit and valid-value instrumentation skip the aliasing monitor, and the aliasing
+  instrumentation skips the memory initialization model, so that the checks can be combined.
 - The proc macros change in two places: the loop-invariant closure is marked, so the pass doesn't
   instrument it, and the guard around a contract clause ends with the clause.
-- Loop-contract harnesses keep the monitor's statics deterministic (CBMC's contracts
-  instrumentation makes every static nondeterministic by default).
 
 ### Current results
 
-All numbers are from the proof-of-concept, with CBMC built with #9238, at most 12 GB and 900 s per
-harness, two jobs.
+All numbers are from the branch, with CBMC 6.11.0 plus #9238 and #9392.
 
-- **Miri's own borrow tests** (165 files from Miri's `tests/{pass,fail}/*_borrows`, ported so that
-  Kani and Miri run the same file):
-  - 76 tests where both report UB;
-  - 57 where both pass;
-  - none where Kani passes and Miri reports UB, and none the other way round;
-  - 1 excluded, `pass/tree_borrows/cell-inside-struct`: it runs Miri with
-    `-Zmiri-tree-borrows-no-precise-interior-mut`, a mode Kani doesn't implement (Kani always
-    tracks interior mutability per byte, and reports UB there). An earlier count included it
-    because our runner dropped that flag;
-  - 19 inconclusive: function pointers, `dyn`, transmutes through bytes, and pointers copied by
-    multi-element memory intrinsics;
-  - the rest use threads or are compile errors.
-- **verify-rust-std challenges**, with the checks enabled on the existing harnesses:
+**Regression suite** (365 programs). Each is a Rust program with a `main`, graded by Miri's
+verdict with Tree Borrows (`-Zmiri-tree-borrows`, nightly-2026-11-21): 229 have undefined
+behavior and 136 don't. Kani verifies the same `main` with `-Z aliasing-checks`, an unwinding
+bound of 10 and a timeout of 1,200 s.
 
-  | Challenge | Verified | Not verified | Time with checks (without) |
-  |---|---|---|---|
-  | 9 (`Duration`) | 24/24 | none | 18 min (1 min) |
-  | 11 (floats and ints) | 292/292 | none | 2.8 h (8 min) |
-  | 14 (numeric conversions) | 190/190 | none | 1.4 h (5 min) |
-  | 6 (`NonNull`) | 93/96 | 2 timeouts, 1 inconclusive (`&dyn` call) | 4.5 h (18 min) |
-  | 13 (`CStr`) | 0/14 | all out of memory | (4 min) |
+| Source | Programs | Agree with Miri | Cannot check | Other failure |
+|---|---|---|---|---|
+| Miri's test suite | 257 | 206 | 50 | 1 |
+| MiniRust's Tree Borrows tests | 45 | 40 | 5 | 0 |
+| Small litmus programs | 8 | 8 | 0 | 0 |
+| Programs that earlier versions of the checks verified wrongly | 55 | 20 | 35 | 0 |
+| Total | 365 | 274 | 90 | 1 |
 
-  Challenges 11 and 14 ran on an earlier build of the proof-of-concept, without its latest cost
-  fixes.
+- No false negatives: Kani verifies none of the 229 programs with undefined behavior.
+- No false positives: Kani reports an aliasing violation on none of the 136 programs without it.
+- Of the 274 programs that agree, 165 fail: 131 with an aliasing violation and 34 with another
+  of Kani's checks (invalid, misaligned or out-of-bounds pointers, double frees, overlapping
+  copies). The other 109 verify. The other failure is a program without undefined behavior that
+  runs out of memory.
 
-  Challenge 6 first had 3 UB reports. They came from the harnesses, not from `NonNull`: Miri
-  confirmed them, the cause was in Kani's `PointerGenerator`, fixed in #5108, and the 3 harnesses
-  now verify.
+The gaps behind the 90 "cannot check" results, in user terms (a program can hit more than one):
 
-- **Contracts**, on small programs where Miri runs the unrolled loop or the concrete call:
-  - 10 loops with contracts, 5 with UB and 5 without, including UB that only happens in a later
-    iteration, a reborrow created in the loop, and a loop with a nondeterministic trip count
-    (4 s). Kani and Miri agree on all 10. Before the loop abstraction, the UB in a later iteration
-    verified.
-  - 7 function-contract harnesses, `stub_verified` and recursive `proof_for_contract`, 4 with UB.
-    Kani and Miri agree on all 7. The recursive UB case needs about 10 GB.
-  - Kani's existing loop-contract and function-contract test suites pass with the change.
+| Gap | Programs |
+|---|---|
+| Pointers of unknown origin: copied byte by byte or through integers, into a `static mut`, raw pointers to unsized values | 34 |
+| `UnsafeCell` layout: a shared reference to an unsized value, to a single-variant enum that contains a cell, or with a cell past its first 64 bytes | 18 |
+| References in arguments that the checks cannot track: nested too deeply, after too many pointers, or in a slice or trait object passed by value | 13 |
+| Calls that a function contract replaces | 9 |
+| Pointers created from integers, where the result depends on the order in which Tree Borrows visits the exposed pointers | 8 |
+| Foreign functions, for example `malloc`, or `memcpy` called through a function pointer | 6 |
+| More than 64 live references | 6 |
+| Others: pointer arithmetic outside an allocation, which Kani's model of `offset` does not support (3, not an aliasing gap); a loop iteration that breaks the loop-head state (1); an `extern type` place of unknown size (1) | 5 |
 
-**Cost.** A profile of the Challenge 13 reduction (a nul-terminated view of a nondeterministic
-slice, and a loop over its bytes) showed where the time goes. 63% of the symbolic execution was in
-code that only builds panic messages, and most of the rest in per-call overhead: every function
-return runs the monitor, and every library entry point looks up its state. Symbolic tag counts, the
-cause we had assumed, contribute little: a variant whose returned reference doesn't depend on the
-iteration costs the same, relative to the program without checks. With the changes above (no
-checks in panic-only code, a fast path for returns that drop nothing, tags dropped when their
-storage ends):
+**verify-rust-std challenges.** The challenges' existing harnesses on verify-rust-std
+`f94155ef298` (Ch26 with its PR, #582), with their CI flags, 900 s and 13 GB per CBMC run, and
+30 GB for the harnesses that ran out of memory. These runs used the branch at `84bcd40ea`, before
+its last three changes (the `Box`, retag and uninit changes above); a rerun is pending.
 
-| Challenge 13 reduction | Before | After |
-|---|---|---|
-| 3 bytes | 122 s, 1.9 GB | 74 s, 1.2 GB |
-| 12 bytes | 767 s, 4.4 GB | 220 s, 3.0 GB |
+| Challenge | Harnesses | Verified | Cannot check | Out of memory | Timeout | CBMC crash |
+|---|---|---|---|---|---|---|
+| 6 (`NonNull`) | 96 | 42 | 51 | 0 | 3 | 0 |
+| 9 (`Duration`) | 24 | 24 | 0 | 0 | 0 | 0 |
+| 11 (floats and integers) | 102 | 102 | 0 | 0 | 0 | 0 |
+| 13 (`CStr`) | 15 | 2 | 2 | 9 | 2 | 0 |
+| 14 (numeric conversions) | 190 | 122 | 68 | 0 | 0 | 0 |
+| 26 (`Rc`, a sample of 263 of 490) | 263 | 25 | 123 | 58 | 9 | 48 |
+| All | 690 | 317 | 244 | 67 | 14 | 48 |
 
-Without the checks, both take under 10 s. The full Challenge 13 harnesses still have to be rerun.
+No harness reports an aliasing violation. Most "cannot check" results are shared references whose
+`UnsafeCell` bytes the checks cannot locate (Ch6: 35; Ch14: all 68, in `should_panic` harnesses,
+where the checks follow the expected panic), pointers of unknown origin (Ch6: 16; Ch26: 100, in
+`Rc` code) and the bound of 64 live tags (Ch26: 14). "Out of memory" includes 20 harnesses whose
+contract instrumentation ran out of memory before CBMC started; the 48 crashes are a failed
+invariant in CBMC's pointer analysis, on harnesses with `Vec`s or slices.
 
 ## Rationale and alternatives
 
 **Why Tree Borrows, not Stacked Borrows.** Tree Borrows is Miri's newer model, and it accepts real
 code that Stacked Borrows rejects. For example, a `&mut` that is never written survives foreign
 reads, and a raw pointer from a reference to one element of an array may access the rest of the
-array. Its state is a tree of tags with a permission each, which maps onto
-fixed-size bit masks. Stacked Borrows' per-location stack doesn't map as well. An earlier prototype
-of Stacked Borrows in Kani ([#3475](https://github.com/model-checking/kani/issues/3475), branch
-`features/stacked_borrows`) didn't reach the point of handling function calls and pointers in
-memory. Supporting Stacked Borrows as a second model later remains possible.
+array. Its state is a tree of tags with a permission each, which maps onto fixed-size bit masks.
+Stacked Borrows' per-location stack doesn't map as well. An earlier prototype of Stacked Borrows
+in Kani ([#3475](https://github.com/model-checking/kani/issues/3475)) didn't reach the point of
+handling function calls and pointers in memory.
 
 **Why track one byte.** Tracking every byte's tree would put the whole heap's aliasing state into
 the symbolic program. One nondeterministically chosen byte, as `-Z uninit-checks` does, keeps the
 state small and finds a violation at any byte, because some execution tracks that byte. The cost
 is that the trace shows one byte, and that per-byte state can't be compared across bytes.
+
+**Why retag where Miri retags.** Without the retags Miri performs at aggregates, transmutes and
+returns, the checks verified programs that Miri rejects, such as a `Box` made by `Box::from_raw`
+and read after a write through the raw pointer. Giving the pointers written at those sites the
+unknown tag would be sound, but almost every harness would become inconclusive: `Box::new`
+returns through a transmute, iterators return references, and closures are aggregates.
 
 **Why inconclusive results fail.** Treating an unknown tag as "anything goes" would make the check
 unsound. Treating it as an error makes every failure a candidate bug that users must triage. We
@@ -301,40 +317,20 @@ chose to fail with a distinct message. An alternative is a new verification resu
 `UNDETERMINED`, next to `SUCCESS` and `FAILURE`, which needs changes in Kani's result reporting.
 That's an open question below.
 
+**Why calls replaced by a contract fail.** A `modifies` clause says which memory a function
+writes, not through which pointer, and nothing about its reads and retags, which change the
+borrow state too. Summarizing a replaced call by its `modifies` clause verifies programs that Miri
+rejects: a callee that only reads through a raw pointer argument freezes the caller's active
+reborrow, which the caller writes next. The callee's own `proof_for_contract` passes, since the
+callee alone is well behaved, so the two proofs don't compose.
+
 **Why a proof, and why it isn't enough.** The monitor encodes subtle rules: protectors,
 conflicted reserved, interior mutability, wildcard accesses. The Verus proof makes the monitor's
 code correct with respect to its specification, independently of the tests. It can't show that
-the specification is Tree Borrows. In one case we proved the monitor against a specification that
-got the protected reserved transition wrong, and Miri's test corpus caught it.
-
-So correctness rests on both:
+the specification is Tree Borrows: the first version of the specification had four rules wrong,
+and only the comparison with Miri found them. So correctness rests on both:
 - the proof, for the code against the specification;
 - differential testing against Miri, for the specification and the instrumentation.
-
-The early version had 26 Miri tests where Kani passed and Miri reported UB. All are fixed, and
-the current version has none.
-
-**Symbolic execution path by path.** Soteria Rust
-([Ayoun, Sjöstedt, Raad, PLDI 2026](https://doi.org/10.1145/3808306)) checks Tree Borrows by
-exploring one path at a time with a concrete tree per allocation. We ran it, with Tree Borrows on,
-on the same files:
-
-| | Miri borrow tests (165): Soteria | Kani | Kani's aliasing tests (76): Soteria | Kani |
-|---|---|---|---|---|
-| both report UB | 52 | 76 | 28 | 35 |
-| both pass | 59 | 57 | 38 | 34 |
-| missed UB | 38 | 0 | 5 | 0 |
-| false alarm | 3 | 0 | 0 | 0 |
-| inconclusive, unsupported or excluded | 13 | 32 | 5 | 7 |
-
-Soteria is much faster on these tests, 0.3 s against 5.4 s on the median Miri test, because each
-is a single concrete path. Most of its missed UB come from pointers created from integers, which
-it doesn't check; the rest from rules it departs from (retags without a read, deallocation as a
-read, no access when a protector ends, interior mutability per type). It has no loop invariants
-or function contracts, so it can't verify a loop with a nondeterministic trip count, which Kani
-does with a loop contract. Its per-path state needs no symbolic byte, but a symbolic byte gives
-the same coverage: Tree Borrows state is independent per byte, and some execution tracks the byte
-where a violation happens.
 
 **Not doing this.** Kani keeps reporting harnesses with aliasing undefined behavior as verified.
 Its users write and audit `unsafe` code, and they have no way to find these bugs except Miri on
@@ -348,49 +344,46 @@ Each question has a proposal; reviewers' input is welcome on all of them.
   checks, for example the checks left unresolved when CBMC runs out of memory, which are shown as
   failed today. *Proposal:* keep failing with a distinct message for the first release, and
   propose `UNDETERMINED` separately, since it changes Kani's result reporting for every check.
-- **Is the cost acceptable for an unstable feature?** Harnesses take 10 to 20 times longer, and
-  Challenge 13 still has to be rerun with the cost fixes. *Proposal:* yes. The check is opt-in per
-  run, and verified results stay sound when the cost is high; the cost work continues after the
-  first PRs.
-- **Must `&self` calls through `&dyn Trait` work before a first release?** They are inconclusive
-  today, never unchecked. *Proposal:* no; carry the receiver's tag through vtable calls in a
-  follow-up.
-- **How should the CBMC dependency be handled?** *Proposal:* merge the parts that don't need it
-  first (see "Implementation plan"), and the instrumentation once Kani's CBMC pin moves to a
-  release with #9238; loop contracts with aliasing checks additionally need #9392.
-- **Is the automatic loop invariant precise enough?** It keeps access roots valid but forgets the
-  exact permission of every other tag the loop touches, and users can't state more yet.
-  *Proposal:* measure it on the loops of the verify-rust-std challenges before adding predicates
-  for invariants.
+- **Is the cost acceptable for an unstable feature?** The overhead against runs without the flag
+  is still to be measured on the current branch, and 81 of the 690 challenge harnesses run out of
+  memory or time with the checks. *Proposal:* yes. The check is opt-in per run, and verified
+  results stay sound when the cost is high; the cost work continues after the first PRs.
+- **Must `&self` calls through `&dyn Trait`, or calls replaced by a contract, work before a first
+  release?** Both are inconclusive today, never unchecked. *Proposal:* no. The first needs the
+  `UnsafeCell` layout of the concrete type behind a `dyn` value; the second needs contract
+  clauses for a function's effects on the borrow state, a separate design.
+- **Is the automatic loop invariant precise enough?** Apart from the three facts the compiler
+  derives, it forgets the exact permission of every tag the loop touches, and users can't state
+  more yet. *Proposal:* measure it on the loops of the verify-rust-std challenges before adding
+  predicates for invariants.
 
 ## Implementation plan
 
-The proof-of-concept is about 11,000 lines, most of them tests and the Verus proof. It would land
-as a series of PRs, each reviewable and testable on its own:
+The branch adds about 25,000 lines: 10,000 of code, 10,500 of tests and 4,500 of Verus proof. It
+would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (`library/kani_core/src/aliasing_monitor.rs`,
    `library/kani_core/verus`), with a CI job that runs the proof. Nothing calls the monitor yet.
-   Opened as [#5120](https://github.com/model-checking/kani/pull/5120).
+   Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with the monitor
+   of 5 November; to be updated to the branch's monitor and proof.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests. It needs a CBMC release with #9238.
-3. **Contracts:** loop contracts (the loop-head abstraction, spec mode) and function contracts.
-   Loop contracts need CBMC #9392.
-4. **Follow-ups**, each with an issue: tags through `&dyn` and function pointers, multi-element
-   copies, `UNDETERMINED`.
+   changes, the user documentation and the tests (348 in `tests/expected/aliasing`, each also run
+   under Miri with both models). It needs a CBMC release with #9238.
+3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
+   handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
+   that the open CBMC issue [#9393](https://github.com/diffblue/cbmc/issues/9393) (writes through
+   loaded pointers missing from inferred write sets) does not affect the monitor's state.
+4. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
 
 ## Out of scope / Future Improvements
 
-- Tags through function pointers and `&dyn` method calls.
-- Tags moved by multi-element copies of pointer-holding values.
-- Stacked Borrows as an alternative model.
+- The tags the checks lose today: of pointers passed through function pointers, copied by memory
+  intrinsics or atomic stores, or transmuted inside values that hold several pointers; and the
+  `UnsafeCell` layout of unsized values.
+- Other encodings of the borrow state, without the bound of 64 live tags, and contract clauses for
+  a function's effects on the borrow state: both are being explored, to be proposed separately.
 - Predicates for loop invariants and contracts such as `can_read(r)` or `can_write(r)`, for loops
   where the automatic invariant is too coarse. Permissions only move one way, so "at least this
   permission" facts survive induction.
-- Loops whose write set CBMC infers (no `loop_modifies`) report spurious dereference failures
-  along with the real result; explicit `loop_modifies` avoids them.
-- Further cost work: the per-call overhead of the monitor, and symbolic tag counts where they
-  matter.
-- Reclaiming tags that a function can no longer reach before it returns, beyond the cases above,
-  to raise the 64-tag bound in long-running loops.
-- Applying the check to the crates.io ecosystem with `autoharness`; an experiment on the top 50
-  crates is planned.
+- Stacked Borrows as a second model, and running the checks on crates.io crates with
+  `autoharness`.
