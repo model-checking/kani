@@ -1,6 +1,6 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-// kani-flags: -Z uninit-checks -Z function-contracts
+// kani-flags: -Z uninit-checks -Z function-contracts -Z stubbing
 
 //! The same precondition calls a known function pointer in each generated contract mode.
 
