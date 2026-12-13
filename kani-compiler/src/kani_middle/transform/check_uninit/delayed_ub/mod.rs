@@ -3,11 +3,10 @@
 
 //! Global transformation pass that injects checks that catch delayed UB caused by uninitialized memory.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::args::ExtraChecks;
-use crate::kani_middle::kani_functions::KaniFunction;
+use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic};
 use crate::kani_middle::{
     points_to::{MemLoc, PointsToGraph, run_points_to_analysis},
     reachability::CallGraph,
@@ -19,11 +18,12 @@ use crate::kani_middle::{
 use crate::kani_queries::QueryDb;
 use initial_target_visitor::{AnalysisTarget, InitialTargetVisitor};
 use instrumentation_visitor::InstrumentationVisitor;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::{InstanceKind::Shim, ShimKind, TyCtxt};
 use rustc_mir_dataflow::JoinSemiLattice;
 use rustc_public::{
     mir::MirVisitor,
-    mir::mono::{Instance, MonoItem},
+    mir::mono::{Instance, InstanceKind, MonoItem},
+    rustc_internal,
     ty::FnDef,
 };
 use rustc_session::config::OutputType;
@@ -66,16 +66,13 @@ impl GlobalPass for DelayedUbPass {
         instances: Vec<Instance>,
         transformer: &mut BodyTransformation,
     ) -> bool {
-        let mut modified = false;
-        // Collect all analysis targets (pointers to places reading and writing from which should be
-        // tracked).
+        // Find pointers whose pointees need initialization tracking.
         let targets: HashSet<_> = instances
             .iter()
             .flat_map(|instance| {
                 let body = instance_body(tcx, *instance).unwrap();
                 let mut visitor = InitialTargetVisitor::new(body.clone());
                 visitor.visit_body(&body);
-                // Convert all places into the format of aliasing graph for later comparison.
                 visitor.into_targets().into_iter().map(move |analysis_target| match analysis_target
                 {
                     AnalysisTarget::Place(place) => {
@@ -88,10 +85,8 @@ impl GlobalPass for DelayedUbPass {
             })
             .collect();
 
-        // Only perform this analysis if there is something to analyze.
+        let mut global_points_to_graph = PointsToGraph::empty();
         if !targets.is_empty() {
-            let mut analysis_targets = HashSet::new();
-            let mut global_points_to_graph = PointsToGraph::empty();
             // Analyze aliasing for every harness.
             for entry_item in starting_items {
                 // Convert each entry function into instance, if possible.
@@ -110,40 +105,70 @@ impl GlobalPass for DelayedUbPass {
                 }
             }
 
-            // Since analysis targets are *pointers*, need to get its successors for instrumentation.
-            analysis_targets.extend(global_points_to_graph.successors(&targets));
-
             // If we are generating MIR, generate the points-to graph as well.
             if tcx.sess.opts.output_types.contains_key(&OutputType::Mir) {
                 global_points_to_graph.dump("points-to.dot");
             }
+        }
 
-            // Instrument each instance based on the final targets we found.
-            for instance in instances {
-                // Retrieve the body with all local instrumentation passes applied.
-                let body = transformer.body(tcx, instance);
-                // Instrument for delayed UB.
-                let target_finder = InstrumentationVisitor::new(
-                    &global_points_to_graph,
-                    &analysis_targets,
-                    instance,
-                    tcx,
-                );
-                let (instrumentation_added, body) = UninitInstrumenter::run(
-                    body,
-                    instance,
-                    self.safety_check_type.clone(),
-                    self.unsupported_check_type.clone(),
-                    &mut self.mem_init_fn_cache,
-                    target_finder,
-                );
-                // If some instrumentation has been performed, update the cached body in the local transformer.
-                if instrumentation_added {
-                    modified = true;
-                    transformer.cache.entry(instance).and_modify(|transformation_result| {
-                        *transformation_result = TransformationResult(body, true);
-                    });
+        let mut uncovered = HashSet::new();
+        if !transformer.uninit_fn_ptr_calls.is_empty() {
+            // Points-to skips implicit drops and the bodies of collected fallback intrinsics.
+            let mut pending = Vec::new();
+            for &instance in &instances {
+                if instance.kind == InstanceKind::Intrinsic
+                    || matches!(
+                        rustc_internal::internal(tcx, instance).def,
+                        Shim(ShimKind::DropGlue(..) | ShimKind::AsyncDropGlue(..))
+                    )
+                {
+                    pending.push(MonoItem::Fn(instance));
                 }
+            }
+            for item in starting_items {
+                if matches!(item, MonoItem::Fn(instance) if KaniFunction::try_from(*instance)
+                    == Ok(KaniFunction::Intrinsic(KaniIntrinsic::AutomaticHarness)))
+                {
+                    pending.push(item.clone());
+                }
+            }
+            while let Some(item) = pending.pop() {
+                if uncovered.insert(item.clone()) {
+                    pending.extend(call_graph.successors(&item).cloned());
+                }
+            }
+        }
+
+        let analysis_targets = global_points_to_graph.successors(&targets);
+        let mut modified = false;
+        for instance in instances {
+            let uncovered_calls = transformer
+                .uninit_fn_ptr_calls
+                .get(&instance)
+                .filter(|_| uncovered.contains(&MonoItem::Fn(instance)))
+                .cloned();
+            if analysis_targets.is_empty() && uncovered_calls.is_none() {
+                continue;
+            }
+            let body = transformer.body(tcx, instance);
+            let target_finder = InstrumentationVisitor::new(
+                &global_points_to_graph,
+                &analysis_targets,
+                uncovered_calls.as_ref(),
+                instance,
+                tcx,
+            );
+            let (instrumentation_added, body) = UninitInstrumenter::run(
+                body,
+                instance,
+                self.safety_check_type.clone(),
+                self.unsupported_check_type.clone(),
+                &mut self.mem_init_fn_cache,
+                target_finder,
+            );
+            if instrumentation_added {
+                modified = true;
+                transformer.cache.insert(instance, TransformationResult(body, true));
             }
         }
         modified

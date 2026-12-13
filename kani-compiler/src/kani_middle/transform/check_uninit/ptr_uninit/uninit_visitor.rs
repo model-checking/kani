@@ -23,7 +23,7 @@ use crate::{
             FnPtrTargets, fn_ptr_call_targets, fn_ptr_target, resolve_callee,
             unsupported_call_reason,
         },
-        transform::instance_body,
+        transform::{FnPtrCallSite, instance_body},
     },
 };
 use rustc_middle::ty::TyCtxt;
@@ -41,7 +41,7 @@ use rustc_public::{
 };
 use std::collections::HashSet;
 
-pub struct CheckUninitVisitor<'tcx> {
+pub struct CheckUninitVisitor<'a, 'tcx> {
     tcx: TyCtxt<'tcx>,
     instance: Instance,
     locals: Vec<LocalDecl>,
@@ -51,6 +51,7 @@ pub struct CheckUninitVisitor<'tcx> {
     has_stubs: bool,
     /// The targets of calls through function pointers that are instrumented as calls to them.
     fn_ptr_targets: FnPtrTargets,
+    fn_ptr_calls: &'a mut HashSet<FnPtrCallSite>,
     /// All target instructions in the body.
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
@@ -64,7 +65,7 @@ pub struct CheckUninitVisitor<'tcx> {
     address_only_from: Option<usize>,
 }
 
-impl TargetFinder for CheckUninitVisitor<'_> {
+impl TargetFinder for CheckUninitVisitor<'_, '_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
         self.locals = body.locals().to_vec();
         self.box_pointers = box_pointer_locals(body, &self.locals);
@@ -120,8 +121,13 @@ impl TargetFinder for CheckUninitVisitor<'_> {
     }
 }
 
-impl<'tcx> CheckUninitVisitor<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance, has_stubs: bool) -> Self {
+impl<'a, 'tcx> CheckUninitVisitor<'a, 'tcx> {
+    pub fn new(
+        tcx: TyCtxt<'tcx>,
+        instance: Instance,
+        has_stubs: bool,
+        fn_ptr_calls: &'a mut HashSet<FnPtrCallSite>,
+    ) -> Self {
         Self {
             tcx,
             instance,
@@ -129,6 +135,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
             box_pointers: HashSet::new(),
             has_stubs,
             fn_ptr_targets: FnPtrTargets::new(),
+            fn_ptr_calls,
             targets: vec![],
             address_only_from: None,
             current_target: InitRelevantInstruction {
@@ -172,7 +179,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
     }
 
     /// The proven targets of the calls through function pointers in `body` (see
-    /// `fn_ptr_call_targets`) that the points-to analysis follows too. The analysis reads the
+    /// `fn_ptr_call_targets`) that points-to can follow if it reaches this body. It reads the
     /// original bodies. A stub can change the arguments reaching a call even when the stubbed
     /// function and the function containing the indirect call are different.
     fn proven_fn_ptr_targets(&self, body: &MutableBody) -> FnPtrTargets {
@@ -373,7 +380,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
     }
 }
 
-impl CheckUninitVisitor<'_> {
+impl CheckUninitVisitor<'_, '_> {
     /// For an aggregate `place = kind(operands)`, copy the state of each operand that is a place
     /// containing a union to the field of `place` it initializes.
     fn assign_union_fields(&mut self, place: &Place, kind: &AggregateKind, operands: &[Operand]) {
@@ -503,7 +510,7 @@ fn has_nested_union(ty: Ty) -> bool {
     )
 }
 
-impl MirVisitor for CheckUninitVisitor<'_> {
+impl MirVisitor for CheckUninitVisitor<'_, '_> {
     fn visit_statement(&mut self, stmt: &Statement, location: Location) {
         // Leave it as an exhaustive match to be notified when a new kind is added.
         match &stmt.kind {
@@ -746,7 +753,8 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                         let span = term.source_info.span;
                         match fn_ptr_target(&self.fn_ptr_targets, func_ty, span) {
                             Some(target) => {
-                                self.instrument_call_with_body(&target, args, destination)
+                                self.fn_ptr_calls.insert((span, destination.local));
+                                self.instrument_call_with_body(&target, args, destination);
                             }
                             _ => self.push_target(MemoryInitOp::Unsupported { reason }),
                         }
