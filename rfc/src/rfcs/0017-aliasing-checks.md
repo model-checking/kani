@@ -34,11 +34,11 @@ What users get:
 
 The downsides:
 - **Cost:** the checks are expensive, and some harnesses run out of memory or time with them.
-- **Inconclusive results:** many programs can't be checked yet: a quarter of the regression
-  programs and a third of the verify-rust-std challenge harnesses we ran. Common causes are
-  pointers whose origin the checks lose, shared references to unsized values such as
-  `&dyn Trait`, and calls that a function contract replaces. These results fail with their own
-  message, so users must read it to tell them from bugs.
+- **Inconclusive results:** many programs can't be checked yet: nearly a quarter of the
+  regression programs and more than a quarter of the verify-rust-std challenge harnesses we ran.
+  Common causes are pointers whose origin the checks lose, shared references to unsized values
+  such as `&dyn Trait`, and calls that a function contract replaces. These results fail with their
+  own message, so users must read it to tell them from bugs.
 - **Only Tree Borrows:** the rules are Tree Borrows'. Programs that only Stacked Borrows rejects
   pass. Rust has not adopted an official aliasing model, and a future official model may differ
   from both.
@@ -99,11 +99,20 @@ aggregate. Raw pointers keep their parent's tag. The pass inserts calls to a lib
 - deallocation, which is also a write access;
 - exposing a pointer's address, and creating a pointer from an integer.
 
-Tags travel across direct calls, and calls through `dyn`, through a small buffer: up to 8 pointers
-in the arguments and 4 in the returned value. Calls to the C functions that CBMC models
-(`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`, `strlen`) are checked as the accesses they
-perform, and calls to Rust's allocator as allocations and deallocations. A call to any other
-foreign function, or to a foreign function through a function pointer, fails as unsupported.
+Tags travel across calls through a small buffer, up to 8 pointers in the arguments and 4 in the
+returned value, keyed by the callee: the function for a direct call, the trait method for a call
+through `dyn`, and, for a call through a function pointer, the function's address and a key of
+the pointer type's signature. If that signature differs from the function's in more than
+lifetimes, `unsafe` and the kind of each pointer (a reference, raw pointer or `Box` may stand for
+another whose pointee has the same kind of metadata), as a transmuted function pointer's can, the
+callee's pointers get the unknown tag; so do those of a shim called through a function pointer,
+such as a closure coerced to one. The result of `black_box` is retagged like a copy with a retag,
+which is how Miri evaluates it.
+
+Calls to the C functions that CBMC models (`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+`strlen`) are checked as the accesses they perform, and calls to Rust's allocator as allocations
+and deallocations. A call to any other foreign function, or to a foreign function through a
+function pointer, fails as unsupported.
 
 **Retags.** The checks retag where Miri retags:
 - creating a reference gives it a new tag, a child of the tag of the pointer it goes through,
@@ -242,37 +251,38 @@ bound of 10 and a timeout of 1,200 s.
 
 | Source | Programs | Agree with Miri | Cannot check | Other failure |
 |---|---|---|---|---|
-| Miri's test suite | 257 | 206 | 50 | 1 |
+| Miri's test suite | 257 | 210 | 46 | 1 |
 | MiniRust's Tree Borrows tests | 45 | 40 | 5 | 0 |
 | Small litmus programs | 8 | 8 | 0 | 0 |
 | Programs that earlier versions of the checks verified wrongly | 55 | 20 | 35 | 0 |
-| Total | 365 | 274 | 90 | 1 |
+| Total | 365 | 278 | 86 | 1 |
 
 - No false negatives: Kani verifies none of the 229 programs with undefined behavior.
 - No false positives: Kani reports an aliasing violation on none of the 136 programs without it.
-- Of the 274 programs that agree, 165 fail: 131 with an aliasing violation and 34 with another
+- Of the 278 programs that agree, 169 fail: 135 with an aliasing violation and 34 with another
   of Kani's checks (invalid, misaligned or out-of-bounds pointers, double frees, overlapping
   copies). The other 109 verify. The other failure is a program without undefined behavior that
   runs out of memory.
 
-The gaps behind the 90 "cannot check" results, in user terms (a program can hit more than one):
+The gaps behind the 86 "cannot check" results, in user terms (a program can hit more than one):
 
 | Gap | Programs |
 |---|---|
-| Pointers of unknown origin: copied byte by byte or through integers, into a `static mut`, raw pointers to unsized values | 34 |
+| Pointers of unknown origin: copied byte by byte or through integers, into a `static mut`, raw pointers to unsized values | 30 |
 | `UnsafeCell` layout: a shared reference to an unsized value, to a single-variant enum that contains a cell, or with a cell past its first 64 bytes | 18 |
-| References in arguments that the checks cannot track: nested too deeply, after too many pointers, or in a slice or trait object passed by value | 13 |
+| References or `Box`es that the checks cannot retag: nested too deeply in a value, after too many pointers, or in a slice or trait object passed by value | 14 |
 | Calls that a function contract replaces | 9 |
 | Pointers created from integers, where the result depends on the order in which Tree Borrows visits the exposed pointers | 8 |
 | Foreign functions, for example `malloc`, or `memcpy` called through a function pointer | 6 |
 | More than 64 live references | 6 |
+| Transmutes that the checks cannot match pointer by pointer, for example of a slice reference into an array of pointers | 5 |
 | Others: pointer arithmetic outside an allocation, which Kani's model of `offset` does not support (3, not an aliasing gap); a loop iteration that breaks the loop-head state (1); an `extern type` place of unknown size (1) | 5 |
 
 **verify-rust-std challenges.** The challenges' existing harnesses on verify-rust-std
 `f94155ef298`, with their CI flags, 900 s and 13 GB per CBMC run, and 30 GB for the harnesses
-that ran out of memory. These runs used the branch at `84bcd40ea`, before its last three changes
-(the `Box`, retag and uninit changes above); a rerun is pending. Challenge 26 (`Rc`, #582) is
-left out for now: its harnesses take about a day of CPU time.
+that ran out of memory. These runs used the branch at `84bcd40ea`, before the `Box`, retag,
+uninit and function-pointer changes above and the fix for exposed `Cell`s; a rerun is pending.
+Challenge 26 (`Rc`, #582) is left out for now: its harnesses take about a day of CPU time.
 
 | Challenge | Harnesses | Verified | Cannot check | Out of memory | Timeout |
 |---|---|---|---|---|---|
@@ -344,7 +354,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
   failed today. *Proposal:* keep failing with a distinct message for the first release, and
   propose `UNDETERMINED` separately, since it changes Kani's result reporting for every check.
 - **Is the cost acceptable for an unstable feature?** The overhead against runs without the flag
-  is still to be measured on the current branch, and 81 of the 690 challenge harnesses run out of
+  is still to be measured on the current branch, and 14 of the 427 challenge harnesses run out of
   memory or time with the checks. *Proposal:* yes. The check is opt-in per run, and verified
   results stay sound when the cost is high; the cost work continues after the first PRs.
 - **Must `&self` calls through `&dyn Trait`, or calls replaced by a contract, work before a first
@@ -358,7 +368,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 25,000 lines: 10,000 of code, 10,500 of tests and 4,500 of Verus proof. It
+The branch adds about 27,000 lines: 10,700 of code, 11,700 of tests and 4,500 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (`library/kani_core/src/aliasing_monitor.rs`,
@@ -366,8 +376,8 @@ would land as a series of PRs, each reviewable and testable on its own:
    Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with the monitor
    of 5 November; to be updated to the branch's monitor and proof.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (348 in `tests/expected/aliasing`, each also run
-   under Miri with both models). It needs a CBMC release with #9238.
+   changes, the user documentation and the tests (392 in `tests/expected/aliasing`, each also run
+   under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
    that the open CBMC issue [#9393](https://github.com/diffblue/cbmc/issues/9393) (writes through
@@ -376,9 +386,9 @@ would land as a series of PRs, each reviewable and testable on its own:
 
 ## Out of scope / Future Improvements
 
-- The tags the checks lose today: of pointers passed through function pointers, copied by memory
-  intrinsics or atomic stores, or transmuted inside values that hold several pointers; and the
-  `UnsafeCell` layout of unsized values.
+- The tags the checks lose today: of pointers copied by memory intrinsics or atomic stores, or
+  transmuted inside values that hold several pointers; and the `UnsafeCell` layout of unsized
+  values.
 - Other encodings of the borrow state, without the bound of 64 live tags, and contract clauses for
   a function's effects on the borrow state: both are being explored, to be proposed separately.
 - Predicates for loop invariants and contracts such as `can_read(r)` or `can_write(r)`, for loops
