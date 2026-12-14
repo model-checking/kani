@@ -56,6 +56,7 @@ impl TargetFinder for InstrumentationVisitor<'_, '_> {
                     reason: unsupported_call_reason("calls through function pointers"),
                 });
             }
+            // Push the current target from the terminator onto the list.
             self.targets.push(self.current_target.clone());
         }
         self.targets
@@ -131,9 +132,6 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
     }
 
     fn visit_place(&mut self, place: &Place, ptx: PlaceContext, location: Location) {
-        if self.analysis_targets.is_empty() {
-            return;
-        }
         // In order to check whether we should get-instrument the place, see if it resolves to the
         // analysis target.
         let needs_get = {
