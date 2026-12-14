@@ -467,7 +467,8 @@ impl GotocCtx<'_, '_> {
     /// or written to `place`, but computing it loads each pointer it goes through, and each
     /// dereference of a reference or of a `Box` requires that pointer to be aligned, non-null and
     /// dereferenceable for its pointee, as Miri checks: `let x: &T; let _ = *x;` is undefined
-    /// behavior. A dereference of a raw pointer requires nothing.
+    /// behavior. The size of the pointee comes from the pointer's metadata, which must give a
+    /// size of at most `isize::MAX` bytes. A dereference of a raw pointer requires nothing.
     fn codegen_place_mention(&mut self, place: &Place, loc: Location) -> Stmt {
         let mut stmts = vec![];
         for (idx, elem) in place.projection.iter().enumerate() {
@@ -495,7 +496,8 @@ impl GotocCtx<'_, '_> {
                 continue;
             }
             let pointee = pointee_type_stable(ptr_ty).unwrap();
-            let SizeAlign { size, align } = self.size_and_align_of_dst(pointee, ptr.clone());
+            let (SizeAlign { size, align }, size_is_valid) =
+                self.checked_size_and_align_of_dst(pointee, ptr.clone());
             let data = if self.use_thin_pointer_stable(pointee) {
                 ptr
             } else {
@@ -515,6 +517,17 @@ impl GotocCtx<'_, '_> {
                 &format!("evaluating a place through {what} that is not aligned"),
                 loc,
             ));
+            if let Some(size_is_valid) = size_is_valid {
+                stmts.push(self.codegen_assert_assume(
+                    size_is_valid,
+                    PropertyClass::SafetyCheck,
+                    &format!(
+                        "evaluating a place through {what} whose pointee is larger than \
+                         `isize::MAX` bytes"
+                    ),
+                    loc,
+                ));
+            }
             stmts.push(self.codegen_assert_assume(
                 size.clone().eq(Type::size_t().zero()).or(Expr::read_ok(data, size)),
                 PropertyClass::SafetyCheck,

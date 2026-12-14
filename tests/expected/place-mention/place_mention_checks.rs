@@ -83,3 +83,13 @@ fn field_through_dangling_reference() {
     unsafe { (&raw mut r).cast::<*const S>().write(freed) };
     let _ = r.b;
 }
+
+/// A slice reference whose length is overwritten with `1 << 63`: its size in bytes, twice the
+/// length, would wrap around to 0.
+#[kani::proof]
+fn overflowing_slice_length() {
+    let a = [0u16; 2];
+    let mut r: &[u16] = &a;
+    unsafe { (&raw mut r).cast::<usize>().add(1).write(1usize << (usize::BITS - 1)) };
+    let _ = *r;
+}
