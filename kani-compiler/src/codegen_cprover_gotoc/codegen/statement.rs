@@ -1,5 +1,6 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
+use super::intrinsic::SizeAlign;
 use super::ty_stable::pointee_type_stable;
 use super::typ::FN_RETURN_VOID_VAR_NAME;
 use super::typ::TypeExt;
@@ -452,13 +453,76 @@ impl GotocCtx<'_, '_> {
                     Stmt::skip(location)
                 }
             }
-            StatementKind::PlaceMention(_) => todo!(),
+            StatementKind::PlaceMention(place) => self.codegen_place_mention(place, location),
             StatementKind::FakeRead(..)
             | StatementKind::AscribeUserType { .. }
             | StatementKind::Nop
             | StatementKind::ConstEvalCounter => Stmt::skip(location),
         }
         .with_location(location)
+    }
+
+    /// Generate the checks of `PlaceMention(place)`, the statement of `let _ = place;`, which
+    /// rustc keeps under `-Zmir-preserve-ub` (see `KANI_REQUIRED_RUSTC_ARGS`). Nothing is read from
+    /// or written to `place`, but computing it loads each pointer it goes through, and each
+    /// dereference of a reference or of a `Box` requires that pointer to be aligned, non-null and
+    /// dereferenceable for its pointee, as Miri checks: `let x: &T; let _ = *x;` is undefined
+    /// behavior. A dereference of a raw pointer requires nothing.
+    fn codegen_place_mention(&mut self, place: &Place, loc: Location) -> Stmt {
+        let mut stmts = vec![];
+        for (idx, elem) in place.projection.iter().enumerate() {
+            if *elem != ProjectionElem::Deref {
+                continue;
+            }
+            let ptr_place =
+                Place { local: place.local, projection: place.projection[..idx].to_vec() };
+            let ptr_ty = self.place_ty_stable(&ptr_place);
+            // rustc elaborates a dereference of a `Box` into one of the raw pointer that it
+            // transmutes out of the `Box` into a local (`BoxDerefTransmute`).
+            let is_box = ptr_place.projection.is_empty()
+                && self.current_fn().is_box_deref_local(ptr_place.local);
+            let is_ref = matches!(ptr_ty.kind(), TyKind::RigidTy(RigidTy::Ref(..)));
+            let ptr = unwrap_or_return_codegen_unimplemented_stmt!(
+                self,
+                self.codegen_place_stable(&ptr_place, loc)
+            )
+            .goto_expr;
+            // Load the pointer into a temporary, so that the dereferences this load goes through
+            // are checked like those of any other read.
+            let (ptr, decl) = self.decl_temp_variable(ptr.typ().clone(), Some(ptr), loc);
+            stmts.push(decl);
+            if !is_ref && !is_box {
+                continue;
+            }
+            let pointee = pointee_type_stable(ptr_ty).unwrap();
+            let SizeAlign { size, align } = self.size_and_align_of_dst(pointee, ptr.clone());
+            let data = if self.use_thin_pointer_stable(pointee) {
+                ptr
+            } else {
+                ptr.member("data", &self.symbol_table)
+            }
+            .cast_to(Type::void_pointer());
+            let what = if is_box { "a `Box`" } else { "a reference" };
+            stmts.push(self.codegen_assert_assume(
+                data.clone().is_nonnull(),
+                PropertyClass::SafetyCheck,
+                &format!("evaluating a place through {what} that is null"),
+                loc,
+            ));
+            stmts.push(self.codegen_assert_assume(
+                data.clone().cast_to(Type::size_t()).rem(align).eq(Type::size_t().zero()),
+                PropertyClass::SafetyCheck,
+                &format!("evaluating a place through {what} that is not aligned"),
+                loc,
+            ));
+            stmts.push(self.codegen_assert_assume(
+                size.clone().eq(Type::size_t().zero()).or(Expr::read_ok(data, size)),
+                PropertyClass::SafetyCheck,
+                &format!("evaluating a place through {what} that is dangling"),
+                loc,
+            ));
+        }
+        Stmt::block(stmts, loc)
     }
 
     /// Generate Goto-c for MIR [Terminator] statements.

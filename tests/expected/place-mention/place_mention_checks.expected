@@ -1,0 +1,49 @@
+uninit_reference.safety_check.1\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is null"
+
+uninit_reference.safety_check.2\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is not aligned"
+
+uninit_reference.safety_check.3\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is dangling"
+
+uninit_reference_single_variant_pattern.safety_check.1\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is null"
+
+freed_box.safety_check.3\
+- Status: FAILURE\
+- Description: "evaluating a place through a `Box` that is dangling"
+
+null_reference.safety_check.1\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is null"
+
+misaligned_reference.safety_check.2\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is not aligned"
+
+dangling_reference.safety_check.3\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is dangling"
+
+dangling_slice_reference.safety_check.3\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is dangling"
+
+field_through_dangling_reference.safety_check.3\
+- Status: FAILURE\
+- Description: "evaluating a place through a reference that is dangling"
+
+Verification failed for - dangling_reference
+Verification failed for - dangling_slice_reference
+Verification failed for - field_through_dangling_reference
+Verification failed for - freed_box
+Verification failed for - misaligned_reference
+Verification failed for - null_reference
+Verification failed for - uninit_reference
+Verification failed for - uninit_reference_single_variant_pattern
+Complete - 0 successfully verified harnesses, 8 failures, 8 total.

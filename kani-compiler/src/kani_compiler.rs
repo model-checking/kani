@@ -55,19 +55,25 @@ use tracing::debug;
 /// relevant rustc behaviors are not uniform:
 /// - Scalar `-C`/`-Z` options (`panic`, `overflow-checks`,
 ///   `symbol-mangling-version`, `always-encode-mir`, `panic_abort_tests`,
-///   `threads`) are
+///   `threads`, `mir-preserve-ub`) are
 ///   last-flag-wins, so appending makes them non-overridable by the caller.
 ///   That is the point: the caller cannot weaken a verification invariant.
 ///   The cost is that a future Kani feature wanting one of these *off* has to
 ///   change this list, not just kani-driver — compare `--prove-safety-only`,
 ///   which sets `-Cdebug-assertions=off` in the driver alone.
 /// - `-Zmir-enable-passes` ACCUMULATES rather than overriding: each occurrence
-///   pushes onto one list. So appending `-RemoveStorageMarkers` does not
+///   pushes onto one list. So appending `-RemoveStorageMarkers` (or `-RemoveZsts`) does not
 ///   discard a caller's earlier entry. This matters for `--coverage`, which
 ///   adds `-Zmir-enable-passes=-SingleUseConsts` in `kani_rustc_flags()`: both
 ///   disables survive. Were it last-flag-wins, appending here would silently
 ///   re-enable `SingleUseConsts` under `--coverage`.
 /// - `--cfg`/`--check-cfg` are additive.
+///
+/// `-Zmir-preserve-ub`: rustc otherwise removes the statements that only matter because they
+/// can be undefined behavior, `let _ = place;` (`PlaceMention`) and the discriminant reads of
+/// trivial matches, so Kani could not check them (Miri keeps them the same way). `RemoveZsts`
+/// still removes a mention of a zero-sized place (`let _ = *x` for `x: &()`), which must still
+/// check `x`: `-Zmir-enable-passes=-RemoveZsts` turns it off. Miri does not run it either.
 ///
 /// `-Zthreads=1`: since nightly-2026-11-17, rustc is built with a default of two
 /// front-end threads (`CFG_DEFAULT_FRONTEND_JOBS`). The front end then runs on a
@@ -112,6 +118,8 @@ const KANI_REQUIRED_RUSTC_ARGS: &[&str] = &[
     "-Zalways-encode-mir",
     "-Zpanic_abort_tests=yes",
     "-Zmir-enable-passes=-RemoveStorageMarkers",
+    "-Zmir-preserve-ub",
+    "-Zmir-enable-passes=-RemoveZsts",
     "--cfg=kani",
     "--check-cfg=cfg(kani)",
     "-Zthreads=1",
@@ -389,9 +397,13 @@ mod tests {
     #[test]
     fn required_args_cover_soundness_invariants() {
         let flags = logical_flags();
-        for must_have in
-            ["-Cpanic=abort", "-Coverflow-checks=on", "-Zalways-encode-mir", "--cfg=kani"]
-        {
+        for must_have in [
+            "-Cpanic=abort",
+            "-Coverflow-checks=on",
+            "-Zalways-encode-mir",
+            "-Zmir-preserve-ub",
+            "--cfg=kani",
+        ] {
             assert!(
                 flags.iter().any(|f| f == must_have),
                 "missing soundness-critical flag: {must_have}"

@@ -11,8 +11,8 @@ use rustc_middle::ty::{TyCtxt, UpvarCapture};
 use rustc_public::CrateDef;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
-    BasicBlockIdx, Body, Local, LocalDecl, Operand, Place, ProjectionElem, Rvalue, StatementKind,
-    TerminatorKind, visit::Location, visit::MirVisitor,
+    BasicBlockIdx, Body, CastKind, Local, LocalDecl, Operand, Place, ProjectionElem, Rvalue,
+    StatementKind, TerminatorKind, visit::Location, visit::MirVisitor,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{RigidTy, Span, TyKind};
@@ -38,6 +38,9 @@ pub struct CurrentFnCtx<'tcx> {
     local_names: HashMap<Local, InternedString>,
     /// Collection of variables that are used in a reference or address-of expression.
     address_taken_locals: HashSet<Local>,
+    /// Locals assigned the raw pointer of an elaborated `Box` dereference
+    /// (`CastKind::BoxDerefTransmute`): a dereference through one of them is a `Box` dereference.
+    box_deref_locals: HashSet<Local>,
     /// Locals of contract-clause closures that hold copies of by-reference closure
     /// captures. See [CurrentFnCtx::is_capture_ref_local] for what qualifies.
     capture_ref_locals: HashSet<Local>,
@@ -137,6 +140,19 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             .collect::<HashMap<_, _>>();
         let mut visitor = AddressTakenLocalsCollector { address_taken_locals: HashSet::new() };
         visitor.visit_body(body);
+        let box_deref_locals = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.statements)
+            .filter_map(|stmt| match &stmt.kind {
+                StatementKind::Assign(place, Rvalue::Cast(CastKind::BoxDerefTransmute, ..))
+                    if place.projection.is_empty() =>
+                {
+                    Some(place.local)
+                }
+                _ => None,
+            })
+            .collect();
         let capture_ref_locals = compute_capture_ref_locals(
             gcx.tcx,
             instance_internal,
@@ -152,6 +168,7 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             arg_count,
             local_names,
             address_taken_locals: visitor.address_taken_locals,
+            box_deref_locals,
             capture_ref_locals,
             name,
             interned_readable_name: (&readable_name).into(),
@@ -235,6 +252,11 @@ impl<'tcx> CurrentFnCtx<'tcx> {
 
     pub fn is_address_taken_local(&self, local: Local) -> bool {
         self.address_taken_locals.contains(&local)
+    }
+
+    /// Whether `local` holds the raw pointer of an elaborated `Box` dereference.
+    pub fn is_box_deref_local(&self, local: Local) -> bool {
+        self.box_deref_locals.contains(&local)
     }
 
     /// Whether this function has any locals qualifying as capture-reference
