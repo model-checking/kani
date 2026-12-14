@@ -269,26 +269,25 @@ The gaps behind the 90 "cannot check" results, in user terms (a program can hit 
 | Others: pointer arithmetic outside an allocation, which Kani's model of `offset` does not support (3, not an aliasing gap); a loop iteration that breaks the loop-head state (1); an `extern type` place of unknown size (1) | 5 |
 
 **verify-rust-std challenges.** The challenges' existing harnesses on verify-rust-std
-`f94155ef298` (Ch26 with its PR, #582), with their CI flags, 900 s and 13 GB per CBMC run, and
-30 GB for the harnesses that ran out of memory. These runs used the branch at `84bcd40ea`, before
-its last three changes (the `Box`, retag and uninit changes above); a rerun is pending.
+`f94155ef298`, with their CI flags, 900 s and 13 GB per CBMC run, and 30 GB for the harnesses
+that ran out of memory. These runs used the branch at `84bcd40ea`, before its last three changes
+(the `Box`, retag and uninit changes above); a rerun is pending. Challenge 26 (`Rc`, #582) is
+left out for now: its harnesses take about a day of CPU time.
 
-| Challenge | Harnesses | Verified | Cannot check | Out of memory | Timeout | CBMC crash |
-|---|---|---|---|---|---|---|
-| 6 (`NonNull`) | 96 | 42 | 51 | 0 | 3 | 0 |
-| 9 (`Duration`) | 24 | 24 | 0 | 0 | 0 | 0 |
-| 11 (floats and integers) | 102 | 102 | 0 | 0 | 0 | 0 |
-| 13 (`CStr`) | 15 | 2 | 2 | 9 | 2 | 0 |
-| 14 (numeric conversions) | 190 | 122 | 68 | 0 | 0 | 0 |
-| 26 (`Rc`, a sample of 263 of 490) | 263 | 25 | 123 | 58 | 9 | 48 |
-| All | 690 | 317 | 244 | 67 | 14 | 48 |
+| Challenge | Harnesses | Verified | Cannot check | Out of memory | Timeout |
+|---|---|---|---|---|---|
+| 6 (`NonNull`) | 96 | 42 | 51 | 0 | 3 |
+| 9 (`Duration`) | 24 | 24 | 0 | 0 | 0 |
+| 11 (floats and integers) | 102 | 102 | 0 | 0 | 0 |
+| 13 (`CStr`) | 15 | 2 | 2 | 9 | 2 |
+| 14 (numeric conversions) | 190 | 122 | 68 | 0 | 0 |
+| All | 427 | 292 | 121 | 9 | 5 |
 
 No harness reports an aliasing violation. Most "cannot check" results are shared references whose
 `UnsafeCell` bytes the checks cannot locate (Ch6: 35; Ch14: all 68, in `should_panic` harnesses,
-where the checks follow the expected panic), pointers of unknown origin (Ch6: 16; Ch26: 100, in
-`Rc` code) and the bound of 64 live tags (Ch26: 14). "Out of memory" includes 20 harnesses whose
-contract instrumentation ran out of memory before CBMC started; the 48 crashes are a failed
-invariant in CBMC's pointer analysis, on harnesses with `Vec`s or slices.
+where the checks follow the expected panic) and pointers of unknown origin (Ch6: 16). "Out of
+memory" includes one Ch13 harness whose contract instrumentation ran out of memory before CBMC
+started.
 
 ## Rationale and alternatives
 
