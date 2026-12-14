@@ -1,0 +1,27 @@
+Checking harness aligned_mut_box_passed_on_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness dangling_mut_context_passed_on_should_fail...
+Failed Checks: dereference failure: dead object
+VERIFICATION:- FAILED
+
+Checking harness drop_in_place_of_unaligned_box_field_should_fail...
+Failed Checks: misaligned pointer to reference cast: address must be a multiple of its type's alignment
+VERIFICATION:- FAILED
+
+Checking harness live_mut_context_passed_on_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness unaligned_mut_box_passed_on_should_fail...
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment
+VERIFICATION:- FAILED
+
+Checking harness unaligned_pin_mut_by_transmute_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `std::pin::Pin<&mut A>`
+VERIFICATION:- FAILED
+
+Checking harness unaligned_pin_mut_passed_on_should_fail...
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment
+VERIFICATION:- FAILED
+
+Complete - 2 successfully verified harnesses, 5 failures, 7 total.
