@@ -813,7 +813,18 @@ fn new_machine_model(sess: &Session) -> MachineModel {
         Endian::Little => false,
         Endian::Big => true,
     };
+    machine_model_for(architecture, os, pointer_width, alignment, is_big_endian)
+}
 
+/// The machine model for `architecture` and `os`, with the values `new_machine_model` reads from
+/// the session passed in.
+fn machine_model_for(
+    architecture: &Arch,
+    os: &Os,
+    pointer_width: u64,
+    alignment: u64,
+    is_big_endian: bool,
+) -> MachineModel {
     // The values below cannot be obtained from the session so they are
     // hardcoded using standard ones for the supported platforms
     // see /tools/sizeofs/main.cpp.
@@ -865,7 +876,16 @@ fn new_machine_model(sess: &Session) -> MachineModel {
         }
         Arch::AArch64 => {
             let bool_width = 8;
-            let char_is_unsigned = true;
+            // `char` is unsigned on aarch64 except on Windows and Apple targets, as in
+            // `core::ffi::c_char` (library/core/src/ffi/primitives.rs) and the AAPCS64.
+            // https://github.com/ARM-software/abi-aa/blob/2024Q3/aapcs64/aapcs64.rst#arm-c-and-c-language-mappings
+            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
+            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
+            // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+            let char_is_unsigned = !matches!(
+                os,
+                Os::IOs | Os::MacOs | Os::TvOs | Os::VisionOs | Os::WatchOs | Os::Windows
+            );
             let char_width = 8;
             let double_width = 64;
             let float_width = 32;
@@ -878,8 +898,6 @@ fn new_machine_model(sess: &Session) -> MachineModel {
             let long_long_int_width = 64;
             let short_int_width = 16;
             let single_width = 32;
-            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
-            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
             // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
             let wchar_t_is_unsigned = matches!(os, Os::Linux);
             let wchar_t_width = 32;
@@ -926,4 +944,24 @@ where
     let elapsed = start.elapsed();
     info!("Finished {description} in {}s", elapsed.as_secs_f32());
     ret
+}
+
+#[cfg(test)]
+mod tests {
+    use super::machine_model_for;
+    use rustc_target::spec::{Arch, Os};
+
+    /// `char` on aarch64 follows `core::ffi::c_char`: unsigned, except on Windows and Apple
+    /// targets.
+    #[test]
+    fn arm64_char_signedness_follows_the_os() {
+        let char_is_unsigned =
+            |os: &Os| machine_model_for(&Arch::AArch64, os, 64, 1, false).char_is_unsigned;
+        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None] {
+            assert!(char_is_unsigned(&os), "{os:?}");
+        }
+        for os in [Os::MacOs, Os::IOs, Os::TvOs, Os::WatchOs, Os::VisionOs, Os::Windows] {
+            assert!(!char_is_unsigned(&os), "{os:?}");
+        }
+    }
 }
