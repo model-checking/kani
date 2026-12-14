@@ -1,7 +1,6 @@
-invoke_padded.unsupported_construct.\
+ViaFnPtr as std::ops::Drop>::drop.unsupported_construct.\
  - Status: FAILURE\
  - Description: "Kani does not support memory initialization checks across calls through function pointers
-invoke_byte.unsupported_construct.\
- - Status: FAILURE\
- - Description: "Kani does not support memory initialization checks across calls through function pointers
+ViaPaddedDrop as std::ops::Drop>::drop.unsupported_construct.\
+ - Status: FAILURE
 Complete - 0 successfully verified harnesses, 2 failures, 2 total.

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::args::ExtraChecks;
+use crate::kani_middle::attributes::fn_marker;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic};
 use crate::kani_middle::{
     points_to::{MemLoc, PointsToGraph, run_points_to_analysis},
@@ -85,41 +86,53 @@ impl GlobalPass for DelayedUbPass {
             })
             .collect();
 
-        let mut global_points_to_graph = PointsToGraph::empty();
-        if !targets.is_empty() {
-            // Analyze aliasing for every harness.
-            for entry_item in starting_items {
-                // Convert each entry function into instance, if possible.
-                let entry_fn = match entry_item {
-                    MonoItem::Fn(instance) => Some(*instance),
-                    MonoItem::Static(static_def) => {
-                        let instance: Instance = (*static_def).into();
-                        instance.has_body().then_some(instance)
-                    }
-                    MonoItem::GlobalAsm(_) => None,
-                };
-                if let Some(instance) = entry_fn {
-                    let body = instance_body(tcx, instance).unwrap();
-                    let results = run_points_to_analysis(&body, tcx, instance, call_graph);
-                    global_points_to_graph.join(&results);
-                }
-            }
+        if targets.is_empty() {
+            return false;
+        }
 
-            // If we are generating MIR, generate the points-to graph as well.
-            if tcx.sess.opts.output_types.contains_key(&OutputType::Mir) {
-                global_points_to_graph.dump("points-to.dot");
+        let mut global_points_to_graph = PointsToGraph::empty();
+        // Analyze aliasing for every harness.
+        for entry_item in starting_items {
+            // Convert each entry function into instance, if possible.
+            let entry_fn = match entry_item {
+                MonoItem::Fn(instance) => Some(*instance),
+                MonoItem::Static(static_def) => {
+                    let instance: Instance = (*static_def).into();
+                    instance.has_body().then_some(instance)
+                }
+                MonoItem::GlobalAsm(_) => None,
+            };
+            if let Some(instance) = entry_fn {
+                let body = instance_body(tcx, instance).unwrap();
+                let results = run_points_to_analysis(&body, tcx, instance, call_graph);
+                global_points_to_graph.join(&results);
             }
+        }
+
+        // If we are generating MIR, generate the points-to graph as well.
+        if tcx.sess.opts.output_types.contains_key(&OutputType::Mir) {
+            global_points_to_graph.dump("points-to.dot");
         }
 
         let mut uncovered = HashSet::new();
         if !transformer.uninit_fn_ptr_calls.is_empty() {
-            // Points-to skips implicit drops and the bodies of collected fallback intrinsics.
+            // Points-to skips implicit drops, intrinsic fallbacks, and the calls added to
+            // contract registration helpers and automatic harnesses by MIR transformations.
             let mut pending = Vec::new();
             for &instance in &instances {
                 if instance.kind == InstanceKind::Intrinsic
                     || matches!(
                         rustc_internal::internal(tcx, instance).def,
-                        Shim(ShimKind::DropGlue(..) | ShimKind::AsyncDropGlue(..))
+                        Shim(
+                            ShimKind::AsyncDropGlue(..)
+                                | ShimKind::AsyncDropGlueCtor(..)
+                                | ShimKind::DropGlue(..)
+                                | ShimKind::FutureDropPoll(..)
+                        )
+                    )
+                    || matches!(
+                        fn_marker(instance.def).as_deref(),
+                        Some("kani_register_contract" | "kani_register_loop_contract")
                     )
                 {
                     pending.push(MonoItem::Fn(instance));

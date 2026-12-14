@@ -151,6 +151,7 @@ impl<'a> LocalDefinitions<'a> {
     }
 
     /// Resolve a local only if all assignments agree. A cycle of copies has no proven target.
+    /// Neither do locals that copy from the cycle, so the result is independent of traversal order.
     fn local_target(&self, local: Local) -> Option<Instance> {
         match self.targets.borrow()[local] {
             Resolution::Done(target) => return target,
