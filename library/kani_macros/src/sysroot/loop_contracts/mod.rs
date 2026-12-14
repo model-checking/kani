@@ -648,12 +648,15 @@ fn is_loop_modifies_attr(attr: &syn::Attribute) -> bool {
     attr.path().segments.last().is_some_and(|seg| seg.ident == "loop_modifies")
 }
 
-/// The attributes of `loop_stmt`, if it is a loop.
+/// The attributes of `loop_stmt`, if it is a loop or call-site combinator statement.
 fn loop_attrs_mut(loop_stmt: &mut Stmt) -> Option<&mut Vec<syn::Attribute>> {
     match loop_stmt {
         Stmt::Expr(Expr::While(ExprWhile { attrs, .. }), _)
         | Stmt::Expr(Expr::ForLoop(ExprForLoop { attrs, .. }), _)
-        | Stmt::Expr(Expr::Loop(syn::ExprLoop { attrs, .. }), _) => Some(attrs),
+        | Stmt::Expr(Expr::Loop(syn::ExprLoop { attrs, .. }), _)
+        | Stmt::Expr(Expr::Call(syn::ExprCall { attrs, .. }), _)
+        | Stmt::Expr(Expr::MethodCall(syn::ExprMethodCall { attrs, .. }), _)
+        | Stmt::Local(syn::Local { attrs, .. }) => Some(attrs),
         _ => None,
     }
 }
@@ -720,13 +723,45 @@ fn loop_modifies_binding(targets: &[Expr]) -> Vec<Stmt> {
     }
 }
 
+fn is_callee_loop_expr(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(_) | Expr::MethodCall(_))
+}
+
+fn is_callee_loop_stmt(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr(expr, _) => is_callee_loop_expr(expr),
+        Stmt::Local(local) => local.init.as_ref().is_some_and(|i| is_callee_loop_expr(&i.expr)),
+        _ => false,
+    }
+}
+
 // An attributed match-arm loop can include its trailing comma.
+// Also accepts call/method-call statements and `let pat = call();` bindings for
+// call-site loop contracts on combinator calls (`kani#4893`).
 struct LoopInput(Stmt);
 
 impl syn::parse::Parse for LoopInput {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let fork = input.fork();
+        let attrs = fork.call(syn::Attribute::parse_outer).unwrap_or_default();
+        if fork.peek(Token![let]) {
+            let stmt: Stmt = input.parse()?;
+            if let Stmt::Local(ref local) = stmt
+                && local.init.as_ref().is_some_and(|init| is_callee_loop_expr(&init.expr))
+            {
+                return Ok(Self(stmt));
+            }
+            let _ = attrs;
+            return Err(syn::Error::new_spanned(
+                stmt,
+                "loop contract attribute must be applied to a loop expression",
+            ));
+        }
         let expr: Expr = input.parse()?;
-        if !matches!(expr, Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_)) {
+        if !matches!(
+            expr,
+            Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_) | Expr::Call(_) | Expr::MethodCall(_)
+        ) {
             return Err(syn::Error::new_spanned(
                 expr,
                 "loop contract attribute must be applied to a loop expression",
@@ -740,6 +775,99 @@ impl syn::parse::Parse for LoopInput {
     }
 }
 
+fn expand_callee_loop_invariant(
+    loop_stmt: Stmt,
+    mut inv_expr: Expr,
+    other_invariants: Vec<Expr>,
+    modifies_targets: Option<Vec<Expr>>,
+) -> TokenStream {
+    let loop_id = generate_unique_id_from_span(&loop_stmt);
+    let original_span = inv_expr.span();
+
+    let inv_closure: Expr = match inv_expr {
+        Expr::Closure(mut closure) if other_invariants.is_empty() => {
+            if closure.inputs.len() > 2 {
+                return Diagnostic::spanned(
+                    closure.span(),
+                    Level::Error,
+                    "call-site `#[kani::loop_invariant]` closure accepts at most 2 parameters \
+                     (`|acc|` or `|acc, iter|`)"
+                        .to_string(),
+                )
+                .emit_as_item_tokens()
+                .into();
+            }
+            if matches!(closure.output, syn::ReturnType::Default) {
+                closure.output = parse_quote!(-> bool);
+            }
+            Expr::Closure(closure)
+        }
+        _ => {
+            for other in other_invariants {
+                inv_expr = parse_quote! { (#inv_expr) && (#other) };
+            }
+            parse_quote! { || -> bool { #inv_expr } }
+        }
+    };
+
+    let mut onentry_var_prefix: String = "__kani_onentry_var".to_owned();
+    onentry_var_prefix.push_str(&loop_id);
+    let replace_onentry = transform_function_calls(inv_closure, "on_entry", onentry_var_prefix);
+    let inv_closure = replace_onentry.transformed_expr;
+    let onentry_decl_stms = replace_onentry.declarations_block.stmts;
+
+    let register_ident = format_ident!("kani_register_callee_loop_contract{}", loop_id);
+    let inv_var = format_ident!("__kani_callee_loop_inv{}", loop_id);
+
+    let (modifies_stmts, modifies_arg) = match modifies_targets {
+        Some(targets) => {
+            let ident = format_ident!("kani_callee_loop_modifies");
+            let stmts: Vec<Stmt> = if targets.is_empty() {
+                parse_quote! {
+                    let __kani_empty_loop_clause = ();
+                    let #ident = &__kani_empty_loop_clause;
+                }
+            } else {
+                parse_quote! {
+                    let #ident = (#(#targets,)*);
+                }
+            };
+            (stmts, quote!(#ident))
+        }
+        None => (Vec::new(), quote!(())),
+    };
+
+    let wrap_call = |call_expr: &Expr| {
+        quote_spanned!(original_span =>
+        {
+            #(#onentry_decl_stms)*
+            #[inline(never)]
+            #[kanitool::fn_marker = "kani_register_callee_loop_contract"]
+            const fn #register_ident<F, M>(_f: &F, _m: &M) -> bool {
+                true
+            }
+            let #inv_var = #inv_closure;
+            #(#modifies_stmts)*
+            let _ = #register_ident(&#inv_var, &#modifies_arg);
+            #call_expr
+        })
+    };
+
+    match loop_stmt {
+        Stmt::Expr(call_expr, semi) => {
+            let wrapped = wrap_call(&call_expr);
+            quote_spanned!(original_span => #wrapped #semi).into()
+        }
+        Stmt::Local(mut local) => {
+            let init = local.init.as_mut().expect("callee loop local must have initializer");
+            let wrapped = wrap_call(&init.expr);
+            init.expr = Box::new(syn::parse2(wrapped).expect("wrapped call expression"));
+            quote_spanned!(original_span => #local).into()
+        }
+        _ => unreachable!(),
+    }
+}
+
 pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     // parse the stmt of the loop
     let LoopInput(mut loop_stmt) = parse_macro_input!(item as LoopInput);
@@ -748,13 +876,24 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(invariants) => invariants,
         Err(err) => return err.to_compile_error().into(),
     };
+    let modifies_targets = match take_loop_modifies(&mut loop_stmt) {
+        Ok(targets) => targets,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    if is_callee_loop_stmt(&loop_stmt) {
+        let inv_expr: Expr = parse_macro_input!(attr as Expr);
+        return expand_callee_loop_invariant(
+            loop_stmt,
+            inv_expr,
+            other_invariants,
+            modifies_targets,
+        );
+    }
     // The binding of the loop modifies clause of the loop, if any, which is put right before the
     // loop (after the code generated below for the loop, e.g. the `on_entry` variables or the
     // initialization of a `for` loop), so that it is attached to this loop.
-    let modifies_stmts = match take_loop_modifies(&mut loop_stmt) {
-        Ok(targets) => targets.map(|targets| loop_modifies_binding(&targets)).unwrap_or_default(),
-        Err(err) => return err.to_compile_error().into(),
-    };
+    let modifies_stmts =
+        modifies_targets.map(|targets| loop_modifies_binding(&targets)).unwrap_or_default();
     loop_stmt = while_let_rewrite(loop_stmt);
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     //We use Option to mark if the loop is a for loop.

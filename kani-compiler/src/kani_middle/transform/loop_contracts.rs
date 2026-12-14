@@ -4,7 +4,7 @@
 //! This module contains code related to the MIR-to-MIR pass to enable loop contracts.
 //!
 
-use super::TransformPass;
+use super::{TransformPass, instance_body};
 use crate::kani_middle::KaniAttributes;
 use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::kani_functions::KaniModel;
@@ -19,13 +19,16 @@ use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::visit::{Location, PlaceContext};
 use rustc_public::mir::{
-    AggregateKind, BasicBlock, BasicBlockIdx, Body, ConstOperand, Local, MirVisitor, Operand,
-    Place, ProjectionElem, Rvalue, Statement, StatementKind, SwitchTargets, Terminator,
-    TerminatorKind, VarDebugInfoContents, WithRetag,
+    AggregateKind, BasicBlock, BasicBlockIdx, Body, BorrowKind, ConstOperand, CopyNonOverlapping,
+    Local, MirVisitor, Mutability, NonDivergingIntrinsic, Operand, Place, ProjectionElem,
+    RawPtrKind, Rvalue, Statement, StatementKind, SwitchTargets, Terminator, TerminatorKind,
+    UnwindAction, VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
-use rustc_public::ty::{FnDef, GenericArgKind, MirConst, RigidTy, UintTy};
-use rustc_span::Symbol;
+use rustc_public::ty::{
+    FnDef, GenericArgKind, GenericArgs, MirConst, Region, RegionKind, RigidTy, Ty, TyKind, UintTy,
+};
+use rustc_span::{Symbol, sym};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 
@@ -33,6 +36,10 @@ use std::fmt::Debug;
 pub struct LoopContractPass {
     /// Cache KaniRunContract function used to implement contracts.
     run_contract_fn: Option<FnDef>,
+    /// Cache callee loop contract evaluator functions (arity 0, 1, 2) for `kani#4893`.
+    run_callee_contract_0: Option<FnDef>,
+    run_callee_contract_1: Option<FnDef>,
+    run_callee_contract_2: Option<FnDef>,
     /// The map from original loop head to the new loop latch.
     /// We use this map to redirect all original loop latches to a new single loop latch.
     new_loop_latches: HashMap<usize, usize>,
@@ -199,8 +206,17 @@ impl LoopContractPass {
             let run_contract_fn =
                 queries.kani_functions().get(&KaniModel::RunLoopContract.into()).copied();
             assert!(run_contract_fn.is_some(), "Failed to find Kani run contract function");
+            let run_callee_contract_0 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract0.into()).copied();
+            let run_callee_contract_1 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract1.into()).copied();
+            let run_callee_contract_2 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract2.into()).copied();
             LoopContractPass {
                 run_contract_fn,
+                run_callee_contract_0,
+                run_callee_contract_1,
+                run_callee_contract_2,
                 new_loop_latches: HashMap::new(),
                 generated_loop_locals: HashMap::new(),
                 generated_loop_modifies: Vec::new(),
@@ -1214,7 +1230,8 @@ impl LoopContractPass {
         }
         self.move_storagelive_call_to_loophead(&mut new_body, &loop_head_map, found_local_list);
         self.add_generated_loop_modifies(&new_body, tcx, &loop_positions);
-        (contain_loop_contracts, new_body.into())
+        let callee_changed = self.transform_callee_loop_contracts(tcx, &mut new_body);
+        (contain_loop_contracts || callee_changed, new_body.into())
     }
 
     /// Find the `kani_loop_modifies` binding of the loop modifies clause of each loop (see
@@ -1879,5 +1896,1666 @@ impl MirVisitor for DefinitionLocals<'_> {
 
     fn visit_local(&mut self, local: &Local, _ptx: PlaceContext, _location: Location) {
         self.found.insert(*local);
+    }
+}
+
+/// Natural loop `(head, body_blocks, latch_blocks)` computed from CFG dominators.
+type NaturalLoop = (BasicBlockIdx, HashSet<BasicBlockIdx>, Vec<BasicBlockIdx>);
+
+/// Computes natural loops reachable from `bb = 0` via Cooper-Harvey-Kennedy immediate dominators.
+fn find_natural_loops(blocks: &[BasicBlock]) -> Vec<NaturalLoop> {
+    let n = blocks.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    // Reverse postorder from entry block 0.
+    let mut visited = vec![false; n];
+    let mut postorder = Vec::with_capacity(n);
+    let mut stack: Vec<(BasicBlockIdx, usize)> = vec![(0, 0)];
+    visited[0] = true;
+    while let Some((bb, idx)) = stack.last_mut() {
+        let succs = blocks[*bb].terminator.successors();
+        if *idx < succs.len() {
+            let next = succs[*idx];
+            *idx += 1;
+            if next < n && !visited[next] {
+                visited[next] = true;
+                stack.push((next, 0));
+            }
+        } else {
+            let finished = stack.pop().unwrap().0;
+            postorder.push(finished);
+        }
+    }
+    postorder.reverse();
+    let rpo = postorder;
+
+    let mut rpo_num = vec![usize::MAX; n];
+    for (i, &bb) in rpo.iter().enumerate() {
+        rpo_num[bb] = i;
+    }
+
+    let mut preds = vec![Vec::new(); n];
+    for &bb in &rpo {
+        for succ in blocks[bb].terminator.successors() {
+            if succ < n && rpo_num[succ] != usize::MAX {
+                preds[succ].push(bb);
+            }
+        }
+    }
+
+    let intersect = |idom: &[Option<BasicBlockIdx>], mut a: usize, mut b: usize| {
+        while a != b {
+            while rpo_num[a] > rpo_num[b] {
+                a = idom[a].unwrap();
+            }
+            while rpo_num[b] > rpo_num[a] {
+                b = idom[b].unwrap();
+            }
+        }
+        a
+    };
+
+    let mut idom: Vec<Option<BasicBlockIdx>> = vec![None; n];
+    idom[rpo[0]] = Some(rpo[0]);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &bb in rpo.iter().skip(1) {
+            let mut new_idom = None;
+            for &p in &preds[bb] {
+                if idom[p].is_some() {
+                    new_idom = Some(match new_idom {
+                        None => p,
+                        Some(other) => intersect(&idom, p, other),
+                    });
+                }
+            }
+            if new_idom != idom[bb] {
+                idom[bb] = new_idom;
+                changed = true;
+            }
+        }
+    }
+    idom[rpo[0]] = None;
+
+    let dominates = |dom: BasicBlockIdx, mut node: BasicBlockIdx| -> bool {
+        loop {
+            if node == dom {
+                return true;
+            }
+            match idom[node] {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
+    };
+
+    let mut loops_by_head: HashMap<BasicBlockIdx, (HashSet<BasicBlockIdx>, Vec<BasicBlockIdx>)> =
+        HashMap::new();
+    for &u in &rpo {
+        for succ in blocks[u].terminator.successors() {
+            if succ < n && rpo_num[succ] != usize::MAX && dominates(succ, u) {
+                let entry =
+                    loops_by_head.entry(succ).or_insert_with(|| (HashSet::new(), Vec::new()));
+                entry.1.push(u);
+                entry.0.insert(succ);
+                let mut work = vec![u];
+                while let Some(cur) = work.pop() {
+                    if entry.0.insert(cur) {
+                        for &p in &preds[cur] {
+                            if !entry.0.contains(&p) {
+                                work.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut result: Vec<NaturalLoop> = loops_by_head
+        .into_iter()
+        .map(|(head, (body_blocks, latches))| (head, body_blocks, latches))
+        .collect();
+    result.sort_by_key(|(head, _, _)| rpo_num[*head]);
+    result
+}
+
+/// Returns true iff `instance` contains a natural loop or transitively calls a normal-ABI
+/// function (within `depth` hops) that contains a natural loop.
+fn callee_reaches_loop(
+    tcx: TyCtxt,
+    instance: Instance,
+    depth: usize,
+    visited: &mut HashSet<Instance>,
+) -> bool {
+    if !visited.insert(instance) {
+        return false;
+    }
+    let Some(body) = instance_body(tcx, instance) else {
+        return false;
+    };
+    if body.spread_arg().is_some() {
+        return false;
+    }
+    if !find_natural_loops(&body.blocks).is_empty() {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    for block in &body.blocks {
+        if let TerminatorKind::Call { func, .. } = &block.terminator.kind
+            && let Ok(fn_ty) = func.ty(body.locals())
+            && let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_ty.kind()
+            && let Ok(callee) = Instance::resolve(def, &args)
+            && callee_reaches_loop(tcx, callee, depth - 1, visited)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn remap_place(place: &mut Place, local_map: &[Local]) {
+    place.local = local_map[place.local];
+    for elem in &mut place.projection {
+        if let ProjectionElem::Index(idx) = elem {
+            *idx = local_map[*idx];
+        }
+    }
+}
+
+fn remap_operand(op: &mut Operand, local_map: &[Local]) {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) => remap_place(p, local_map),
+        Operand::Constant(_) | Operand::RuntimeChecks(_) => {}
+    }
+}
+
+fn remap_rvalue(rv: &mut Rvalue, local_map: &[Local]) {
+    match rv {
+        Rvalue::AddressOf(_, p)
+        | Rvalue::CopyForDeref(p)
+        | Rvalue::Discriminant(p)
+        | Rvalue::Len(p)
+        | Rvalue::Ref(_, _, p)
+        | Rvalue::Reborrow(_, _, p) => remap_place(p, local_map),
+        Rvalue::Aggregate(_, ops) => {
+            for op in ops {
+                remap_operand(op, local_map);
+            }
+        }
+        Rvalue::BinaryOp(_, lhs, rhs) | Rvalue::CheckedBinaryOp(_, lhs, rhs) => {
+            remap_operand(lhs, local_map);
+            remap_operand(rhs, local_map);
+        }
+        Rvalue::Cast(_, op, _)
+        | Rvalue::Repeat(op, _)
+        | Rvalue::UnaryOp(_, op)
+        | Rvalue::Use(op, _) => remap_operand(op, local_map),
+        Rvalue::ThreadLocalRef(_) => {}
+    }
+}
+
+fn remap_statement(stmt: &mut Statement, local_map: &[Local]) {
+    stmt.source_info.scope = 0;
+    match &mut stmt.kind {
+        StatementKind::Assign(p, rv) => {
+            remap_place(p, local_map);
+            remap_rvalue(rv, local_map);
+        }
+        StatementKind::FakeRead(_, p)
+        | StatementKind::SetDiscriminant { place: p, .. }
+        | StatementKind::PlaceMention(p)
+        | StatementKind::AscribeUserType { place: p, .. } => remap_place(p, local_map),
+        StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            *l = local_map[*l];
+        }
+        StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(op)) => {
+            remap_operand(op, local_map);
+        }
+        StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(
+            CopyNonOverlapping { src, dst, count },
+        )) => {
+            remap_operand(src, local_map);
+            remap_operand(dst, local_map);
+            remap_operand(count, local_map);
+        }
+        StatementKind::Coverage(_) | StatementKind::ConstEvalCounter | StatementKind::Nop => {}
+    }
+}
+
+fn remap_unwind(unwind: &mut UnwindAction, bb_map: &[BasicBlockIdx], caller_unwind: UnwindAction) {
+    match unwind {
+        UnwindAction::Cleanup(bb) => *bb = bb_map[*bb],
+        UnwindAction::Continue => *unwind = caller_unwind,
+        UnwindAction::Unreachable | UnwindAction::Terminate => {}
+    }
+}
+
+fn redirect_edge(term: &mut Terminator, from_target: BasicBlockIdx, to_target: BasicBlockIdx) {
+    match &mut term.kind {
+        TerminatorKind::Goto { target }
+        | TerminatorKind::Drop { target, .. }
+        | TerminatorKind::Assert { target, .. } => {
+            if *target == from_target {
+                *target = to_target;
+            }
+        }
+        TerminatorKind::Call { target: Some(target), .. } => {
+            if *target == from_target {
+                *target = to_target;
+            }
+        }
+        TerminatorKind::SwitchInt { targets, .. } => {
+            let new_branches: Vec<_> = targets
+                .branches()
+                .map(|(v, b)| (v, if b == from_target { to_target } else { b }))
+                .collect();
+            let new_otherwise =
+                if targets.otherwise() == from_target { to_target } else { targets.otherwise() };
+            *targets = SwitchTargets::new(new_branches, new_otherwise);
+        }
+        _ => {}
+    }
+}
+
+/// Inlines the `TerminatorKind::Call` at `call_bb` into `body`, returning the newly added
+/// `(inlined_bbs, inlined_locals)` on success.
+fn inline_call_in_body(
+    tcx: TyCtxt,
+    body: &mut MutableBody,
+    call_bb: BasicBlockIdx,
+) -> Option<(Vec<BasicBlockIdx>, Vec<Local>)> {
+    let call_term = body.blocks()[call_bb].terminator.clone();
+    let TerminatorKind::Call {
+        func,
+        args,
+        destination,
+        target: caller_target,
+        unwind: caller_unwind,
+    } = call_term.kind
+    else {
+        return None;
+    };
+    let fn_ty = func.ty(body.locals()).ok()?;
+    let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind() else {
+        return None;
+    };
+    let callee = Instance::resolve(def, &fn_args).ok()?;
+    let callee_body = instance_body(tcx, callee)?;
+    if callee_body.spread_arg().is_some() || callee_body.blocks.is_empty() {
+        return None;
+    }
+
+    let expected_args = callee_body.arg_locals().len();
+    let call_span = call_term.source_info.span;
+
+    // Allocate fresh locals in `body` for every local in `callee_body`.
+    let mut local_map = Vec::with_capacity(callee_body.locals().len());
+    for ldecl in callee_body.locals() {
+        let new_l = body.new_local(ldecl.ty, ldecl.span, ldecl.mutability);
+        local_map.push(new_l);
+    }
+
+    // Reserve indices for all callee basic blocks.
+    let base_bb = body.blocks().len();
+    let bb_map: Vec<BasicBlockIdx> = (0..callee_body.blocks.len()).map(|i| base_bb + i).collect();
+
+    // Push remapped callee basic blocks.
+    for mut block in callee_body.blocks {
+        for stmt in &mut block.statements {
+            remap_statement(stmt, &local_map);
+        }
+        block.terminator.source_info.scope = 0;
+        let term_span = block.terminator.source_info.span;
+        match &mut block.terminator.kind {
+            TerminatorKind::Goto { target } => *target = bb_map[*target],
+            TerminatorKind::SwitchInt { discr, targets } => {
+                remap_operand(discr, &local_map);
+                let new_branches: Vec<_> =
+                    targets.branches().map(|(v, b)| (v, bb_map[b])).collect();
+                let new_otherwise = bb_map[targets.otherwise()];
+                *targets = SwitchTargets::new(new_branches, new_otherwise);
+            }
+            TerminatorKind::Drop { place, target, unwind } => {
+                remap_place(place, &local_map);
+                *target = bb_map[*target];
+                remap_unwind(unwind, &bb_map, caller_unwind);
+            }
+            TerminatorKind::Call { func, args, destination, target, unwind } => {
+                remap_operand(func, &local_map);
+                for arg in args {
+                    remap_operand(arg, &local_map);
+                }
+                remap_place(destination, &local_map);
+                if let Some(t) = target {
+                    *t = bb_map[*t];
+                }
+                remap_unwind(unwind, &bb_map, caller_unwind);
+            }
+            TerminatorKind::Assert { cond, target, unwind, .. } => {
+                remap_operand(cond, &local_map);
+                *target = bb_map[*target];
+                remap_unwind(unwind, &bb_map, caller_unwind);
+            }
+            TerminatorKind::Return => {
+                block.statements.push(Statement {
+                    kind: StatementKind::Assign(
+                        destination.clone(),
+                        Rvalue::Use(Operand::Move(Place::from(local_map[0])), WithRetag::No),
+                    ),
+                    source_info: synthetic_source_info(term_span),
+                });
+                block.terminator.kind = match caller_target {
+                    Some(t) => TerminatorKind::Goto { target: t },
+                    None => TerminatorKind::Unreachable,
+                };
+            }
+            TerminatorKind::Resume => {
+                if let UnwindAction::Cleanup(cleanup_bb) = caller_unwind {
+                    block.terminator.kind = TerminatorKind::Goto { target: cleanup_bb };
+                }
+            }
+            TerminatorKind::Abort
+            | TerminatorKind::Unreachable
+            | TerminatorKind::InlineAsm { .. } => {}
+        }
+        body.push_raw_bb(block);
+    }
+
+    // Bind call arguments into callee parameter locals at the end of `call_bb`, then jump to callee entry.
+    let mut call_stmts = body.blocks()[call_bb].statements.clone();
+    let is_closure_call =
+        tcx.is_closure_like(rustc_internal::internal(tcx, callee.def.def_id())) && args.len() == 2;
+    if is_closure_call
+        && let Ok(tup_ty) = args[1].ty(body.locals())
+        && let TyKind::RigidTy(RigidTy::Tuple(elem_tys)) = tup_ty.kind()
+        && elem_tys.len() + 1 == expected_args
+    {
+        // Rust-call ABI for closures: `args[0]` is `&[mut] closure`, `args[1]` is a tuple of
+        // arguments to be unpacked into `local_map[2..]`.
+        call_stmts.push(Statement {
+            kind: StatementKind::Assign(
+                Place::from(local_map[1]),
+                Rvalue::Use(args[0].clone(), WithRetag::No),
+            ),
+            source_info: synthetic_source_info(call_span),
+        });
+        if !elem_tys.is_empty() {
+            let tup_local = body.new_local(tup_ty, call_span, Mutability::Mut);
+            call_stmts.push(Statement {
+                kind: StatementKind::StorageLive(tup_local),
+                source_info: synthetic_source_info(call_span),
+            });
+            call_stmts.push(Statement {
+                kind: StatementKind::Assign(
+                    Place::from(tup_local),
+                    Rvalue::Use(args[1].clone(), WithRetag::No),
+                ),
+                source_info: synthetic_source_info(call_span),
+            });
+            for (i, elem_ty) in elem_tys.into_iter().enumerate() {
+                call_stmts.push(Statement {
+                    kind: StatementKind::Assign(
+                        Place::from(local_map[2 + i]),
+                        Rvalue::Use(
+                            Operand::Move(Place {
+                                local: tup_local,
+                                projection: vec![ProjectionElem::Field(i, elem_ty)],
+                            }),
+                            WithRetag::No,
+                        ),
+                    ),
+                    source_info: synthetic_source_info(call_span),
+                });
+            }
+            call_stmts.push(Statement {
+                kind: StatementKind::StorageDead(tup_local),
+                source_info: synthetic_source_info(call_span),
+            });
+        }
+    } else {
+        for (idx, arg) in args.into_iter().enumerate() {
+            let param_local = local_map[1 + idx];
+            call_stmts.push(Statement {
+                kind: StatementKind::Assign(
+                    Place::from(param_local),
+                    Rvalue::Use(arg, WithRetag::No),
+                ),
+                source_info: synthetic_source_info(call_span),
+            });
+        }
+    }
+    body.replace_statements(&SourceInstruction::Terminator { bb: call_bb }, call_stmts);
+    body.replace_terminator(
+        &SourceInstruction::Terminator { bb: call_bb },
+        Terminator {
+            kind: TerminatorKind::Goto { target: bb_map[0] },
+            source_info: synthetic_source_info(call_span),
+        },
+    );
+
+    Some((bb_map, local_map))
+}
+
+/// Returns true iff `ty` is a closure whose captured upvars are all references (`&T` / `&mut T`),
+/// zero-sized types, or recursively immutable-upvar closures, and whose `FnMut::call_mut` body
+/// never mutates its own capture slots directly (only dereferences through them).
+///
+/// For such closures, passing `&mut copy_of_f` to `FnMut::call_mut` inside a contracted loop is
+/// semantically identical to passing `&mut f`, while preventing CBMC from havocking the closure's
+/// captured reference fields to invalid/NULL pointers.
+fn closure_captures_are_immutable(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let internal_ty = rustc_internal::internal(tcx, ty);
+    if let TyKind::RigidTy(RigidTy::Adt(stable_adt, stable_args)) = ty.kind() {
+        // Also recognize transparent single-field closure wrappers such as `core::iter::FromFn<F>`
+        // or `core::iter::RepeatWith<F>` whose sole non-ZST field is an immutable-upvar closure
+        // (and which have no `Drop` impl).
+        let internal_adt = rustc_internal::internal(tcx, stable_adt);
+        if !internal_adt.is_struct() || internal_adt.has_dtor(tcx) {
+            return false;
+        }
+        let Some(variant) = stable_adt.variants_iter().next() else {
+            return false;
+        };
+        let mut closure_field_count = 0usize;
+        for field in variant.fields() {
+            let fty = rustc_public::CrateDefType::ty_with_args(&field, &stable_args);
+            if fty.layout().is_ok_and(|l| l.shape().is_sized() && l.shape().size.bytes() == 0) {
+                continue;
+            }
+            if closure_captures_are_immutable(tcx, fty, depth + 1) {
+                closure_field_count += 1;
+            } else {
+                return false;
+            }
+        }
+        return closure_field_count == 1;
+    }
+    let rustc_middle::ty::TyKind::Closure(def_id, args) = internal_ty.kind() else {
+        return false;
+    };
+    let rustc_middle::ty::TyKind::Tuple(upvars) = args.as_closure().tupled_upvars_ty().kind()
+    else {
+        return false;
+    };
+    let all_upvars_ok = upvars.iter().all(|u| {
+        let stable_u = rustc_internal::stable(u);
+        if stable_u.layout().is_ok_and(|l| l.shape().is_sized() && l.shape().size.bytes() == 0) {
+            return true;
+        }
+        match stable_u.kind() {
+            TyKind::RigidTy(RigidTy::Ref(..)) => true,
+            TyKind::RigidTy(RigidTy::Closure(..)) => {
+                closure_captures_are_immutable(tcx, stable_u, depth + 1)
+            }
+            _ => false,
+        }
+    });
+    if !all_upvars_ok {
+        return false;
+    }
+    // Verify the closure body never reassigns any capture field of `*self` (`local 1`) directly.
+    let internal_inst = rustc_middle::ty::Instance::resolve_closure(
+        tcx,
+        *def_id,
+        *args,
+        rustc_middle::ty::ClosureKind::FnMut,
+    );
+    let stable_inst = rustc_internal::stable(internal_inst);
+    let Some(body) = instance_body(tcx, stable_inst) else {
+        return false;
+    };
+    let mutates_self_field = |p: &Place| -> bool {
+        if p.local != 1 {
+            return false;
+        }
+        // `(*_1).field = ...` (no second Deref before the write) mutates a capture slot.
+        // `*((*_1).field) = ...` (a second Deref exists) only mutates the pointee.
+        let deref_count =
+            p.projection.iter().filter(|e| matches!(e, ProjectionElem::Deref)).count();
+        deref_count <= 1
+    };
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            if let StatementKind::Assign(lhs, rv) = &stmt.kind {
+                if mutates_self_field(lhs) {
+                    return false;
+                }
+                if let Rvalue::Ref(_, BorrowKind::Mut { .. }, rhs)
+                | Rvalue::AddressOf(RawPtrKind::Mut, rhs) = rv
+                    && mutates_self_field(rhs)
+                {
+                    // Reborrowing a nested closure field `&mut (*_1).inner` is fine because we
+                    // already checked recursively that every nested closure field is immutable.
+                    let rhs_ok = rhs.ty(body.locals()).ok().is_some_and(|rty| {
+                        matches!(rty.kind(), TyKind::RigidTy(RigidTy::Closure(..)))
+                    });
+                    if !rhs_ok {
+                        return false;
+                    }
+                }
+            }
+        }
+        if let TerminatorKind::Call { destination, .. } = &block.terminator.kind
+            && mutates_self_field(destination)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+impl LoopContractPass {
+    /// Detects call-site `kani_register_callee_loop_contract` markers (`kani#4893`), inlines the
+    /// combinator wrapper chain until the callee's natural loop is exposed inside this body, and
+    /// attaches the invariant closure (and optional `loop_modifies` clause) to that loop's latch.
+    fn transform_callee_loop_contracts(&mut self, tcx: TyCtxt, body: &mut MutableBody) -> bool {
+        const MAX_INLINE_DEPTH: usize = 10;
+        let marker_sym = Symbol::intern("kani_register_callee_loop_contract");
+
+        // Collect all marker blocks up front.
+        let mut markers = Vec::new();
+        for (bb_idx, block) in body.blocks().iter().enumerate() {
+            if let TerminatorKind::Call { func, args, destination, target: Some(after_bb), .. } =
+                &block.terminator.kind
+                && let Ok(fn_ty) = func.ty(body.locals())
+                && let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind()
+                && KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker() == Some(marker_sym)
+                && args.len() == 2
+            {
+                markers.push((
+                    bb_idx,
+                    args[0].clone(),
+                    args[1].clone(),
+                    destination.clone(),
+                    *after_bb,
+                    block.terminator.source_info.span,
+                ));
+            }
+        }
+        if markers.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        for (reg_bb, inv_ref_arg, modifies_arg, reg_dest, after_bb, reg_span) in markers {
+            // Locate the invariant closure local from `inv_ref_arg` (`&__kani_callee_loop_inv...`).
+            let Some(inv_ref_local) = (match &inv_ref_arg {
+                Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => Some(p.local),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let inv_local = body.blocks()[reg_bb]
+                .statements
+                .iter()
+                .rev()
+                .find_map(|stmt| match &stmt.kind {
+                    StatementKind::Assign(lhs, Rvalue::Ref(_, _, rhs))
+                        if lhs.local == inv_ref_local && rhs.projection.is_empty() =>
+                    {
+                        Some(rhs.local)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(inv_ref_local);
+
+            // Extract optional `modifies_local` from `modifies_arg` (`&kani_callee_loop_modifies` or `&()`).
+            let modifies_ref_local = match &modifies_arg {
+                Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => Some(p.local),
+                _ => None,
+            };
+            let modifies_local = modifies_ref_local.and_then(|mref| {
+                let inner = body.blocks()[reg_bb]
+                    .statements
+                    .iter()
+                    .rev()
+                    .find_map(|stmt| match &stmt.kind {
+                        StatementKind::Assign(lhs, Rvalue::Ref(_, _, rhs))
+                            if lhs.local == mref && rhs.projection.is_empty() =>
+                        {
+                            Some(rhs.local)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(mref);
+                let is_explicit_binding = body.var_debug_info().iter().any(|info| {
+                    info.name == "kani_callee_loop_modifies"
+                        && matches!(
+                            &info.value,
+                            VarDebugInfoContents::Place(p)
+                                if p.local == inner && p.projection.is_empty()
+                        )
+                });
+                if is_explicit_binding {
+                    Some(inner)
+                } else {
+                    let ty = body.locals()[inner].ty;
+                    let peeled_ty = match ty.kind() {
+                        TyKind::RigidTy(RigidTy::Ref(_, pointee, _)) => pointee,
+                        _ => ty,
+                    };
+                    let is_unit = matches!(
+                        peeled_ty.kind(),
+                        TyKind::RigidTy(RigidTy::Tuple(ts)) if ts.is_empty()
+                    );
+                    if is_unit { None } else { Some(inner) }
+                }
+            });
+
+            // Keep `inv_local`, `inv_ref_local`, and `modifies_local` alive across the inlined loop.
+            let mut keep_alive = HashSet::new();
+            keep_alive.insert(inv_local);
+            keep_alive.insert(inv_ref_local);
+            if let Some(m) = modifies_ref_local {
+                keep_alive.insert(m);
+            }
+            if let Some(m) = modifies_local {
+                keep_alive.insert(m);
+            }
+            for bb_i in 0..body.blocks().len() {
+                let stmts = &body.blocks()[bb_i].statements;
+                if stmts.iter().any(
+                    |s| matches!(s.kind, StatementKind::StorageDead(l) if keep_alive.contains(&l)),
+                ) {
+                    let filtered: Vec<_> = stmts
+                        .iter()
+                        .filter(|s| {
+                            !matches!(s.kind, StatementKind::StorageDead(l) if keep_alive.contains(&l))
+                        })
+                        .cloned()
+                        .collect();
+                    body.replace_statements(&SourceInstruction::Terminator { bb: bb_i }, filtered);
+                }
+            }
+
+            // Replace the marker call with `_dest = true; goto after_bb;`.
+            body.assign_to(
+                reg_dest,
+                Rvalue::Use(
+                    Operand::Constant(ConstOperand {
+                        span: reg_span,
+                        user_ty: None,
+                        const_: MirConst::from_bool(true),
+                    }),
+                    WithRetag::No,
+                ),
+                &mut SourceInstruction::Terminator { bb: reg_bb },
+                InsertPosition::Before,
+            );
+            body.replace_terminator(
+                &SourceInstruction::Terminator { bb: reg_bb },
+                Terminator {
+                    kind: TerminatorKind::Goto { target: after_bb },
+                    source_info: synthetic_source_info(reg_span),
+                },
+            );
+
+            // Walk straight-line setup blocks from `after_bb` to find the first call reaching a loop.
+            let mut cur_bb = after_bb;
+            let mut target_call_bb = None;
+            let mut seen_walk = HashSet::new();
+            for _ in 0..32 {
+                if !seen_walk.insert(cur_bb) {
+                    break;
+                }
+                match &body.blocks()[cur_bb].terminator.kind {
+                    TerminatorKind::Call { func, target, .. } => {
+                        let reaches = func
+                            .ty(body.locals())
+                            .ok()
+                            .and_then(|ty| match ty.kind() {
+                                TyKind::RigidTy(RigidTy::FnDef(def, args)) => {
+                                    Instance::resolve(def, &args).ok()
+                                }
+                                _ => None,
+                            })
+                            .is_some_and(|inst| {
+                                callee_reaches_loop(
+                                    tcx,
+                                    inst,
+                                    MAX_INLINE_DEPTH,
+                                    &mut HashSet::new(),
+                                )
+                            });
+                        if reaches {
+                            target_call_bb = Some(cur_bb);
+                            break;
+                        }
+                        if let Some(next) = target {
+                            cur_bb = *next;
+                        } else {
+                            break;
+                        }
+                    }
+                    TerminatorKind::Goto { target }
+                    | TerminatorKind::Drop { target, .. }
+                    | TerminatorKind::Assert { target, .. } => {
+                        cur_bb = *target;
+                    }
+                    _ => break,
+                }
+            }
+
+            let Some(first_call_bb) = target_call_bb else {
+                tcx.dcx().span_err(
+                    rustc_internal::internal(tcx, reg_span),
+                    "call-site `#[kani::loop_invariant]` could not find a loop inside the called \
+                     function",
+                );
+                continue;
+            };
+
+            // Iteratively inline the loop-reaching call chain until a natural loop is exposed.
+            let mut inlined_bbs: HashSet<BasicBlockIdx> = HashSet::new();
+            let mut inlined_locals: Vec<Local> = Vec::new();
+            let mut call_to_inline = Some(first_call_bb);
+            let mut found_loop: Option<NaturalLoop> = None;
+
+            for step in 0..MAX_INLINE_DEPTH {
+                let Some(cbb) = call_to_inline else { break };
+                let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, cbb) else {
+                    break;
+                };
+                inlined_bbs.extend(new_bbs.iter().copied());
+                inlined_locals.extend(new_locals.iter().copied());
+
+                // Check if a natural loop now exists inside `inlined_bbs`.
+                let loops: Vec<NaturalLoop> = find_natural_loops(body.blocks())
+                    .into_iter()
+                    .filter(|(head, _, _)| inlined_bbs.contains(head))
+                    .collect();
+                if let Some(nat_loop) = loops.into_iter().next() {
+                    found_loop = Some(nat_loop);
+                    break;
+                }
+
+                // Otherwise find the call inside the newly inlined blocks that reaches a loop.
+                let rem = MAX_INLINE_DEPTH.saturating_sub(step + 1);
+                call_to_inline = new_bbs.into_iter().find(|&bb| {
+                    if let TerminatorKind::Call { func, .. } = &body.blocks()[bb].terminator.kind
+                        && let Ok(fn_ty) = func.ty(body.locals())
+                        && let TyKind::RigidTy(RigidTy::FnDef(def, args)) = fn_ty.kind()
+                        && let Ok(inst) = Instance::resolve(def, &args)
+                    {
+                        callee_reaches_loop(tcx, inst, rem, &mut HashSet::new())
+                    } else {
+                        false
+                    }
+                });
+            }
+
+            let Some((loop_head, mut loop_blocks, mut latches)) = found_loop else {
+                tcx.dcx().span_err(
+                    rustc_internal::internal(tcx, reg_span),
+                    "call-site `#[kani::loop_invariant]` could not expose a loop after inlining \
+                     the callee",
+                );
+                continue;
+            };
+
+            // For any immutable-upvar closure local `f` (e.g. `for_each`'s `call(f)` wrapper or a
+            // user closure capturing `&mut acc`), rewrite `r = &mut f` inside `loop_blocks` into
+            // `f_tmp = Copy(f); r = &mut f_tmp;` so `f` is never mutably borrowed inside the loop
+            // and CBMC never havocs its captured reference fields to NULL.
+            let immut_closures: HashSet<Local> = inlined_locals
+                .iter()
+                .copied()
+                .filter(|&l| closure_captures_are_immutable(tcx, body.locals()[l].ty, 0))
+                .collect();
+            if !immut_closures.is_empty() {
+                for &bb in &loop_blocks {
+                    let orig_stmts = body.blocks()[bb].statements.clone();
+                    let mut rewritten = Vec::with_capacity(orig_stmts.len());
+                    let mut did_rewrite = false;
+                    for stmt in orig_stmts {
+                        if let StatementKind::Assign(
+                            ref lhs,
+                            Rvalue::Ref(ref rgn, bk @ BorrowKind::Mut { .. }, ref rhs),
+                        ) = stmt.kind
+                            && rhs.projection.is_empty()
+                            && immut_closures.contains(&rhs.local)
+                        {
+                            let f_local = rhs.local;
+                            let f_ty = body.locals()[f_local].ty;
+                            let span = stmt.source_info.span;
+                            let tmp = body.new_local(f_ty, span, Mutability::Mut);
+                            rewritten.push(Statement {
+                                kind: StatementKind::StorageLive(tmp),
+                                source_info: synthetic_source_info(span),
+                            });
+                            rewritten.push(Statement {
+                                kind: StatementKind::Assign(
+                                    Place::from(tmp),
+                                    Rvalue::Use(Operand::Copy(Place::from(f_local)), WithRetag::No),
+                                ),
+                                source_info: synthetic_source_info(span),
+                            });
+                            rewritten.push(Statement {
+                                kind: StatementKind::Assign(
+                                    lhs.clone(),
+                                    Rvalue::Ref(rgn.clone(), bk, Place::from(tmp)),
+                                ),
+                                source_info: stmt.source_info,
+                            });
+                            did_rewrite = true;
+                        } else {
+                            rewritten.push(stmt);
+                        }
+                    }
+                    if did_rewrite {
+                        body.replace_statements(&SourceInstruction::Terminator { bb }, rewritten);
+                    }
+                }
+            }
+
+            // Inline loop-free closure calls inside `loop_blocks` (up to depth 2, e.g.
+            // `Iterator::for_each`'s `call` adapter + the user closure) so writes through captured
+            // `&mut` references appear directly in the loop body for CBMC's assigns inference and
+            // frame-condition checks.
+            for _ in 0..2 {
+                let closure_call_bbs: Vec<BasicBlockIdx> = loop_blocks
+                    .iter()
+                    .copied()
+                    .filter(|&bb| {
+                        let TerminatorKind::Call { func, args, .. } =
+                            &body.blocks()[bb].terminator.kind
+                        else {
+                            return false;
+                        };
+                        let Ok(fn_ty) = func.ty(body.locals()) else {
+                            return false;
+                        };
+                        let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind() else {
+                            return false;
+                        };
+                        let Ok(inst) = Instance::resolve(def, &fn_args) else {
+                            return false;
+                        };
+                        if !tcx.is_closure_like(rustc_internal::internal(tcx, inst.def.def_id()))
+                            || args.len() != 2
+                        {
+                            return false;
+                        }
+                        let Some(cbody) = instance_body(tcx, inst) else {
+                            return false;
+                        };
+                        cbody.spread_arg().is_none() && find_natural_loops(&cbody.blocks).is_empty()
+                    })
+                    .collect();
+                if closure_call_bbs.is_empty() {
+                    break;
+                }
+                let mut did_inline_closure = false;
+                for cbb in closure_call_bbs {
+                    if let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, cbb) {
+                        inlined_bbs.extend(new_bbs.iter().copied());
+                        inlined_locals.extend(new_locals.iter().copied());
+                        did_inline_closure = true;
+                    }
+                }
+                if !did_inline_closure {
+                    break;
+                }
+                if let Some((_, updated_blocks, updated_latches)) =
+                    find_natural_loops(body.blocks()).into_iter().find(|(h, _, _)| *h == loop_head)
+                {
+                    loop_blocks = updated_blocks;
+                    latches = updated_latches;
+                }
+            }
+
+            // Propagate immutable closure capture references (`(*self_closure).field`) inside
+            // `loop_blocks` back to their pre-loop referent/local (e.g. `&mut acc` or `self`) so
+            // CBMC's loop assigns inference does not lose alias information through nested closure
+            // structs like `Iterator::for_each`'s `call(f)` adapter.
+            if !immut_closures.is_empty() {
+                // First inline any pre-loop adapter factory call (e.g. `Iterator::for_each::call`
+                // or `Iterator::try_for_each::check`) that constructs an immutable-upvar closure,
+                // exposing its `Rvalue::Aggregate` so capture propagation can trace through it.
+                let factory_call_bbs: Vec<BasicBlockIdx> = inlined_bbs
+                    .iter()
+                    .copied()
+                    .filter(|bb| !loop_blocks.contains(bb))
+                    .filter(|&bb| {
+                        let TerminatorKind::Call { func, destination, .. } =
+                            &body.blocks()[bb].terminator.kind
+                        else {
+                            return false;
+                        };
+                        if !destination.projection.is_empty()
+                            || !immut_closures.contains(&destination.local)
+                        {
+                            return false;
+                        }
+                        let Ok(fn_ty) = func.ty(body.locals()) else {
+                            return false;
+                        };
+                        let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind() else {
+                            return false;
+                        };
+                        let Ok(inst) = Instance::resolve(def, &fn_args) else {
+                            return false;
+                        };
+                        let Some(cbody) = instance_body(tcx, inst) else {
+                            return false;
+                        };
+                        cbody.spread_arg().is_none() && find_natural_loops(&cbody.blocks).is_empty()
+                    })
+                    .collect();
+                for fbb in factory_call_bbs {
+                    if let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, fbb) {
+                        inlined_bbs.extend(new_bbs.iter().copied());
+                        inlined_locals.extend(new_locals.iter().copied());
+                    }
+                }
+
+                let mut assign_count: HashMap<Local, usize> = HashMap::new();
+                let mut aggr_fields: HashMap<(Local, usize), Local> = HashMap::new();
+                let mut copy_alias: HashMap<Local, Local> = HashMap::new();
+                let mut ref_place_alias: HashMap<Local, Place> = HashMap::new();
+                for block in body.blocks() {
+                    for stmt in &block.statements {
+                        if let StatementKind::Assign(lhs, rv) = &stmt.kind
+                            && lhs.projection.is_empty()
+                        {
+                            *assign_count.entry(lhs.local).or_insert(0) += 1;
+                            match rv {
+                                Rvalue::Aggregate(_, ops) => {
+                                    for (i, op) in ops.iter().enumerate() {
+                                        if let Operand::Copy(p) | Operand::Move(p) = op
+                                            && p.projection.is_empty()
+                                        {
+                                            aggr_fields.insert((lhs.local, i), p.local);
+                                        }
+                                    }
+                                }
+                                Rvalue::Use(Operand::Copy(rhs) | Operand::Move(rhs), _)
+                                | Rvalue::CopyForDeref(rhs)
+                                    if rhs.projection.is_empty() =>
+                                {
+                                    copy_alias.insert(lhs.local, rhs.local);
+                                }
+                                Rvalue::Ref(_, _, rhs)
+                                | Rvalue::Reborrow(_, _, rhs)
+                                | Rvalue::AddressOf(_, rhs) => {
+                                    ref_place_alias.insert(lhs.local, rhs.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                // Resolve a place `p` (with Deref / Field projections) through single-assignment
+                // copies, references, and immutable-closure aggregates to a pre-loop local.
+                let resolve_capture_place = |p: &Place| -> Option<Local> {
+                    if p.projection.is_empty() {
+                        return None;
+                    }
+                    let mut cur_local = p.local;
+                    let mut proj_queue: VecDeque<ProjectionElem> =
+                        p.projection.iter().cloned().collect();
+                    let mut saw_closure_field = false;
+                    for _ in 0..32 {
+                        // First peel any simple copy aliases on `cur_local`.
+                        while assign_count.get(&cur_local).copied().unwrap_or(0) <= 1 {
+                            if let Some(&next_l) = copy_alias.get(&cur_local) {
+                                cur_local = next_l;
+                            } else {
+                                break;
+                            }
+                        }
+                        let Some(elem) = proj_queue.pop_front() else {
+                            return if saw_closure_field { Some(cur_local) } else { None };
+                        };
+                        match elem {
+                            ProjectionElem::Deref => {
+                                if assign_count.get(&cur_local).copied().unwrap_or(0) <= 1
+                                    && let Some(target_place) = ref_place_alias.get(&cur_local)
+                                {
+                                    cur_local = target_place.local;
+                                    for pe in target_place.projection.iter().rev() {
+                                        proj_queue.push_front(pe.clone());
+                                    }
+                                } else {
+                                    return None;
+                                }
+                            }
+                            ProjectionElem::Field(idx, _) => {
+                                let is_immut_clo = immut_closures.contains(&cur_local)
+                                    || closure_captures_are_immutable(
+                                        tcx,
+                                        body.locals()[cur_local].ty,
+                                        0,
+                                    );
+                                if is_immut_clo
+                                    && assign_count.get(&cur_local).copied().unwrap_or(0) <= 1
+                                    && let Some(&field_l) = aggr_fields.get(&(cur_local, idx))
+                                {
+                                    cur_local = field_l;
+                                    saw_closure_field = true;
+                                } else {
+                                    return None;
+                                }
+                            }
+                            _ => return None,
+                        }
+                    }
+                    None
+                };
+
+                let mut extra_keep_alive: HashSet<Local> = HashSet::new();
+                let mut rewritten_ref_targets: HashMap<Local, Place> = HashMap::new();
+                let mut pending_edits: Vec<(BasicBlockIdx, Vec<Statement>)> = Vec::new();
+                let region_cap = Region { kind: RegionKind::ReErased };
+                for &bb in &loop_blocks {
+                    let orig_stmts = body.blocks()[bb].statements.clone();
+                    let mut new_stmts = Vec::with_capacity(orig_stmts.len());
+                    let mut did_edit = false;
+                    for mut stmt in orig_stmts {
+                        if let StatementKind::Assign(lhs, rv) = &mut stmt.kind {
+                            let rhs_place = match rv {
+                                Rvalue::Use(Operand::Copy(p) | Operand::Move(p), _)
+                                | Rvalue::CopyForDeref(p) => Some(p.clone()),
+                                _ => None,
+                            };
+                            if let Some(rp) = rhs_place
+                                && let Some(orig_l) = resolve_capture_place(&rp)
+                            {
+                                let lhs_ty = lhs.ty(body.locals()).ok();
+                                if assign_count.get(&orig_l).copied().unwrap_or(0) <= 1
+                                    && let Some(root_p) = ref_place_alias.get(&orig_l)
+                                    && let Some(TyKind::RigidTy(RigidTy::Ref(_, _, mutbl))) =
+                                        lhs_ty.map(|t| t.kind())
+                                {
+                                    let bk = match mutbl {
+                                        Mutability::Mut => BorrowKind::Mut {
+                                            kind: rustc_public::mir::MutBorrowKind::Default,
+                                        },
+                                        Mutability::Not => BorrowKind::Shared,
+                                    };
+                                    *rv = Rvalue::Ref(region_cap.clone(), bk, root_p.clone());
+                                    if lhs.projection.is_empty()
+                                        && assign_count.get(&lhs.local).copied().unwrap_or(0) <= 1
+                                    {
+                                        rewritten_ref_targets.insert(lhs.local, root_p.clone());
+                                    }
+                                    did_edit = true;
+                                } else if lhs_ty == Some(body.locals()[orig_l].ty) {
+                                    *rv = Rvalue::Use(
+                                        Operand::Copy(Place::from(orig_l)),
+                                        WithRetag::No,
+                                    );
+                                    extra_keep_alive.insert(orig_l);
+                                    did_edit = true;
+                                }
+                            }
+                        }
+                        new_stmts.push(stmt);
+                    }
+                    if did_edit {
+                        pending_edits.push((bb, new_stmts));
+                    }
+                }
+                for (bb, new_stmts) in pending_edits {
+                    body.replace_statements(&SourceInstruction::Terminator { bb }, new_stmts);
+                }
+                // Fold direct dereferences of single-assignment rewritten ref locals
+                // (`tmp = &mut acc; *tmp = val;` -> `acc = val;`) inside `loop_blocks` so CBMC's
+                // loop assigns inference directly sees the target local `acc`.
+                if !rewritten_ref_targets.is_empty() {
+                    let fold_place = |p: &mut Place| -> bool {
+                        if matches!(p.projection.first(), Some(ProjectionElem::Deref))
+                            && let Some(root_p) = rewritten_ref_targets.get(&p.local)
+                        {
+                            let mut new_proj = root_p.projection.clone();
+                            new_proj.extend_from_slice(&p.projection[1..]);
+                            p.local = root_p.local;
+                            p.projection = new_proj;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    let mut fold_edits: Vec<(BasicBlockIdx, Vec<Statement>)> = Vec::new();
+                    for &bb in &loop_blocks {
+                        let mut stmts = body.blocks()[bb].statements.clone();
+                        let mut did_fold = false;
+                        for stmt in &mut stmts {
+                            if let StatementKind::Assign(lhs, rv) = &mut stmt.kind {
+                                did_fold |= fold_place(lhs);
+                                match rv {
+                                    Rvalue::Use(Operand::Copy(p) | Operand::Move(p), _)
+                                    | Rvalue::Ref(_, _, p)
+                                    | Rvalue::Reborrow(_, _, p)
+                                    | Rvalue::AddressOf(_, p)
+                                    | Rvalue::CopyForDeref(p)
+                                    | Rvalue::Discriminant(p)
+                                    | Rvalue::Len(p) => {
+                                        did_fold |= fold_place(p);
+                                    }
+                                    Rvalue::BinaryOp(_, a, b)
+                                    | Rvalue::CheckedBinaryOp(_, a, b) => {
+                                        if let Operand::Copy(p) | Operand::Move(p) = a {
+                                            did_fold |= fold_place(p);
+                                        }
+                                        if let Operand::Copy(p) | Operand::Move(p) = b {
+                                            did_fold |= fold_place(p);
+                                        }
+                                    }
+                                    Rvalue::UnaryOp(_, a) | Rvalue::Cast(_, a, _) => {
+                                        if let Operand::Copy(p) | Operand::Move(p) = a {
+                                            did_fold |= fold_place(p);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if did_fold {
+                            fold_edits.push((bb, stmts));
+                        }
+                    }
+                    for (bb, stmts) in fold_edits {
+                        body.replace_statements(&SourceInstruction::Terminator { bb }, stmts);
+                    }
+                }
+                if !extra_keep_alive.is_empty() {
+                    for bb_i in 0..body.blocks().len() {
+                        let stmts = &body.blocks()[bb_i].statements;
+                        if stmts.iter().any(|s| {
+                            matches!(s.kind, StatementKind::StorageDead(l) if extra_keep_alive.contains(&l))
+                        }) {
+                            let filtered: Vec<_> = stmts
+                                .iter()
+                                .filter(|s| {
+                                    !matches!(s.kind, StatementKind::StorageDead(l) if extra_keep_alive.contains(&l))
+                                })
+                                .cloned()
+                                .collect();
+                            body.replace_statements(
+                                &SourceInstruction::Terminator { bb: bb_i },
+                                filtered,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Inspect the invariant closure's parameter types (arity 0, 1, or 2).
+            let inv_ty = body.locals()[inv_local].ty;
+            let internal_inv_ty = rustc_internal::internal(tcx, inv_ty);
+            let rustc_middle::ty::TyKind::Closure(_, closure_args) = internal_inv_ty.kind() else {
+                continue;
+            };
+            let sig = closure_args.as_closure().sig().skip_binder();
+            let rustc_middle::ty::TyKind::Tuple(param_tuple) = sig.inputs()[0].kind() else {
+                continue;
+            };
+            let param_tys: Vec<Ty> =
+                param_tuple.iter().map(|t| rustc_internal::stable(t)).collect();
+
+            // Helper: map any `&mut T` / `*mut T` local initialized outside the loop via
+            // `p = &mut orig` (or `p = Copy/Move(q)`) back to its root local `orig`, so mutating
+            // through `&mut self` inside `try_fold` / `extend_desugared` also tracks caller-side
+            // temporaries like `(0..n)` in `(0..n).try_for_each(...)` or `vector` in
+            // `SpecFromIterNested::from_iter`.
+            let inlined_set: HashSet<Local> = inlined_locals.iter().copied().collect();
+            let mut ref_origin: HashMap<Local, Local> = HashMap::new();
+            for (bb, block) in body.blocks().iter().enumerate() {
+                if loop_blocks.contains(&bb) {
+                    continue;
+                }
+                for stmt in &block.statements {
+                    if let StatementKind::Assign(lhs, rv) = &stmt.kind
+                        && lhs.projection.is_empty()
+                        && matches!(
+                            body.locals()[lhs.local].ty.kind(),
+                            TyKind::RigidTy(
+                                RigidTy::Ref(_, _, Mutability::Mut)
+                                    | RigidTy::RawPtr(_, Mutability::Mut)
+                            )
+                        )
+                    {
+                        match rv {
+                            Rvalue::Ref(_, BorrowKind::Mut { .. }, rhs)
+                            | Rvalue::Reborrow(_, Mutability::Mut, rhs)
+                            | Rvalue::AddressOf(RawPtrKind::Mut, rhs)
+                            | Rvalue::Use(Operand::Copy(rhs) | Operand::Move(rhs), _)
+                                if rhs.projection.is_empty() =>
+                            {
+                                ref_origin.entry(lhs.local).or_insert(rhs.local);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let resolve_origin = |mut l: Local| -> Local {
+                let mut seen = HashSet::new();
+                while seen.insert(l) {
+                    if let Some(&orig) = ref_origin.get(&l) {
+                        l = orig;
+                    } else {
+                        break;
+                    }
+                }
+                l
+            };
+
+            // Helper: collect locals written or mutably borrowed inside `loop_blocks` (including
+            // locals passed as `&mut T` arguments to calls inside `loop_blocks`).
+            let mut loop_written_locals: HashSet<Local> = HashSet::new();
+            for &bb in &loop_blocks {
+                let block = &body.blocks()[bb];
+                for stmt in &block.statements {
+                    if let StatementKind::Assign(lhs, rv) = &stmt.kind {
+                        loop_written_locals.insert(lhs.local);
+                        if lhs.projection.iter().any(|e| matches!(e, ProjectionElem::Deref)) {
+                            loop_written_locals.insert(resolve_origin(lhs.local));
+                        }
+                        if let Rvalue::Ref(_, BorrowKind::Mut { .. }, rhs)
+                        | Rvalue::Reborrow(_, Mutability::Mut, rhs)
+                        | Rvalue::AddressOf(RawPtrKind::Mut, rhs) = rv
+                        {
+                            loop_written_locals.insert(rhs.local);
+                            loop_written_locals.insert(resolve_origin(rhs.local));
+                        }
+                    }
+                }
+                if let TerminatorKind::Call { args, destination, .. } = &block.terminator.kind {
+                    loop_written_locals.insert(destination.local);
+                    for arg in args {
+                        if let Operand::Copy(p) | Operand::Move(p) = arg
+                            && p.projection.is_empty()
+                            && matches!(
+                                body.locals()[p.local].ty.kind(),
+                                TyKind::RigidTy(RigidTy::Ref(_, _, Mutability::Mut))
+                            )
+                        {
+                            loop_written_locals.insert(resolve_origin(p.local));
+                        }
+                    }
+                }
+            }
+
+            // Identify the iterator local passed to `Iterator::next(&mut iter)` in `loop_blocks`.
+            let iter_trait = tcx.get_diagnostic_item(sym::Iterator);
+            let mut iter_local: Option<Local> = None;
+            for &bb in &loop_blocks {
+                let block = &body.blocks()[bb];
+                if let TerminatorKind::Call { func, args, .. } = &block.terminator.kind
+                    && let Ok(fn_ty) = func.ty(body.locals())
+                    && let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind()
+                    && let def_id = rustc_internal::internal(tcx, def.def_id())
+                    && tcx.item_name(def_id).as_str() == "next"
+                    && (iter_trait.is_none() || tcx.trait_of_assoc(def_id) == iter_trait)
+                    && let Some(Operand::Copy(arg_p) | Operand::Move(arg_p)) = args.first()
+                    && arg_p.projection.is_empty()
+                {
+                    let ref_l = arg_p.local;
+                    let base = block
+                        .statements
+                        .iter()
+                        .rev()
+                        .find_map(|s| match &s.kind {
+                            StatementKind::Assign(lhs, Rvalue::Ref(_, _, rhs))
+                                if lhs.local == ref_l && rhs.projection.is_empty() =>
+                            {
+                                Some(rhs.local)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(ref_l);
+                    iter_local = Some(base);
+                    break;
+                }
+            }
+
+            // Helper to match an inlined local against an expected `&T` closure parameter type.
+            let find_local_matching_ref_ty = |ref_ty: Ty,
+                                              exclude: Option<Local>,
+                                              body: &MutableBody|
+             -> Option<(Local, Ty, bool)> {
+                let TyKind::RigidTy(RigidTy::Ref(_, pointee, _)) = ref_ty.kind() else {
+                    return None;
+                };
+                // Prefer an inlined local written/borrowed in the loop and defined before the loop.
+                let inlined_set: HashSet<Local> = inlined_locals.iter().copied().collect();
+                let mut candidates = Vec::new();
+                for &l in &inlined_locals {
+                    if Some(l) == exclude {
+                        continue;
+                    }
+                    let lty = body.locals()[l].ty;
+                    if lty == pointee {
+                        candidates.push((l, false));
+                    } else if let TyKind::RigidTy(RigidTy::Ref(_, inner, Mutability::Mut)) =
+                        lty.kind()
+                        && inner == pointee
+                    {
+                        candidates.push((l, true));
+                    }
+                }
+                // Prefer a candidate that is written in the loop and used/defined outside the loop body.
+                let defined_before_loop: HashSet<Local> = body
+                    .blocks()
+                    .iter()
+                    .enumerate()
+                    .filter(|(bb, _)| !loop_blocks.contains(bb))
+                    .flat_map(|(_, b)| {
+                        b.statements.iter().filter_map(|s| match &s.kind {
+                            StatementKind::Assign(p, _) if inlined_set.contains(&p.local) => {
+                                Some(p.local)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|(l, _)| {
+                        defined_before_loop.contains(l) && loop_written_locals.contains(l)
+                    })
+                    .or_else(|| {
+                        candidates.iter().copied().find(|(l, _)| defined_before_loop.contains(l))
+                    })
+                    .or_else(|| candidates.first().copied())
+                    .map(|(l, is_mut_ref)| (l, pointee, is_mut_ref))
+            };
+
+            // Order `SwitchInt` branches inside `loop_blocks` so exit targets precede in-loop
+            // targets. Because codegen emits blocks in reverse postorder (`postorder(...).rev()`),
+            // visiting exit branches first in postorder places all loop blocks contiguously before
+            // the exit/return blocks (and their `DEAD` instructions) in the emitted GOTO program.
+            let mut switch_edits: Vec<(BasicBlockIdx, Terminator)> = Vec::new();
+            for &bb in &loop_blocks {
+                if let TerminatorKind::SwitchInt { discr, targets } =
+                    &body.blocks()[bb].terminator.kind
+                {
+                    let orig_branches: Vec<_> = targets.branches().collect();
+                    let mut sorted_branches = orig_branches.clone();
+                    sorted_branches.sort_by_key(|&(_, target)| loop_blocks.contains(&target));
+                    if sorted_branches != orig_branches {
+                        let mut term = body.blocks()[bb].terminator.clone();
+                        term.kind = TerminatorKind::SwitchInt {
+                            discr: discr.clone(),
+                            targets: SwitchTargets::new(sorted_branches, targets.otherwise()),
+                        };
+                        switch_edits.push((bb, term));
+                    }
+                }
+            }
+            for (bb, term) in switch_edits {
+                body.replace_terminator(&SourceInstruction::Terminator { bb }, term);
+            }
+
+            // Build `preheader_bb` (executed once on loop entry, before `loop_head`) to compute
+            // `&inv_local`, optional `&acc_local`, and optional `&iter_local`, and `latch_bb`
+            // (empty statements + call to `run_callee_loop_contract_{0,1,2}`) as the loop back-edge.
+            let region = Region { kind: RegionKind::ReErased };
+            let mut preheader_stmts = Vec::new();
+            let make_shared_ref = |body: &mut MutableBody,
+                                   stmts: &mut Vec<Statement>,
+                                   local: Local,
+                                   pointee: Ty,
+                                   is_mut_ref: bool|
+             -> Operand {
+                let ref_ty = Ty::new_ref(region.clone(), pointee, Mutability::Not);
+                let ref_local = body.new_local(ref_ty, reg_span, Mutability::Not);
+                let target_place = if is_mut_ref {
+                    Place { local, projection: vec![ProjectionElem::Deref] }
+                } else {
+                    Place::from(local)
+                };
+                stmts.push(Statement {
+                    kind: StatementKind::Assign(
+                        Place::from(ref_local),
+                        Rvalue::Ref(region.clone(), BorrowKind::Shared, target_place),
+                    ),
+                    source_info: synthetic_source_info(reg_span),
+                });
+                Operand::Copy(Place::from(ref_local))
+            };
+
+            let inv_ref_op = make_shared_ref(body, &mut preheader_stmts, inv_local, inv_ty, false);
+
+            let (register_instance, call_args) = match param_tys.len() {
+                0 => {
+                    let fn_def = self.run_callee_contract_0.unwrap();
+                    let inst =
+                        Instance::resolve(fn_def, &GenericArgs(vec![GenericArgKind::Type(inv_ty)]))
+                            .unwrap();
+                    (inst, vec![inv_ref_op])
+                }
+                1 => {
+                    let Some((acc_l, acc_ty, acc_is_ref)) =
+                        find_local_matching_ref_ty(param_tys[0], None, body)
+                    else {
+                        tcx.dcx().span_err(
+                            rustc_internal::internal(tcx, reg_span),
+                            "call-site `#[kani::loop_invariant]` could not match its parameter to \
+                             a loop state variable in the callee",
+                        );
+                        continue;
+                    };
+                    let acc_op =
+                        make_shared_ref(body, &mut preheader_stmts, acc_l, acc_ty, acc_is_ref);
+                    let fn_def = self.run_callee_contract_1.unwrap();
+                    let inst = Instance::resolve(
+                        fn_def,
+                        &GenericArgs(vec![
+                            GenericArgKind::Type(inv_ty),
+                            GenericArgKind::Type(acc_ty),
+                        ]),
+                    )
+                    .unwrap();
+                    (inst, vec![inv_ref_op, acc_op])
+                }
+                2 => {
+                    let iter_match = iter_local
+                        .and_then(|il| {
+                            let TyKind::RigidTy(RigidTy::Ref(_, pointee, _)) = param_tys[1].kind()
+                            else {
+                                return None;
+                            };
+                            let lty = body.locals()[il].ty;
+                            if lty == pointee {
+                                Some((il, pointee, false))
+                            } else if let TyKind::RigidTy(RigidTy::Ref(_, inner, Mutability::Mut)) =
+                                lty.kind()
+                                && inner == pointee
+                            {
+                                Some((il, pointee, true))
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| find_local_matching_ref_ty(param_tys[1], None, body));
+                    let Some((it_l, it_ty, it_is_ref)) = iter_match else {
+                        tcx.dcx().span_err(
+                            rustc_internal::internal(tcx, reg_span),
+                            "call-site `#[kani::loop_invariant]` could not match its second \
+                             parameter to the iterator in the callee loop",
+                        );
+                        continue;
+                    };
+                    let Some((acc_l, acc_ty, acc_is_ref)) =
+                        find_local_matching_ref_ty(param_tys[0], Some(it_l), body)
+                    else {
+                        tcx.dcx().span_err(
+                            rustc_internal::internal(tcx, reg_span),
+                            "call-site `#[kani::loop_invariant]` could not match its first \
+                             parameter to the accumulator in the callee loop",
+                        );
+                        continue;
+                    };
+                    let acc_op =
+                        make_shared_ref(body, &mut preheader_stmts, acc_l, acc_ty, acc_is_ref);
+                    let it_op = make_shared_ref(body, &mut preheader_stmts, it_l, it_ty, it_is_ref);
+                    let fn_def = self.run_callee_contract_2.unwrap();
+                    let inst = Instance::resolve(
+                        fn_def,
+                        &GenericArgs(vec![
+                            GenericArgKind::Type(inv_ty),
+                            GenericArgKind::Type(acc_ty),
+                            GenericArgKind::Type(it_ty),
+                        ]),
+                    )
+                    .unwrap();
+                    (inst, vec![inv_ref_op, acc_op, it_op])
+                }
+                _ => continue,
+            };
+
+            let preheader_bb = body.push_raw_bb(BasicBlock {
+                statements: preheader_stmts,
+                terminator: Terminator {
+                    kind: TerminatorKind::Goto { target: loop_head },
+                    source_info: synthetic_source_info(reg_span),
+                },
+            });
+
+            // Redirect every non-loop incoming edge `pred -> loop_head` through `preheader_bb`.
+            for bb_i in 0..preheader_bb {
+                if loop_blocks.contains(&bb_i) {
+                    continue;
+                }
+                if body.blocks()[bb_i].terminator.successors().contains(&loop_head) {
+                    let mut term = body.blocks()[bb_i].terminator.clone();
+                    redirect_edge(&mut term, loop_head, preheader_bb);
+                    body.replace_terminator(&SourceInstruction::Terminator { bb: bb_i }, term);
+                }
+            }
+
+            let ret_local = body.new_local(Ty::bool_ty(), reg_span, Mutability::Mut);
+            let fn_const = MirConst::try_new_zero_sized(register_instance.ty()).unwrap();
+            let latch_bb = body.push_raw_bb(BasicBlock {
+                statements: Vec::new(),
+                terminator: Terminator {
+                    kind: TerminatorKind::Call {
+                        func: Operand::Constant(ConstOperand {
+                            span: reg_span,
+                            user_ty: None,
+                            const_: fn_const,
+                        }),
+                        args: call_args,
+                        destination: Place::from(ret_local),
+                        target: Some(loop_head),
+                        unwind: UnwindAction::Continue,
+                    },
+                    source_info: synthetic_source_info(reg_span),
+                },
+            });
+
+            // Redirect every back-edge `latch -> loop_head` to `latch_bb`.
+            for latch in latches {
+                let mut term = body.blocks()[latch].terminator.clone();
+                redirect_edge(&mut term, loop_head, latch_bb);
+                body.replace_terminator(&SourceInstruction::Terminator { bb: latch }, term);
+            }
+
+            // Wire explicit `loop_modifies` and append modified loop-carried / exit-live inlined
+            // locals (and any caller-side receiver/iterator local mutably borrowed by the inlined
+            // combinator call, e.g. `(0..n)` in `(0..n).try_for_each(...)`).
+            if let Some(m_local) = modifies_local {
+                self.loop_modifies_bindings.push((m_local, register_instance));
+
+                let mut used_outside: HashSet<Local> = HashSet::new();
+                for (bb, block) in body.blocks().iter().enumerate() {
+                    if loop_blocks.contains(&bb) {
+                        continue;
+                    }
+                    for stmt in &block.statements {
+                        match &stmt.kind {
+                            StatementKind::Assign(p, rv) => {
+                                used_outside.insert(p.local);
+                                if let Rvalue::Ref(_, _, rhs)
+                                | Rvalue::Reborrow(_, _, rhs)
+                                | Rvalue::AddressOf(_, rhs)
+                                | Rvalue::CopyForDeref(rhs)
+                                | Rvalue::Discriminant(rhs)
+                                | Rvalue::Len(rhs) = rv
+                                {
+                                    used_outside.insert(rhs.local);
+                                }
+                                if let Rvalue::Use(Operand::Copy(rhs) | Operand::Move(rhs), _) = rv
+                                {
+                                    used_outside.insert(rhs.local);
+                                }
+                                if let Rvalue::Aggregate(_, ops) = rv {
+                                    for op in ops {
+                                        if let Operand::Copy(p) | Operand::Move(p) = op {
+                                            used_outside.insert(p.local);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    match &block.terminator.kind {
+                        TerminatorKind::Call { args, destination, .. } => {
+                            used_outside.insert(destination.local);
+                            for arg in args {
+                                if let Operand::Copy(p) | Operand::Move(p) = arg {
+                                    used_outside.insert(p.local);
+                                }
+                            }
+                        }
+                        TerminatorKind::SwitchInt {
+                            discr: Operand::Copy(p) | Operand::Move(p),
+                            ..
+                        }
+                        | TerminatorKind::Drop { place: p, .. } => {
+                            used_outside.insert(p.local);
+                        }
+                        _ => {}
+                    }
+                }
+                let mut candidates: Vec<Local> = inlined_locals.clone();
+                // Also include root locals of `&mut` references passed into the inlined chain
+                // (e.g., `&mut (0..n)` in `try_for_each`).
+                for &l in &inlined_locals {
+                    if matches!(
+                        body.locals()[l].ty.kind(),
+                        TyKind::RigidTy(RigidTy::Ref(_, _, Mutability::Mut))
+                    ) {
+                        let orig = resolve_origin(l);
+                        if !inlined_set.contains(&orig) {
+                            candidates.push(orig);
+                        }
+                    }
+                }
+                let mut gen_locals: Vec<Local> = candidates
+                    .into_iter()
+                    .filter(|l| {
+                        !immut_closures.contains(l)
+                            && used_outside.contains(l)
+                            && loop_written_locals.contains(l)
+                            && body.locals()[*l].ty.layout().is_ok_and(|lay| {
+                                !lay.shape().is_sized() || lay.shape().size.bytes() > 0
+                            })
+                    })
+                    .collect();
+                gen_locals.sort_unstable();
+                gen_locals.dedup();
+                if !gen_locals.is_empty() {
+                    self.generated_loop_modifies.push((register_instance, gen_locals));
+                }
+            }
+
+            changed = true;
+        }
+        changed
     }
 }
