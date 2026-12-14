@@ -2,4 +2,4 @@ Status: FAILURE\
 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`"
 
 Verification failed for - place_mention_through_uninit_pointer
-Complete - 1 successfully verified harnesses, 1 failures, 2 total.
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

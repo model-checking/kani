@@ -26,3 +26,13 @@ fn place_mention_through_init_pointer() {
         let _ = *p;
     }
 }
+
+/// `let _ = *p;` reads the initialized pointer `p`, not the uninitialized byte it points to.
+#[kani::proof]
+fn place_mention_of_uninit_pointee() {
+    let x = MaybeUninit::<u8>::uninit();
+    let p = x.as_ptr();
+    unsafe {
+        let _ = *p;
+    }
+}
