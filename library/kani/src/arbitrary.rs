@@ -180,7 +180,7 @@ pub fn any_slice_ref_unbounded<T>() -> &'static [T] {
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
-    slice_validity_assume::<T>(ptr, len);
+    slice_validity_assume::<T>(ptr as *const T, len);
     unsafe { std::slice::from_raw_parts(ptr as *const T, len) }
 }
 
@@ -205,7 +205,7 @@ pub fn any_slice_mut_unbounded<T>() -> &'static mut [T] {
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
-    slice_validity_assume::<T>(ptr, len);
+    slice_validity_assume::<T>(ptr as *const T, len);
     unsafe { std::slice::from_raw_parts_mut(ptr as *mut T, len) }
 }
 
@@ -239,18 +239,18 @@ pub fn any_vec_unbounded<T>() -> Vec<T> {
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
-    slice_validity_assume::<T>(ptr, len);
+    slice_validity_assume::<T>(ptr as *const T, len);
     unsafe { Vec::from_raw_parts(ptr as *mut T, len, len.max(1)) }
 }
 
 /// Compiler hook (c.f. `KaniHook::SliceValidityAssume`): assume that every element of the
 /// `len`-element `T`-array at `ptr` has raw bits within `T`'s layout niche. Lowered directly
-/// to a quantified goto assumption; a no-op when `T` has no niche. The default body is
-/// unreachable: calls are always intercepted during code generation.
+/// to a quantified goto assumption; a no-op when `T` has no niche. The uninit-checks pass also
+/// treats this hook as initializing the `len` elements at `ptr`. The default body is unreachable:
+/// calls are always intercepted during code generation.
 #[kanitool::fn_marker = "SliceValidityAssumeHook"]
 #[inline(never)]
-#[doc(hidden)]
-pub fn slice_validity_assume<T>(_ptr: *const u8, _len: usize) {
+fn slice_validity_assume<T>(_ptr: *const T, _len: usize) {
     #[cfg(not(kani))]
     unreachable!("kani::slice_validity_assume is a verification-only hook");
 }

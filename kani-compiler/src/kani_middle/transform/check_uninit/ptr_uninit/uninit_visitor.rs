@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use rustc_middle::ty::TyCtxt;
-use rustc_public::{CrateDefType, rustc_internal};
+use rustc_public::{CrateDef, CrateDefType, rustc_internal};
 use rustc_public::{
     mir::{
         AggregateKind, BorrowKind, CastKind, Local, LocalDecl, MirVisitor, NonDivergingIntrinsic,
@@ -32,13 +32,15 @@ use rustc_public::{
         mono::{Instance, InstanceKind},
         visit::{Location, PlaceContext},
     },
-    ty::{AdtKind, ConstantKind, RigidTy, Ty, TyConstKind, TyKind},
+    ty::{AdtKind, ConstantKind, FnDef, RigidTy, Ty, TyConstKind, TyKind},
 };
 use std::collections::HashSet;
 
 pub struct CheckUninitVisitor<'tcx> {
     tcx: TyCtxt<'tcx>,
     instance: Instance,
+    /// `DefId` of Kani's own `slice_validity_assume` hook, if present in this crate graph.
+    slice_validity_assume_def: Option<FnDef>,
     locals: Vec<LocalDecl>,
     /// Locals that only ever hold a pointer read out of a `Box` (see `box_pointer_locals`).
     box_pointers: HashSet<Local>,
@@ -111,10 +113,15 @@ impl TargetFinder for CheckUninitVisitor<'_> {
 }
 
 impl<'tcx> CheckUninitVisitor<'tcx> {
-    pub fn new(tcx: TyCtxt<'tcx>, instance: Instance) -> Self {
+    pub fn new(
+        tcx: TyCtxt<'tcx>,
+        instance: Instance,
+        slice_validity_assume_def: Option<FnDef>,
+    ) -> Self {
         Self {
             tcx,
             instance,
+            slice_validity_assume_def,
             locals: vec![],
             box_pointers: HashSet::new(),
             targets: vec![],
@@ -830,6 +837,19 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                 }
                                 _ => {}
                             }
+                        } else if self
+                            .slice_validity_assume_def
+                            .is_some_and(|def| def.def_id() == instance.def.def_id())
+                        {
+                            // Unbounded slice/Vec generators allocate raw storage via `alloc` and
+                            // establish `len` initialized, valid nondeterministic `T` elements
+                            // through this hook.
+                            self.push_target(MemoryInitOp::SetSliceChunk {
+                                operand: args[0].clone(),
+                                count: args[1].clone(),
+                                value: true,
+                                position: InsertPosition::After,
+                            });
                         } else {
                             self.instrument_call_with_body(&instance, args, destination);
                         }

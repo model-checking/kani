@@ -6,7 +6,7 @@
 
 use crate::args::ExtraChecks;
 use crate::kani_middle::attributes::attrs_by_path;
-use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic, KaniModel};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::{
     TransformPass, TransformationType,
     body::{CheckType, InsertPosition, MutableBody, SourceInstruction},
@@ -65,13 +65,15 @@ impl TransformPass for UninitPass {
         }
 
         // Call a helper that performs the actual instrumentation.
+        let slice_validity_assume_def =
+            self.mem_init_fn_cache.get(&KaniFunction::Hook(KaniHook::SliceValidityAssume)).copied();
         let (instrumentation_added, body) = UninitInstrumenter::run(
             new_body.into(),
             instance,
             self.safety_check_type.clone(),
             self.unsupported_check_type.clone(),
             &mut self.mem_init_fn_cache,
-            CheckUninitVisitor::new(tcx, instance),
+            CheckUninitVisitor::new(tcx, instance, slice_validity_assume_def),
         );
 
         (changed || instrumentation_added, body)
