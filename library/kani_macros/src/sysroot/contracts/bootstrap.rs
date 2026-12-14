@@ -144,17 +144,20 @@ impl<'a> ContractConditionsHandler<'a> {
         // The check and replace closures below contain the function's body and its contract
         // clauses. The tracker is declared in a block of its own, so that this code cannot name
         // it: a user item of the same name (a `static mut REENTRY` of the crate, say) stays the
-        // user's, instead of being shadowed by the tracker inside the closures. The closures'
-        // dispatch reaches the tracker through a pointer bound with mixed-site hygiene, which
-        // user code cannot name either.
-        let tracker = Ident::new("kani_recursion_tracker", Span::mixed_site());
+        // user's, instead of being shadowed by the tracker inside the closures. The dispatch
+        // reaches the tracker through a pointer bound with definition-site hygiene: user code
+        // cannot name the binding, and no user item can collide with it either (with call-site or
+        // mixed-site hygiene, a user static of that name makes the `let` fail to compile, and a
+        // user constant makes it a constant pattern, for every function with a contract, since
+        // this closure is always generated).
+        let tracker = Ident::new("kani_recursion_tracker", proc_macro::Span::def_site().into());
 
         quote!(
             #[kanitool::is_contract_generated(recursion_check)]
             #[allow(dead_code, unused_variables, unused_mut)]
             let mut #recursion_ident = kani_force_fn_once(|| #output
             {
-                let #tracker: *mut bool = {
+                let #tracker = {
                     #[kanitool::recursion_tracker]
                     static mut REENTRY: bool = false;
                     &raw mut REENTRY

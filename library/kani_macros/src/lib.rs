@@ -7,9 +7,10 @@
 // downstream crates to enable these features as well.
 // So we have to enable this on the commandline (see kani-rustc) with:
 //   RUSTFLAGS="-Zcrate-attr=feature(register_tool) -Zcrate-attr=register_tool(kanitool)"
-// Only the `sysroot` module uses these, and it is `#[cfg(kani_sysroot)]`, so declaring them
-// unconditionally makes the ordinary build trip `unused_features`.
-#![cfg_attr(kani_sysroot, feature(proc_macro_diagnostic))]
+// Only the `sysroot` module uses these (`proc_macro_def_site` gives the contracts' recursion
+// tracker a binding that no user item can collide with), and it is `#[cfg(kani_sysroot)]`, so
+// declaring them unconditionally makes the ordinary build trip `unused_features`.
+#![cfg_attr(kani_sysroot, feature(proc_macro_diagnostic, proc_macro_def_site))]
 mod derive;
 mod derive_bounded;
 

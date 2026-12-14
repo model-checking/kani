@@ -99,7 +99,7 @@
 //!
 //! ```ignored
 //! let __kani_recursion_check_func = || {
-//!     let kani_recursion_tracker: *mut bool = {
+//!     let kani_recursion_tracker = {
 //!         static mut REENTRY: bool = false;
 //!         &raw mut REENTRY
 //!     };
@@ -118,8 +118,9 @@
 //! ```
 //!
 //! The tracker is declared in a block of its own, and `kani_recursion_tracker` is bound with
-//! mixed-site hygiene, so that the function's body and its contract clauses, which the check and
-//! replace closures contain, can name neither: a user item named `REENTRY` is not shadowed there.
+//! definition-site hygiene, so that the function's body and its contract clauses, which the check
+//! and replace closures contain, can name neither (a user item named `REENTRY` is not shadowed
+//! there), and no user item can collide with the binding.
 //!
 //! We register this closure as `#[kanitool::recursion_check = "__kani_recursion_..."]`.
 //!
@@ -189,7 +190,7 @@
 //!             #[kanitool::is_contract_generated(recursion_check)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
 //!             let mut __kani_recursion_check_div = kani_force_fn_once(|| -> u32 {
-//!                 let kani_recursion_tracker: *mut bool = {
+//!                 let kani_recursion_tracker = {
 //!                     #[kanitool::recursion_tracker]
 //!                     static mut REENTRY: bool = false;
 //!                     &raw mut REENTRY
@@ -362,7 +363,7 @@
 //!             #[kanitool::is_contract_generated(recursion_check)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
 //!             let mut __kani_recursion_check_modify = kani_force_fn_once(|| {
-//!                 let kani_recursion_tracker: *mut bool = {
+//!                 let kani_recursion_tracker = {
 //!                     #[kanitool::recursion_tracker]
 //!                     static mut REENTRY: bool = false;
 //!                     &raw mut REENTRY
