@@ -332,12 +332,13 @@ can instead be generated through `BoundedArbitrary` with `--bounded-arguments`.
 
 ##### Primitive slices and Vec
 
-Direct `&[T]`, `&mut [T]` and `Vec<T>` arguments are generated without a length bound when
-`T` is a primitive integer or floating-point type, for example `u8`, `i32` or `f64`. Each
-argument uses a fresh allocation with nondeterministic length and contents. The length is
-restricted only by Rust's allocation-size requirements. Mutable slices have exclusive
-backing storage; the generated `Vec` uses the global allocator and a capacity of
-`len.max(1)`.
+Direct `&[T]`, `&mut [T]` and `Vec<T>` arguments are generated without a user-configured
+length bound when `T` is a primitive integer or floating-point type, for example `u8`, `i32`
+or `f64`. Each argument uses a fresh allocation with nondeterministic length and contents. The
+byte length is restricted by Rust's allocation-size requirements (`isize::MAX`) and CBMC's
+maximum allocation size (`2^(pointer_width - object_bits - 1)`, or 2^47 bytes by default on
+64-bit targets with 16 object bits). Mutable slices have exclusive backing storage; the
+generated `Vec` uses the global allocator and a capacity of `len.max(1)`.
 
 These models require allocation support. They are enabled by default, do not add a
 "(bounded)" marker, and take precedence over bounded generation even when

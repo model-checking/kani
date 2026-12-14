@@ -250,6 +250,8 @@ pub enum KaniHook {
     InitContracts,
     #[strum(serialize = "IsAllocatedHook")]
     IsAllocated,
+    #[strum(serialize = "MaxAllocationSizeHook")]
+    MaxAllocationSize,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]
@@ -294,11 +296,11 @@ impl KaniModel {
 }
 
 impl KaniHook {
-    /// Whether this hook may legitimately be absent. `SliceValidityAssume` is only defined in the
-    /// `kani` library, not in `core::kani` (the `no_core` flow used by `kani verify-std`), and it
-    /// is not monomorphized into every crate that is compiled.
+    /// Whether this hook may legitimately be absent. `MaxAllocationSize` and `SliceValidityAssume`
+    /// are only defined in the `kani` library, not in `core::kani` (the `no_core` flow used by
+    /// `kani verify-std`), and they are not monomorphized into every crate that is compiled.
     pub fn is_optional(&self) -> bool {
-        matches!(self, KaniHook::SliceValidityAssume)
+        matches!(self, KaniHook::MaxAllocationSize | KaniHook::SliceValidityAssume)
     }
 }
 
