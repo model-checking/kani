@@ -99,20 +99,27 @@
 //!
 //! ```ignored
 //! let __kani_recursion_check_func = || {
-//!     static mut REENTRY: bool = false;
+//!     let kani_recursion_tracker: *mut bool = {
+//!         static mut REENTRY: bool = false;
+//!         &raw mut REENTRY
+//!     };
 //!
-//!     if unsafe { REENTRY } {
+//!     if unsafe { *kani_recursion_tracker } {
 //!         let __kani_replace_func = || { /* replace body */ }
 //!         __kani_replace_func()
 //!     } else {
-//!         unsafe { reentry = true };
+//!         unsafe { *kani_recursion_tracker = true };
 //!         let __kani_check_func = || { /* check body */ }
 //!         let result_kani_internal = __kani_check_func();
-//!         unsafe { reentry = false };
+//!         unsafe { *kani_recursion_tracker = false };
 //!         result_kani_internal
 //!     }
 //! };
 //! ```
+//!
+//! The tracker is declared in a block of its own, and `kani_recursion_tracker` is bound with
+//! mixed-site hygiene, so that the function's body and its contract clauses, which the check and
+//! replace closures contain, can name neither: a user item named `REENTRY` is not shadowed there.
 //!
 //! We register this closure as `#[kanitool::recursion_check = "__kani_recursion_..."]`.
 //!
@@ -182,9 +189,12 @@
 //!             #[kanitool::is_contract_generated(recursion_check)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
 //!             let mut __kani_recursion_check_div = kani_force_fn_once(|| -> u32 {
-//!                 #[kanitool::recursion_tracker]
-//!                 static mut REENTRY: bool = false;
-//!                 if unsafe { REENTRY } {
+//!                 let kani_recursion_tracker: *mut bool = {
+//!                     #[kanitool::recursion_tracker]
+//!                     static mut REENTRY: bool = false;
+//!                     &raw mut REENTRY
+//!                 };
+//!                 if unsafe { *kani_recursion_tracker } {
 //!                     #[kanitool::is_contract_generated(replace)]
 //!                     #[allow(dead_code, unused_variables, unused_mut)]
 //!                     let mut __kani_replace_div = kani_force_fn_once(|| -> u32 {
@@ -200,7 +210,7 @@
 //!                     });
 //!                     __kani_replace_div()
 //!                 } else {
-//!                     unsafe { REENTRY = true };
+//!                     unsafe { *kani_recursion_tracker = true };
 //!                     #[kanitool::is_contract_generated(check)]
 //!                     #[allow(dead_code, unused_variables, unused_mut)]
 //!                     let mut __kani_check_div = kani_force_fn_once(|| -> u32 {
@@ -223,7 +233,7 @@
 //!                         result_kani_internal
 //!                     });
 //!                     let result_kani_internal = __kani_check_div();
-//!                     unsafe { REENTRY = false };
+//!                     unsafe { *kani_recursion_tracker = false };
 //!                     result_kani_internal
 //!                 }
 //!             });
@@ -352,9 +362,12 @@
 //!             #[kanitool::is_contract_generated(recursion_check)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
 //!             let mut __kani_recursion_check_modify = kani_force_fn_once(|| {
-//!                 #[kanitool::recursion_tracker]
-//!                 static mut REENTRY: bool = false;
-//!                 if unsafe { REENTRY } {
+//!                 let kani_recursion_tracker: *mut bool = {
+//!                     #[kanitool::recursion_tracker]
+//!                     static mut REENTRY: bool = false;
+//!                     &raw mut REENTRY
+//!                 };
+//!                 if unsafe { *kani_recursion_tracker } {
 //!                     #[kanitool::is_contract_generated(replace)]
 //!                     #[allow(dead_code, unused_variables, unused_mut)]
 //!                     let mut __kani_replace_modify = kani_force_fn_once(|| {
@@ -380,7 +393,7 @@
 //!                     });
 //!                     __kani_replace_modify()
 //!                 } else {
-//!                     unsafe { REENTRY = true };
+//!                     unsafe { *kani_recursion_tracker = true };
 //!                     #[kanitool::is_contract_generated(check)]
 //!                     #[allow(dead_code, unused_variables, unused_mut)]
 //!                     let mut __kani_check_modify = kani_force_fn_once(|| {
@@ -412,7 +425,7 @@
 //!                         result_kani_internal
 //!                     });
 //!                     let result_kani_internal = __kani_check_modify();
-//!                     unsafe { REENTRY = false };
+//!                     unsafe { *kani_recursion_tracker = false };
 //!                     result_kani_internal
 //!                 }
 //!             });
