@@ -179,7 +179,7 @@ shortcut is off where a panic need not be a failure, or where bodies are replace
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's functions are plain Rust in
 macros that a Verus crate (`library/kani_core/verus`) also expands, so the proof is about the code
-Kani compiles. Verus 0.2026.10.04 verifies 2170 obligations with no errors, and 2180 with
+Kani compiles. Verus 0.2026.10.04 verifies 2206 obligations with no errors, and 2216 with
 `--cfg watched_annot`, which adds the completeness theorems for the mask code's own runs;
 nothing is assumed or admitted. The specification is Tree Borrows' semantics at one location,
 transcribed from Miri: the trees of tags of the allocation and of the references created from
@@ -245,10 +245,12 @@ from an integer fail as unsupported.
 The Verus proof shows that when the check at the end of an iteration passes, the state there is
 one the head allows, and that Kani's check then catches every violation of the program's unrolled
 run, for several and nested loops and any number of exposure slots, in runs without pointers
-created from integers. The theorems follow the arbitrary iteration from the state before the loop
-and leave CBMC's first iteration out: they take as given, unproved, that the first iteration
-reports a violation or reaches the arbitrary one, and that the havoc can give the arbitrary
-iteration the values the unrolled run has at the head it stands for.
+created from integers. Without exposure slots, which Kani uses when no reachable function creates
+a pointer from an integer, the theorems also cover CBMC's first iteration: it ends in a report or
+reaches the arbitrary one. They take as given, unproved, that the havoc can give the arbitrary
+iteration the values the unrolled run has at the head it stands for, that the arbitrary
+iteration's roots agree with the first one's at the slots filled before the loop, and, with
+exposure slots, that the first iteration ends in a report or reaches the arbitrary one.
 
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
 harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
@@ -323,8 +325,7 @@ The gaps behind the 82 "cannot check" results, in user terms (a program can hit 
 
 **verify-rust-std challenges.** The challenges' existing harnesses on verify-rust-std
 `f94155ef298`, with their CI flags, 900 s and 13 GB per CBMC run, and 30 GB for the harnesses
-that ran out of memory, on the branch at `c156d5422`, before the changes to loop roots, to the
-call buffer's cost and to exposures after loop heads. CBMC also had the open shadow-memory fix
+that ran out of memory, on the branch at `c156d5422`. CBMC also had the open shadow-memory fix
 [diffblue/cbmc#9718](https://github.com/diffblue/cbmc/pull/9718). Kani's library now implements
 `kani::Arbitrary` for `Duration`, `Saturating` and `Wrapping`, which verify-rust-std also does,
 so these runs remove its copies (its `Duration` one becomes a function its harnesses call).
@@ -343,7 +344,9 @@ No harness reports an aliasing violation. Most "cannot check" results are shared
 `UnsafeCell` bytes the checks cannot locate (Ch6: 37; Ch14: all 68, in `should_panic` harnesses,
 where the checks follow the expected panic) and pointers of unknown origin (Ch6: 15). "Out of
 memory" includes one Ch13 harness whose contract instrumentation ran out of memory before CBMC
-started.
+started. Since `c156d5422`, only Ch6 was rerun: with the changes to large unions and to the
+contract instrumentation, its two timeouts fail as "cannot check" in seconds (42 verified, 54
+cannot check).
 
 ## Rationale and alternatives
 
@@ -420,7 +423,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 93,000 lines: 17,000 of code, 12,600 of tests and 63,600 of Verus proof. It
+The branch adds about 96,000 lines: 17,300 of code, 12,700 of tests and 65,700 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -428,7 +431,7 @@ would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (417 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (423 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -439,14 +442,15 @@ would land as a series of PRs, each reviewable and testable on its own:
 ## Out of scope / Future Improvements
 
 - What fails closed today: the tags of pointers copied by memory intrinsics or atomic stores, or
-  transmuted inside values that hold several pointers; the `UnsafeCell` layout of unsized values;
-  and pointers created from integers into an allocation with more exposed tags than exposure slots,
-  or with more than 13 trees, or after a loop-contract head and an exposure the slots cannot
-  follow.
+  transmuted inside values that hold several pointers; every tag stored in memory after a write of
+  more than 64 bytes, or a copy, into a local whose first byte is in a union or an enum with
+  several variants of more than 1 KiB; the `UnsafeCell` layout of unsized values; and pointers
+  created from integers into an allocation with more exposed tags than exposure slots, or with
+  more than 13 trees, or after a loop-contract head and an exposure the slots cannot follow.
 - Contract clauses for a function's effects on the borrow state, so that calls replaced by a
   contract can be checked: being explored, to be proposed separately.
-- The proof of loops with contracts for CBMC's first iteration, and for pointers created from
-  integers.
+- The proof of loops with contracts for CBMC's first iteration with exposure slots, and for
+  pointers created from integers.
 - Predicates for loop invariants and contracts such as `can_read(r)` or `can_write(r)`, for loops
   where the automatic invariant is too coarse. Permissions only move one way, so "at least this
   permission" facts survive induction.
