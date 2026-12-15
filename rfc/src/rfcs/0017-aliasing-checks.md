@@ -179,7 +179,7 @@ shortcut is off where a panic need not be a failure, or where bodies are replace
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's functions are plain Rust in
 macros that a Verus crate (`library/kani_core/verus`) also expands, so the proof is about the code
-Kani compiles. Verus 0.2026.10.04 verifies 1966 obligations with no errors, and 1976 with
+Kani compiles. Verus 0.2026.10.04 verifies 2170 obligations with no errors, and 2180 with
 `--cfg watched_annot`, which adds the completeness theorems for the mask code's own runs;
 nothing is assumed or admitted. The specification is Tree Borrows' semantics at one location,
 transcribed from Miri: the trees of tags of the allocation and of the references created from
@@ -195,12 +195,14 @@ a function's arguments protect and a protector ends only at the function's retur
 compiler's hint of which pointers may be created from integers. Verus isn't needed to build or use
 Kani; #5120 adds a CI job that runs the proof.
 
-**Loop contracts.** A loop contract replaces the loop with one arbitrary iteration: CBMC havocs
-what the loop may write, assumes the invariant, runs the body once and checks the invariant again.
-The borrow state is part of the program state, so the instrumentation must say which borrow states
-an arbitrary iteration can start from. Havocking it completely would report spurious violations
-on every reference used after the loop. Keeping it as at loop entry would be unsound: a reference
-that the first iteration invalidates would still look valid in the second.
+**Loop contracts.** CBMC checks a loop with a contract by running its first iteration from the
+state where the loop starts, and then one arbitrary iteration: it havocs what the loop may write,
+assumes the invariant, runs the body once and checks the invariant again. The code after the loop
+is reached from the arbitrary iteration. The borrow state is part of the program state, so the
+instrumentation must say which borrow states an arbitrary iteration can start from. Havocking it
+completely would report spurious violations on every reference used after the loop. Keeping it as
+at loop entry would be unsound: a reference that the first iteration invalidates would still look
+valid in the second.
 
 Tree Borrows permissions only move one way: along reserved, active, frozen, disabled, possibly
 skipping steps but never back, while a tag's ancestors and protector don't change. So at the loop
@@ -218,6 +220,10 @@ and a scan of the functions it calls:
 - a slot that no write of the loop can be local to stays reserved if it was, or becomes disabled:
   only a local write makes a tag active.
 
+A tag counts only if its pointer may point into the tracked byte's allocation: when the checks
+know a pointer with that tag at the head and it points into another allocation, no access through
+the tag or its descendants reaches the byte.
+
 This is what lets a loop write through a reborrow of `&mut x` and the code use `x` after the
 loop. The compiler's account is checked, not trusted: where each iteration ends, the
 instrumentation checks that the iteration kept these three facts, and fails as unsupported if it
@@ -231,12 +237,18 @@ invalidated, so a reference an earlier iteration created is inconclusive if used
 unchecked. The invariant itself is evaluated in *spec mode*: monitor operations are no-ops while
 it runs, so reading through a reference in an invariant doesn't change the borrow state.
 
+Both iterations start from the slot choices made before the loop, and the head resets the exposure
+slots that the first iteration filled or exposed. So after the head of a loop with a contract, an
+exposure that the exposure slots cannot follow makes every later access through a pointer created
+from an integer fail as unsupported.
+
 The Verus proof shows that when the check at the end of an iteration passes, the state there is
-one the head allows, and that Kani's contract check then catches every violation of the loop's
-unrolled run, for any number of exposure slots, in runs without pointers created from integers.
-The theorems cover one loop that is not nested in another; the instrumentation handles several
-and nested loops. They take as given, unproved, that the loop's havoc acts on the pointers' tags
-as the proof models it and that the loop's roots are the same at every head.
+one the head allows, and that Kani's check then catches every violation of the program's unrolled
+run, for several and nested loops and any number of exposure slots, in runs without pointers
+created from integers. The theorems follow the arbitrary iteration from the state before the loop
+and leave CBMC's first iteration out: they take as given, unproved, that the first iteration
+reports a violation or reaches the arbitrary one, and that the havoc can give the arbitrary
+iteration the values the unrolled run has at the head it stands for.
 
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
 harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
@@ -266,11 +278,15 @@ to a release that contains both:
   instrumentation skips the memory initialization model, so that the checks can be combined.
 - The proc macros change in two places: the loop-invariant closure is marked, so the pass doesn't
   instrument it, and the guard around a contract clause ends with the clause.
+- With the checks, a `kanitool` attribute that no expansion of Kani's macros wrote is a compile
+  error, and a call of the contract-clause guard that the contract macros did not write fails as
+  unsupported, so a harness cannot turn the checks off with Kani's own markers. Code that copies
+  the spans of Kani's macros can still forge them, as for Kani's other checks
+  ([#5318](https://github.com/model-checking/kani/issues/5318)).
 
 ### Current results
 
-All numbers are from the current branch, with CBMC 6.11.0 plus #9238 and #9392; the
-verify-rust-std runs also had #9718 (below).
+The regression numbers are from the current branch, with CBMC 6.11.0 plus #9238 and #9392.
 
 **Regression suite** (365 programs). Each is a Rust program with a `main`, graded by Miri's
 verdict with Tree Borrows (`-Zmiri-tree-borrows`, nightly-2026-11-21): 229 have undefined
@@ -307,7 +323,8 @@ The gaps behind the 82 "cannot check" results, in user terms (a program can hit 
 
 **verify-rust-std challenges.** The challenges' existing harnesses on verify-rust-std
 `f94155ef298`, with their CI flags, 900 s and 13 GB per CBMC run, and 30 GB for the harnesses
-that ran out of memory. CBMC also had the open shadow-memory fix
+that ran out of memory, on the branch at `c156d5422`, before the changes to loop roots, to the
+call buffer's cost and to exposures after loop heads. CBMC also had the open shadow-memory fix
 [diffblue/cbmc#9718](https://github.com/diffblue/cbmc/pull/9718). Kani's library now implements
 `kani::Arbitrary` for `Duration`, `Saturating` and `Wrapping`, which verify-rust-std also does,
 so these runs remove its copies (its `Duration` one becomes a function its harnesses call).
@@ -403,7 +420,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 83,000 lines: 16,700 of code, 12,100 of tests and 54,100 of Verus proof. It
+The branch adds about 93,000 lines: 17,000 of code, 12,600 of tests and 63,600 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -411,7 +428,7 @@ would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (401 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (417 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -424,10 +441,11 @@ would land as a series of PRs, each reviewable and testable on its own:
 - What fails closed today: the tags of pointers copied by memory intrinsics or atomic stores, or
   transmuted inside values that hold several pointers; the `UnsafeCell` layout of unsized values;
   and pointers created from integers into an allocation with more exposed tags than exposure slots,
-  or with more than 13 trees.
+  or with more than 13 trees, or after a loop-contract head and an exposure the slots cannot
+  follow.
 - Contract clauses for a function's effects on the borrow state, so that calls replaced by a
   contract can be checked: being explored, to be proposed separately.
-- The proof of loops with contracts for several and nested loops, and for pointers created from
+- The proof of loops with contracts for CBMC's first iteration, and for pointers created from
   integers.
 - Predicates for loop invariants and contracts such as `can_read(r)` or `can_write(r)`, for loops
   where the automatic invariant is too coarse. Permissions only move one way, so "at least this
