@@ -1,0 +1,4 @@
+error: the `?` operator is not allowed in a `#[kani::requires]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exit_requires_try.rs\
+|\
+#[kani::requires(c? || true)]

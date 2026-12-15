@@ -101,8 +101,9 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::Requires { attr } => {
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let wrapped = in_own_closure(attr);
                 let assert_bracketed =
-                    bracket_clause_stmt(quote!(kani::assert(#attr, stringify!(#attr_copy));));
+                    bracket_clause_stmt(quote!(kani::assert(#wrapped, stringify!(#attr_copy));));
                 quote!({
                     #assert_bracketed
                     #(#before)*
@@ -117,7 +118,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // contract.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({
@@ -138,7 +139,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // After checking the preconditions, the replacement panics if the condition holds.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({

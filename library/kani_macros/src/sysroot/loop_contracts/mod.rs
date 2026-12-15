@@ -15,6 +15,8 @@ use syn::{
     parse_macro_input, parse_quote, visit_mut::VisitMut,
 };
 
+use super::clause_exits::{all, reject_early_exits};
+
 /*
     Transform the loop to support on_entry(expr) : the value of expr before entering the loop
     1. For each on_entry(expr) in the loop variant, replace it with a newly generated "memory" variable old_k
@@ -748,13 +750,34 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(invariants) => invariants,
         Err(err) => return err.to_compile_error().into(),
     };
+    // The targets of the loop modifies clause of the loop, if any.
+    let modifies_targets = match take_loop_modifies(&mut loop_stmt) {
+        Ok(targets) => targets,
+        Err(err) => return err.to_compile_error().into(),
+    };
+    // expr of the loop invariant
+    let mut inv_expr: Expr = parse_macro_input!(attr as Expr);
+    // Kani evaluates the invariant, the arguments of `on_entry` and `prev` and the targets of the
+    // loop modifies clause in the function that contains the loop, or in closures that it
+    // generates: they must not leave that code.
+    if let Err(err) = all(std::iter::once(&inv_expr)
+        .chain(&other_invariants)
+        .map(|inv| reject_early_exits("loop_invariant", inv, &["on_entry", "prev"]))
+        .chain(
+            modifies_targets
+                .iter()
+                .flatten()
+                .map(|target| reject_early_exits("loop_modifies", target, &[])),
+        ))
+    {
+        let err = err.to_compile_error();
+        return quote!({ #err #loop_stmt }).into();
+    }
     // The binding of the loop modifies clause of the loop, if any, which is put right before the
     // loop (after the code generated below for the loop, e.g. the `on_entry` variables or the
     // initialization of a `for` loop), so that it is attached to this loop.
-    let modifies_stmts = match take_loop_modifies(&mut loop_stmt) {
-        Ok(targets) => targets.map(|targets| loop_modifies_binding(&targets)).unwrap_or_default(),
-        Err(err) => return err.to_compile_error().into(),
-    };
+    let modifies_stmts =
+        modifies_targets.map(|targets| loop_modifies_binding(&targets)).unwrap_or_default();
     loop_stmt = while_let_rewrite(loop_stmt);
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     //We use Option to mark if the loop is a for loop.
@@ -768,8 +791,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut inv_name: String = "__kani_loop_invariant".to_owned();
     inv_name.push_str(&loop_id);
 
-    // expr of the loop invariant
-    let mut inv_expr: Expr = parse_macro_input!(attr as Expr);
     let original_span = inv_expr.span();
     for other_invariant in other_invariants {
         inv_expr = parse_quote! { (#inv_expr) && (#other_invariant) };
@@ -1085,6 +1106,12 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
         )
         .to_compile_error()
         .into();
+    }
+    // Kani evaluates the measure in the function that contains the loop, before the loop.
+    if let Err(err) = all(decreases.iter().map(|d| reject_early_exits("loop_decreases", d, &[]))) {
+        let LoopInput(loop_stmt) = parse_macro_input!(item as LoopInput);
+        let err = err.to_compile_error();
+        return quote!({ #err #loop_stmt }).into();
     }
     let loop_decreases_name: String = "kani_loop_decreases".to_owned();
     let loop_decreases_ident = format_ident!("{}", loop_decreases_name);

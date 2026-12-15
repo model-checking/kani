@@ -520,6 +520,8 @@ use syn::{
     Error, Expr, ExprClosure, ImplItemFn, ItemFn, TraitItemFn, parse_macro_input, parse_quote,
 };
 
+use super::clause_exits::{all, reject_early_exits};
+
 mod assert;
 mod bootstrap;
 mod check;
@@ -667,6 +669,27 @@ enum ContractConditionsData {
     },
 }
 
+impl ContractConditionsData {
+    /// Reject the control flow that would leave the code generated for the clause (see the
+    /// `clause_exits` module).
+    fn reject_early_exits(&self, contract_typ: ContractConditionsType) -> Result<(), Error> {
+        let clause = contract_typ.to_string();
+        match self {
+            ContractConditionsData::Requires { attr }
+            | ContractConditionsData::PanicsOnlyIf { attr }
+            | ContractConditionsData::PanicsIf { attr } => reject_early_exits(&clause, attr, &[]),
+            // The postcondition is a closure, whose control flow stays inside it, but Kani
+            // evaluates the arguments of `old` before the call, outside of the closure.
+            ContractConditionsData::Ensures { attr } => {
+                reject_early_exits(&clause, &Expr::Closure(attr.clone()), &["old"])
+            }
+            ContractConditionsData::Modifies { attr } => {
+                all(attr.iter().map(|target| reject_early_exits(&clause, target, &[])))
+            }
+        }
+    }
+}
+
 /// Enumeration that stores (some of) the contract mode values.
 /// We elide the Original and RecursiveCheck variants because we don't need them for any work in this crate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -726,6 +749,11 @@ fn contract_main(
         Ok(handler) => handler,
         Err(e) => return e.into_compile_error().into(),
     };
+    if let Err(e) = handler.condition_type.reject_early_exits(contract_typ) {
+        // Keep the function, so that the error is the only one.
+        let error = e.into_compile_error();
+        return quote!(#error #item_fn).into();
+    }
 
     handler.dispatch_on(function_state).into()
 }

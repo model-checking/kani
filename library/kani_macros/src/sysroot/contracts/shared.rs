@@ -151,8 +151,11 @@ pub fn build_ensures(data: &ExprClosure) -> (TokenStream2, Expr) {
 
     let remembers_stmts: TokenStream2 =
         remembers_exprs.iter().fold(quote!(), |collect, (ident, expr)| {
-            let bracketed =
-                crate::sysroot::contracts::helpers::bracket_clause_expr(quote!((#expr).clone()));
+            let bracketed = crate::sysroot::contracts::helpers::bracket_clause_expr(
+                crate::sysroot::contracts::helpers::in_own_closure(
+                    &syn::parse_quote!((#expr).clone()),
+                ),
+            );
             quote!(let #ident = #bracketed; #collect)
         });
 
