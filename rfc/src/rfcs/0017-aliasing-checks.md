@@ -68,9 +68,10 @@ Failed Checks: Undefined Behavior: memory accessed through a reference or pointe
 
 Each kind of violation has its own message, ending with "(aliasing checks)": an access through an
 invalidated reference or pointer; a write through a pointer with only read permission (from a
-shared reference, or from a mutable reference frozen by a later read); a write that breaks the
-protector of a reference argument of a running function; deallocating memory such an argument
-points to; and an access through a pointer created from an integer that no exposed pointer allows.
+shared reference, or from a mutable reference frozen by a later read); an access that breaks the
+protector of a reference argument of a running function, or of a place passed to it in place;
+deallocating memory such an argument points to; and an access through a pointer created from an
+integer that no exposed pointer allows.
 
 When the check cannot decide an access, it fails with a message that starts with "Kani's aliasing
 checks" and says what it could not follow, most often:
@@ -96,9 +97,15 @@ a local aggregate. Raw pointers keep their parent's tag. The pass inserts calls 
 for:
 - every memory access (reads, writes, and the memory intrinsics);
 - every retag (below);
-- function entry and return (reference arguments are protected while the function runs);
+- function entry and return (reference arguments, and the places passed in place, are protected
+  while the function runs);
 - deallocation, which is also a write access;
 - exposing a pointer's address, and creating a pointer from an integer.
+
+Direct reads and writes of a local whose address the program never takes are not checked, since
+no pointer reaches it, except after a drop whose glue may keep a pointer to it (a `Drop` impl
+outside the standard library, or a drop through a trait object): from there on, they are checked
+too.
 
 Tags travel across calls through a small buffer, up to 8 pointers in the arguments and 4 in the
 returned value, keyed by the callee: the function for a direct call, the trait method for a call
@@ -120,6 +127,10 @@ function pointer, fails as unsupported.
   after a read through that tag (outside `UnsafeCell` bytes for a shared reference);
 - at function entry, every reference and `Box` in the arguments, inside aggregates too, gets a new
   tag, protected until the function returns: strongly for references, weakly for `Box`es;
+- at a call, each place the caller passes in place (a `move` argument in memory, and the return
+  place) gets a new tag with a strong protector for the whole call, as in Miri, so that any other
+  access to it during the call is undefined behavior. Calling a `Box<dyn FnOnce()>` passes the
+  closure's environment this way;
 - so do the references and `Box`es of every value that Miri validates under its default retag
   mode, without a protector: copies with a retag, aggregates, repeats, transmutes, unsizing and
   subtyping casts, reborrow rvalues, typed swaps (`mem::swap`), and the returned value, before
@@ -190,10 +201,11 @@ and with pointers created from integers, the theorems state:
 - no missed failure: if the specification rejects an event, some choice of slots gives a run of
   the monitor that reports undefined behavior or fails closed at that event or before it.
 
-The proof takes from the instrumentation, unproved, that calls nest, that only the entry retags of
-a function's arguments protect and a protector ends only at the function's return, and the
-compiler's hint of which pointers may be created from integers. Verus isn't needed to build or use
-Kani; #5120 adds a CI job that runs the proof.
+The proof takes from the instrumentation, unproved, that calls nest, that only the entry retags of a
+function's arguments and the caller's protections of the places a call passes in place protect, that
+a protector ends only where its call returns, and the compiler's hint of which pointers may be
+created from integers. Verus isn't needed to build or use Kani; #5120 adds a CI job that runs the
+proof.
 
 **Loop contracts.** CBMC checks a loop with a contract by running its first iteration from the
 state where the loop starts, and then one arbitrary iteration: it havocs what the loop may write,
@@ -444,7 +456,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 100,000 lines: 17,700 of code, 13,300 of tests and 69,200 of Verus proof. It
+The branch adds about 101,000 lines: 18,100 of code, 14,000 of tests and 69,200 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -452,7 +464,7 @@ would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (438 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (456 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
