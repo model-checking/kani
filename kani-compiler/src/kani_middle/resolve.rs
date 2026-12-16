@@ -71,6 +71,9 @@ pub fn resolve_fn_path<'tcx>(
             // E.g., in path <usize as SliceIndex<[i32]>>::get_unchecked, ty = `usize` and `trait_fn_id` is the ID of `get_unchecked`
             // in the definition of the `SliceIndex`` trait.
             let ty = type_resolution::resolve_ty(tcx, current_module, syn_ty)?;
+            if matches!(ty.kind(), TyKind::RigidTy(RigidTy::Dynamic(..))) {
+                return Err(ResolveError::UnsupportedPath { kind: "trait object self type" });
+            }
             let trait_fn_id = resolve_path(tcx, current_module, &path.path)?;
             validate_kind!(tcx, trait_fn_id, "function / method", DefKind::Fn | DefKind::AssocFn)?;
             // Extract generic args from the trait segment (e.g., <u32> from Convert<u32>).
@@ -199,6 +202,8 @@ pub enum ResolveError<'tcx> {
     UnexpectedType { tcx: TyCtxt<'tcx>, item: DefId, expected: &'static str },
     /// Error triggered when the identifier is not currently supported.
     UnsupportedPath { kind: &'static str },
+    /// Items cannot be resolved in this self type (e.g. a function pointer).
+    UnsupportedSelfType { ty: Ty },
     /// Trait-level const generic arguments are not supported.
     UnsupportedTraitConstGenerics,
 }
@@ -262,6 +267,9 @@ impl fmt::Display for ResolveError<'_> {
             }
             ResolveError::UnsupportedPath { kind } => {
                 write!(f, "Kani currently cannot resolve {kind}")
+            }
+            ResolveError::UnsupportedSelfType { ty } => {
+                write!(f, "Kani currently cannot resolve items in self type `{ty}`")
             }
             ResolveError::UnsupportedTraitConstGenerics => {
                 write!(f, "Kani currently cannot resolve trait-level const generic arguments")
@@ -739,9 +747,10 @@ where
             RigidTy::Foreign(_) => {
                 return Err(ResolveError::UnsupportedPath { kind: "foreign type" });
             }
-            _ => {
-                unreachable!("Unexpected type {ty}")
+            RigidTy::Dynamic(..) => {
+                return Err(ResolveError::UnsupportedPath { kind: "trait object self type" });
             }
+            _ => return Err(ResolveError::UnsupportedSelfType { ty }),
         },
         TyKind::Alias(_, _) => return Err(ResolveError::UnsupportedPath { kind: "alias" }),
         TyKind::Param(_) | TyKind::Bound(_, _) => {

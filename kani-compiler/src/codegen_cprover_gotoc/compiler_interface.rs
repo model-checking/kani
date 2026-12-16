@@ -14,6 +14,7 @@ use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
 use crate::kani_middle::provide;
 use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
 use cbmc::goto_program::Location;
@@ -43,7 +44,6 @@ use rustc_public::ty::FnDef;
 use rustc_session::config::{OutputFilenames, OutputType};
 use rustc_session::output::out_filename;
 use rustc_session::{EarlySession, IncrCompSession, Session};
-use rustc_span::{Symbol, sym};
 use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
@@ -295,23 +295,7 @@ impl CodegenBackend for GotocCodegenBackend {
     }
 
     fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        // This code is adapted from the cranelift backend:
-        // https://github.com/rust-lang/rust/blob/a124fb3cb7291d75872934f411d81fe298379ace/compiler/rustc_codegen_cranelift/src/lib.rs#L184
-        let target_features = if sess.target.arch == Arch::X86_64 && sess.target.os != Os::None {
-            // x86_64 mandates SSE2 support and rustc requires the x87 feature to be enabled
-            vec![sym::sse, sym::sse2, Symbol::intern("x87")]
-        } else if sess.target.arch == Arch::AArch64 {
-            match sess.target.os {
-                Os::None => vec![],
-                // On macOS the aes, sha2 and sha3 features are enabled by default and ring
-                // fails to compile on macOS when they are not present.
-                Os::MacOs => vec![sym::neon, sym::aes, sym::sha2, sym::sha3],
-                // AArch64 mandates Neon support
-                _ => vec![sym::neon],
-            }
-        } else {
-            vec![]
-        };
+        let target_features = required_target_features(sess);
         let has_reliable_f128 = true;
         let has_reliable_f16 = true;
 
@@ -829,7 +813,18 @@ fn new_machine_model(sess: &Session) -> MachineModel {
         Endian::Little => false,
         Endian::Big => true,
     };
+    machine_model_for(architecture, os, pointer_width, alignment, is_big_endian)
+}
 
+/// The machine model for `architecture` and `os`, with the values `new_machine_model` reads from
+/// the session passed in.
+fn machine_model_for(
+    architecture: &Arch,
+    os: &Os,
+    pointer_width: u64,
+    alignment: u64,
+    is_big_endian: bool,
+) -> MachineModel {
     // The values below cannot be obtained from the session so they are
     // hardcoded using standard ones for the supported platforms
     // see /tools/sizeofs/main.cpp.
@@ -881,7 +876,16 @@ fn new_machine_model(sess: &Session) -> MachineModel {
         }
         Arch::AArch64 => {
             let bool_width = 8;
-            let char_is_unsigned = true;
+            // `char` is unsigned on aarch64 except on Windows and Apple targets, as in
+            // `core::ffi::c_char` (library/core/src/ffi/primitives.rs) and the AAPCS64.
+            // https://github.com/ARM-software/abi-aa/blob/2024Q3/aapcs64/aapcs64.rst#arm-c-and-c-language-mappings
+            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
+            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
+            // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
+            let char_is_unsigned = !matches!(
+                os,
+                Os::IOs | Os::MacOs | Os::TvOs | Os::VisionOs | Os::WatchOs | Os::Windows
+            );
             let char_width = 8;
             let double_width = 64;
             let float_width = 32;
@@ -894,8 +898,6 @@ fn new_machine_model(sess: &Session) -> MachineModel {
             let long_long_int_width = 64;
             let short_int_width = 16;
             let single_width = 32;
-            // https://developer.arm.com/documentation/dui0491/i/Compiler-Command-line-Options/--signed-chars----unsigned-chars
-            // https://www.arm.linux.org.uk/docs/faqs/signedchar.php
             // https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms
             let wchar_t_is_unsigned = matches!(os, Os::Linux);
             let wchar_t_width = 32;
@@ -942,4 +944,24 @@ where
     let elapsed = start.elapsed();
     info!("Finished {description} in {}s", elapsed.as_secs_f32());
     ret
+}
+
+#[cfg(test)]
+mod tests {
+    use super::machine_model_for;
+    use rustc_target::spec::{Arch, Os};
+
+    /// `char` on aarch64 follows `core::ffi::c_char`: unsigned, except on Windows and Apple
+    /// targets.
+    #[test]
+    fn arm64_char_signedness_follows_the_os() {
+        let char_is_unsigned =
+            |os: &Os| machine_model_for(&Arch::AArch64, os, 64, 1, false).char_is_unsigned;
+        for os in [Os::Linux, Os::Android, Os::FreeBsd, Os::None] {
+            assert!(char_is_unsigned(&os), "{os:?}");
+        }
+        for os in [Os::MacOs, Os::IOs, Os::TvOs, Os::WatchOs, Os::VisionOs, Os::Windows] {
+            assert!(!char_is_unsigned(&os), "{os:?}");
+        }
+    }
 }
