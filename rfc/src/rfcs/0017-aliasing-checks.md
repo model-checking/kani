@@ -289,6 +289,11 @@ to a release that contains both:
   statics, and every `modifies` check lets the instrumentation write them.
 - The uninit and valid-value instrumentation skip the aliasing monitor, and the aliasing
   instrumentation skips the memory initialization model, so that the checks can be combined.
+- Quantifiers (`kani::forall!`, `kani::exists!`) work with the checks. Kani encodes a quantifier
+  by its predicate's value, which the program never runs, so the predicate is evaluated from
+  copies of it and of the functions it calls without the aliasing instrumentation; the program's
+  own calls of those functions stay checked. A predicate that contains a loop stays unsupported,
+  as it is without the checks.
 - The proc macros change in two places: the loop-invariant closure is marked, so the pass doesn't
   instrument it, and the guard around a contract clause ends with the clause.
 - With the checks, a `kanitool` attribute that no expansion of Kani's macros wrote is a compile
@@ -438,7 +443,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 100,000 lines: 17,400 of code, 13,000 of tests and 69,200 of Verus proof. It
+The branch adds about 100,000 lines: 17,600 of code, 13,200 of tests and 69,200 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -446,7 +451,7 @@ would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (430 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (433 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
