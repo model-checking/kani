@@ -845,3 +845,31 @@ fn annotate_properties_with_reach_results(
     }
     properties
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+    #[test]
+    fn streamed_fixture_preserves_live_message_order() {
+        let bytes = json_ui_fixture(1, 1);
+        for format in [OutputFormat::Regular, OutputFormat::Terse] {
+            let [buffered, streamed] = compare_fixture(&bytes, 10).map(|output| {
+                output
+                    .processed_items
+                    .into_iter()
+                    .filter(|item| !item.must_be_skipped())
+                    .map(|item| process_item(item, false))
+                    .filter_map(|item| format_item(&item, &format))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(streamed, buffered);
+            if matches!(format, OutputFormat::Regular) {
+                assert_eq!(streamed, ["CBMC fixture", "warning before", "warning after"]);
+            } else {
+                assert!(streamed.is_empty());
+            }
+        }
+    }
+}
