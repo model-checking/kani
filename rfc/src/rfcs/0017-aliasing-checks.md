@@ -429,9 +429,10 @@ Each question has a proposal; reviewers' input is welcome on all of them.
   failed today. *Proposal:* keep failing with a distinct message for the first release, and
   propose `UNDETERMINED` separately, since it changes Kani's result reporting for every check.
 - **Is the cost acceptable for an unstable feature?** The overhead against runs without the flag
-  is still to be measured on the current branch, and 10 of the 427 challenge harnesses run out of
-  memory or time with the checks. *Proposal:* yes. The check is opt-in per run, and verified
-  results stay sound when the cost is high; the cost work continues after the first PRs.
+  is still to be measured on the current branch, and 8 of the 427 challenge harnesses, all in
+  Ch13, run out of memory or time with the checks. *Proposal:* yes. The check is opt-in per run,
+  and verified results stay sound when the cost is high; the cost work continues after the first
+  PRs.
 - **Must `&self` calls through `&dyn Trait`, or calls replaced by a contract, work before a first
   release?** Both are inconclusive today, never unchecked. *Proposal:* no. The first needs the
   `UnsafeCell` layout of the concrete type behind a `dyn` value; the second needs contract
@@ -443,7 +444,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 100,000 lines: 17,600 of code, 13,200 of tests and 69,200 of Verus proof. It
+The branch adds about 100,000 lines: 17,700 of code, 13,300 of tests and 69,200 of Verus proof. It
 would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -451,7 +452,7 @@ would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (433 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (438 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -466,8 +467,10 @@ would land as a series of PRs, each reviewable and testable on its own:
   loop with a contract and after a write of more than 64 bytes, or a copy, into a local whose first
   byte is in a union or an enum with several variants of more than 1 KiB; the `UnsafeCell` layout
   of unsized values; and pointers created from integers into an allocation with more exposed tags
-  than exposure slots, or with more than 13 trees, or after a loop-contract head and an exposure
-  the slots cannot follow.
+  than exposure slots, or with more than 13 trees. After the head of a loop with a contract, so do
+  an exposure the slots cannot follow, a protector end while a slot may hold a tag of a tree that
+  a pointer created from an integer started, and a retag into the tracked allocation through such
+  a pointer or tree, after which every access fails closed.
 - Contract clauses for a function's effects on the borrow state, so that calls replaced by a
   contract can be checked: being explored, to be proposed separately.
 - The proof of loops with contracts for pointers created from integers.
