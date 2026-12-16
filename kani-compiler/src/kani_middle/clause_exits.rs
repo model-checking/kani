@@ -15,12 +15,19 @@
 //! (see `clause_region` in `kani_macros`), and this check, which sees the code after the expansion
 //! of all macros, reports a region with a path from its start that does not reach its end: a path
 //! that returns from the function, that comes back to the start of the region, or that runs forever
-//! without reaching the end. A path may stop at a panic, since Kani reports the panic.
+//! without reaching the end.
+//!
+//! A path may stop at a call that does not return only if Kani reports the call as a failure: a
+//! panic, an intrinsic such as `abort`, or a function each of whose paths ends in such a call, e.g.
+//! `std::process::exit` and `std::process::abort`, which the standard library of Kani reports.
+//! Any other call that does not return is a way to leave the region, since it may end the path
+//! without a failure: the C library's `exit`, for example, which CBMC models with an assumption.
 
-use crate::kani_middle::attributes;
+use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, try_get_kani_function};
+use crate::kani_middle::{attributes, is_panic_function};
 use rustc_hir::def_id::DefId as InternalDefId;
 use rustc_middle::ty::TyCtxt;
-use rustc_public::mir::mono::{Instance, MonoItem};
+use rustc_public::mir::mono::{Instance, InstanceKind, MonoItem};
 use rustc_public::mir::{BasicBlockIdx, Body, Operand, TerminatorKind};
 use rustc_public::rustc_internal;
 use rustc_public::ty::{FnDef, RigidTy, Span, TyKind};
@@ -67,13 +74,14 @@ pub fn check_clause_exits(tcx: TyCtxt, items: &[MonoItem]) {
     // which is evaluated before the loop and in each iteration, and the copies of a `modifies`
     // target in the closures of a contract.
     let mut reported: HashSet<Span> = HashSet::new();
+    let mut stops = Stops { tcx, reported: HashMap::new() };
     for instance in instances {
         let def_id = instance.def.def_id();
         if roots.contains(&tcx.typeck_root_def_id(rustc_internal::internal(tcx, def_id)))
             && checked.insert(def_id)
             && let Some(body) = instance.body()
         {
-            check_body(tcx, &body, &mut markers, &mut reported);
+            check_body(tcx, &body, &mut markers, &mut reported, &mut stops);
         }
     }
 }
@@ -84,6 +92,7 @@ fn check_body(
     body: &Body,
     markers: &mut HashMap<FnDef, Option<Marker>>,
     reported: &mut HashSet<Span>,
+    stops: &mut Stops,
 ) {
     let mut starts = Vec::new();
     let mut ends: HashMap<u64, Vec<BasicBlockIdx>> = HashMap::new();
@@ -112,7 +121,7 @@ fn check_body(
     for (start, region, span, first) in starts {
         let ends = ends.get(&region).map(Vec::as_slice).unwrap_or_default();
         if !reported.contains(&span)
-            && let Some(exit) = find_exit(body, start, first, ends)
+            && let Some(exit) = find_exit(body, Some(start), first, ends, stops)
         {
             reported.insert(span);
             report(tcx, body, region, span, exit);
@@ -122,8 +131,9 @@ fn check_body(
 
 /// A path from the start of a region that does not reach its end.
 enum Exit {
-    /// The blocks of a path that returns from the function or comes back to the start of the
-    /// region, which it does from the terminator of its last block.
+    /// The blocks of a path that returns from the function, comes back to the start of the region,
+    /// or stops at a call that does not return and that Kani does not report, which it does from
+    /// the terminator of its last block.
     Leaves(Vec<BasicBlockIdx>),
     /// A block from which a path can run forever without reaching the end.
     Loops(BasicBlockIdx),
@@ -145,13 +155,47 @@ fn successors(kind: &TerminatorKind) -> Vec<BasicBlockIdx> {
     }
 }
 
+/// The functions that do not return, by whether Kani reports their calls as failures.
+struct Stops<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    reported: HashMap<Instance, bool>,
+}
+
+impl Stops<'_> {
+    /// Whether Kani reports a call of `func`, which does not return, as a failure (see the module
+    /// documentation).
+    fn reports(&mut self, body: &Body, func: &Operand) -> bool {
+        let Ok(func_ty) = func.ty(body.locals()) else { return false };
+        let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func_ty.kind() else { return false };
+        let Ok(instance) = Instance::resolve(def, &args) else { return false };
+        if let Some(&reported) = self.reported.get(&instance) {
+            return reported;
+        }
+        // A function that calls itself, directly or not, does not count as reported.
+        self.reported.insert(instance, false);
+        let marker = attributes::fn_marker(instance.def);
+        let reported = instance.kind == InstanceKind::Intrinsic
+            || marker.as_deref().and_then(try_get_kani_function)
+                == Some(KaniFunction::Hook(KaniHook::Panic))
+            || is_panic_function(self.tcx, instance, &instance.name(), marker.as_ref())
+            || (!instance.is_foreign_item()
+                && instance
+                    .body()
+                    .is_some_and(|body| find_exit(&body, None, 0, &[], self).is_none()));
+        self.reported.insert(instance, reported);
+        reported
+    }
+}
+
 /// Find a path from `first`, the successor of the start `start` of a region, that does not reach
-/// one of its ends `ends`.
+/// one of its ends `ends`. Without a start and ends, find a path from the entry `first` of the body
+/// of a function that does not return that does not stop at a call that Kani reports.
 fn find_exit(
     body: &Body,
-    start: BasicBlockIdx,
+    start: Option<BasicBlockIdx>,
     first: BasicBlockIdx,
     ends: &[BasicBlockIdx],
+    stops: &mut Stops,
 ) -> Option<Exit> {
     let num_blocks = body.blocks.len();
     let is_end = |block: BasicBlockIdx| ends.contains(&block);
@@ -175,14 +219,19 @@ fn find_exit(
     let mut queue = VecDeque::from([first]);
     while let Some(block) = queue.pop_front() {
         let kind = &body.blocks[block].terminator.kind;
-        if matches!(kind, TerminatorKind::Return) {
+        let leaves = match kind {
+            TerminatorKind::Return => true,
+            TerminatorKind::Call { func, target: None, .. } => !stops.reports(body, func),
+            _ => false,
+        };
+        if leaves {
             return Some(Exit::Leaves(path_to(&parent, block)));
         }
         for next in successors(kind) {
             if is_end(next) {
                 continue;
             }
-            if next == start {
+            if Some(next) == start {
                 return Some(Exit::Leaves(path_to(&parent, block)));
             }
             if !in_region[next] {
@@ -282,7 +331,8 @@ fn report(tcx: TyCtxt, body: &Body, region: u64, span: Span, exit: Exit) {
     }
     err.with_note(
         "this comes from control flow that the clause does not contain itself, such as a `break`, \
-         `continue`, `return` or `?` that a macro expands to",
+         `continue`, `return` or `?` that a macro expands to, or from a call that does not return \
+         and that Kani does not report as a failure",
     )
     .emit();
 }

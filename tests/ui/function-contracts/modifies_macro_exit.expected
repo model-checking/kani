@@ -3,4 +3,4 @@ modifies_macro_exit.rs\
 |\
 #[kani::modifies(target_or_return!(&mut *x, i >= 2))]
 
-note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to
+note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to, or from a call that does not return and that Kani does not report as a failure

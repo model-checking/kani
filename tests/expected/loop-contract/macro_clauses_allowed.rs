@@ -4,7 +4,8 @@
 
 //! Macros in the loop clauses that Kani evaluates in the function are allowed when the control
 //! flow of their expansion stays inside the clause: a `break` to a labeled block or a loop of the
-//! expansion, a `?` in a closure, and a panic, which Kani reports if it is reachable.
+//! expansion, a `?` in a closure, and a call that does not return and that Kani reports as a
+//! failure if it is reachable: a panic, a function that panics, and `std::process::exit`.
 
 #![feature(stmt_expr_attributes, proc_macro_hygiene)]
 
@@ -36,6 +37,22 @@ macro_rules! or_panic {
     ($t:expr, $c:expr) => {{
         if $c {
             panic!("unreachable");
+        }
+        $t
+    }};
+}
+
+fn fail() -> ! {
+    panic!("unreachable");
+}
+
+macro_rules! or_stop {
+    ($t:expr, $c:expr, $d:expr) => {{
+        if $c {
+            fail();
+        }
+        if $d {
+            std::process::exit(1);
         }
         $t
     }};
@@ -83,6 +100,17 @@ fn check_panic_path() {
     let mut i: u8 = 0;
     #[kani::loop_invariant(i <= 5)]
     #[kani::loop_modifies(or_panic!(&i, i > 100))]
+    while i < 5 {
+        i += 1;
+    }
+    assert!(i == 5);
+}
+
+#[kani::proof]
+fn check_stop_paths() {
+    let mut i: u8 = 0;
+    #[kani::loop_invariant(i <= 5)]
+    #[kani::loop_modifies(or_stop!(&i, i > 100, i > 200))]
     while i < 5 {
         i += 1;
     }

@@ -19,6 +19,16 @@ main.rs\
 in this attribute macro expansion\
 #[kani::loop_modifies(or_leave!('blk, &i))]
 
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+unsafe { exit(0) };\
+the evaluation can leave here\
+...\
+#[kani::loop_invariant(i <= 3)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(or_exit!(&i))]
+
 error: this `#[kani::loop_decreases]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
 main.rs\
 |\
@@ -53,6 +63,6 @@ main.rs\
 |\
 #[kani::loop_invariant(i <= 3 && prev(i) < 3 && or_return!(true, true))]
 
-note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to
+note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to, or from a call that does not return and that Kani does not report as a failure
 
-error: aborting due to 8 previous errors
+error: aborting due to 9 previous errors
