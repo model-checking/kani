@@ -1004,6 +1004,8 @@ pub(crate) mod tests {
             ..property(class, id, status)
         };
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 10,
             processed_items: vec![
                 ParserItem::Result {
