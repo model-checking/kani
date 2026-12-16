@@ -1052,15 +1052,17 @@ mod tests {
     /// copied the text, is still a message, not an item the parser fails on.
     #[test]
     fn check_message_without_text_is_parsed() {
-        let mut parser = Parser::new();
-        let lines = ["  {\n", "    \"messageType\": \"STATUS-MESSAGE\"\n", "  },\n"];
-        let items: Vec<_> =
-            lines.iter().filter_map(|line| parser.process_line(line.to_string())).collect();
-        assert!(matches!(
-            items.as_slice(),
-            [ParserItem::Message { message_text, message_type }]
-                if message_text.is_empty() && message_type == "STATUS-MESSAGE"
-        ));
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            let bytes = "[\n  {\n    \"messageType\": \"STATUS-MESSAGE\"\n  },\n";
+            let mut reader = BufReader::new(bytes.as_bytes());
+            let mut parser = Parser::default();
+            assert!(matches!(
+                parser.read_output(&mut reader).await.unwrap(),
+                Some(ParserItem::Message { message_text, message_type })
+                    if message_text.is_empty() && message_type == "STATUS-MESSAGE"
+            ));
+        });
         // The text is the only field that may be missing: an object without a type is not a
         // message, so a `result` item is never mistaken for one.
         assert!(serde_json::from_str::<ParserItem>(r#"{"messageText": "text"}"#).is_err());
