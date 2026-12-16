@@ -28,12 +28,12 @@ early_exits.rs\
 |\
 #[kani::panics_if({ if c.is_none() { return None; } false })]
 
-error: the `?` operator is not allowed in a `#[kani::ensures]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+error: the `?` operator is not allowed in the argument of `old` in a `#[kani::ensures]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
 early_exits.rs\
 |\
 #[kani::ensures(|r: &Option<u8>| old(c?) || r.is_some())]
 
-error: `return` is not allowed in a `#[kani::ensures]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+error: `return` is not allowed in the argument of `old` in a `#[kani::ensures]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
 early_exits.rs\
 |\
 #[kani::ensures(|r: &Option<u8>| (|| old(c.is_some_and(|b| b) || { return None; }))() || r.is_some())]
@@ -42,4 +42,3 @@ error: the `?` operator is not allowed in a `#[kani::modifies]` clause outside o
 early_exits.rs\
 |\
 #[kani::modifies({ let _ = c?; x })]
-

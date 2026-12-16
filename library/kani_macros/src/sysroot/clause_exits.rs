@@ -30,12 +30,22 @@ use syn::visit::{self, Visit};
 use syn::{Expr, Token};
 
 /// Check that `expr`, the expression of a `#[kani::<clause>]` clause, has no control flow that
-/// leaves it (see the module documentation). `lifted` lists the functions whose argument Kani
-/// evaluates outside of the clause. Returns one error with every offending token.
-pub fn reject_early_exits(clause: &str, expr: &Expr, lifted: &[&str]) -> syn::Result<()> {
-    let mut finder = ExitFinder::new(clause, lifted);
+/// leaves it (see the module documentation). `is_lifted` selects the calls whose argument Kani
+/// evaluates outside of the clause; it must be the rule of the code that moves them out, so that
+/// the check sees exactly the calls that are moved. Returns one error with every offending token.
+pub fn reject_early_exits(
+    clause: &str,
+    expr: &Expr,
+    is_lifted: &dyn Fn(&syn::ExprCall) -> bool,
+) -> syn::Result<()> {
+    let mut finder = ExitFinder::new(clause, is_lifted);
     finder.visit_expr(expr);
     finder.error.map_or(Ok(()), Err)
+}
+
+/// For the clauses whose calls are all evaluated in the clause.
+pub fn no_lifted_calls(_: &syn::ExprCall) -> bool {
+    false
 }
 
 /// Combine the results of several checks into one, with every error.
@@ -52,7 +62,7 @@ pub fn all(results: impl IntoIterator<Item = syn::Result<()>>) -> syn::Result<()
 
 struct ExitFinder<'a> {
     clause: &'a str,
-    lifted: &'a [&'a str],
+    is_lifted: &'a dyn Fn(&syn::ExprCall) -> bool,
     /// The number of closures, `async` blocks and items of the expression that enclose the current
     /// expression. Control flow inside them stays inside them.
     nested: usize,
@@ -60,12 +70,22 @@ struct ExitFinder<'a> {
     loops: usize,
     /// The labels of the loops and blocks of the expression that enclose the current expression.
     labels: Vec<syn::Ident>,
+    /// The function, if the expression is the argument of a lifted call.
+    lifted_call: Option<String>,
     error: Option<syn::Error>,
 }
 
 impl<'a> ExitFinder<'a> {
-    fn new(clause: &'a str, lifted: &'a [&'a str]) -> Self {
-        ExitFinder { clause, lifted, nested: 0, loops: 0, labels: Vec::new(), error: None }
+    fn new(clause: &'a str, is_lifted: &'a dyn Fn(&syn::ExprCall) -> bool) -> Self {
+        ExitFinder {
+            clause,
+            is_lifted,
+            nested: 0,
+            loops: 0,
+            labels: Vec::new(),
+            lifted_call: None,
+            error: None,
+        }
     }
 
     fn add_error(&mut self, error: syn::Error) {
@@ -80,10 +100,9 @@ impl<'a> ExitFinder<'a> {
     fn report(&mut self, span: Span, what: &str, outside: &str) {
         if self.nested == 0 {
             let message = format!(
-                "{what} is not allowed in a `#[kani::{}]` clause{outside}: it would leave the code \
-                 that Kani generates for the clause, so the code after the clause would not be \
-                 verified on that path",
-                self.clause
+                "{what} is not allowed {}: it would leave the code that Kani generates for the \
+                 clause, so the code after the clause would not be verified on that path",
+                self.place(outside)
             );
             // At the token, but resolved as the macro call: the error's `::core::compile_error!`
             // must resolve in crates of the 2015 edition, where `::core` names the crate root.
@@ -96,6 +115,32 @@ impl<'a> ExitFinder<'a> {
     /// closure or an `async` block within the clause may contain.
     fn report_exit(&mut self, span: Span, what: &str) {
         self.report(span, what, " outside of a closure or an `async` block");
+    }
+
+    /// Reports a `break` or `continue` in the tokens of a macro whose arguments are not
+    /// expressions, where its target is not known.
+    fn report_unknown_jump(&mut self, span: Span, keyword: &str) {
+        if self.nested == 0 {
+            let message = format!(
+                "`{keyword}` is not allowed in the arguments of a macro that are not expressions, \
+                 {}: Kani cannot tell whether it leaves the code that Kani generates for the \
+                 clause, which would skip the code after the clause on that path",
+                self.place("")
+            );
+            self.add_error(syn::Error::new(span.resolved_at(Span::call_site()), message));
+        }
+    }
+
+    /// Where the current expression is, for an error: the clause, or the argument of a lifted call.
+    fn place(&self, outside: &str) -> String {
+        match &self.lifted_call {
+            Some(call) => format!(
+                "in the argument of `{call}` in a `#[kani::{}]` clause, which Kani evaluates \
+                 outside of the clause, even inside a closure or an `async` block",
+                self.clause
+            ),
+            None => format!("in a `#[kani::{}]` clause{outside}", self.clause),
+        }
     }
 
     /// Visits a closure, an `async` block or an item, whose control flow stays inside it.
@@ -134,8 +179,9 @@ impl<'a> ExitFinder<'a> {
         }
     }
 
-    /// Checks the tokens of a macro whose arguments are not expressions. A closure in them is
-    /// not recognized, so its control flow is reported as well.
+    /// Checks the tokens of a macro whose arguments are not expressions. Neither a closure nor a
+    /// loop in them is recognized, so the control flow inside them is reported as well, and so is
+    /// every `break` and `continue`.
     fn scan_tokens(&mut self, tokens: TokenStream) {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         for (i, token) in tokens.iter().enumerate() {
@@ -158,6 +204,9 @@ impl<'a> ExitFinder<'a> {
                 }
                 TokenTree::Ident(ident) if ident == "await" && after_dot => {
                     self.report_exit(ident.span(), "`.await`")
+                }
+                TokenTree::Ident(ident) if ident == "break" || ident == "continue" => {
+                    self.report_unknown_jump(ident.span(), &ident.to_string())
                 }
                 _ => {}
             }
@@ -238,16 +287,20 @@ impl<'ast> Visit<'ast> for ExitFinder<'_> {
     }
 
     fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
-        if let Expr::Path(path) = expr.func.as_ref()
-            && path.qself.is_none()
-            && path.path.leading_colon.is_none()
-            && path.path.segments.len() == 1
-            && self.lifted.iter().any(|lifted| path.path.segments[0].ident == lifted)
-        {
+        if (self.is_lifted)(expr) {
             // Kani evaluates the argument on its own, before the loop or the function call, so
             // it is checked as a clause of its own, wherever the call is.
+            let call = match expr.func.as_ref() {
+                Expr::Path(path) => {
+                    let names = path.path.segments.iter().map(|seg| seg.ident.to_string());
+                    let leading = if path.path.leading_colon.is_some() { "::" } else { "" };
+                    format!("{leading}{}", names.collect::<Vec<_>>().join("::"))
+                }
+                _ => "the function".to_string(),
+            };
             for arg in &expr.args {
-                let mut finder = ExitFinder::new(self.clause, self.lifted);
+                let mut finder = ExitFinder::new(self.clause, self.is_lifted);
+                finder.lifted_call = Some(call.clone());
                 finder.visit_expr(arg);
                 if let Some(error) = finder.error {
                     self.add_error(error);
@@ -269,6 +322,19 @@ impl<'ast> Visit<'ast> for ExitFinder<'_> {
                 self.visit_expr(upper);
             }
             self.visit_nested(|this| this.visit_expr(&quantifier.predicate));
+        } else if matches!(
+            name.as_deref(),
+            Some("matches" | "assert_matches" | "debug_assert_matches")
+        ) && let Ok(args) = mac.parse_body::<MatchesArgs>()
+        {
+            // The pattern has no control flow; the guard is evaluated in the clause.
+            self.visit_expr(&args.scrutinee);
+            if let Some(guard) = &args.guard {
+                self.visit_expr(guard);
+            }
+            for arg in &args.rest {
+                self.visit_expr(arg);
+            }
         } else if let Ok(args) =
             mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
         {
@@ -278,6 +344,33 @@ impl<'ast> Visit<'ast> for ExitFinder<'_> {
         } else {
             self.scan_tokens(mac.tokens.clone());
         }
+    }
+}
+
+/// The arguments of `matches!`, `assert_matches!` and `debug_assert_matches!`: an expression, a
+/// pattern with an optional guard, and then the format arguments of the assertions.
+struct MatchesArgs {
+    scrutinee: Expr,
+    guard: Option<Expr>,
+    rest: Punctuated<Expr, Token![,]>,
+}
+
+impl Parse for MatchesArgs {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let scrutinee = input.parse()?;
+        input.parse::<Token![,]>()?;
+        syn::Pat::parse_multi_with_leading_vert(input)?;
+        let guard = if input.parse::<Option<Token![if]>>()?.is_some() {
+            Some(input.parse()?)
+        } else {
+            None
+        };
+        let rest = if input.parse::<Option<Token![,]>>()?.is_some() {
+            Punctuated::parse_terminated(input)?
+        } else {
+            Punctuated::new()
+        };
+        Ok(MatchesArgs { scrutinee, guard, rest })
     }
 }
 
@@ -314,12 +407,16 @@ impl Parse for Quantifier {
 
 #[cfg(test)]
 mod tests {
+    use super::super::contracts::is_old_call;
+    use super::super::loop_contracts::is_lifted_by_loop_invariant;
     use super::*;
     use syn::parse_quote;
 
     /// The number of errors for `expr` as the expression of a `#[kani::<clause>]` clause.
-    fn errors(clause: &str, expr: Expr, lifted: &[&str]) -> usize {
-        reject_early_exits(clause, &expr, lifted).err().map_or(0, |error| error.into_iter().count())
+    fn errors(clause: &str, expr: Expr, is_lifted: &dyn Fn(&syn::ExprCall) -> bool) -> usize {
+        reject_early_exits(clause, &expr, is_lifted)
+            .err()
+            .map_or(0, |error| error.into_iter().count())
     }
 
     #[test]
@@ -347,6 +444,11 @@ mod tests {
             // In the arguments of a macro, also when they are not expressions.
             (parse_quote!(matches!(c?, Some(_))), 1),
             (parse_quote!(matches!(c, Some(x) if x? > 0)), 1),
+            (parse_quote!(matches!((), () if { break 'outer; true })), 1),
+            (parse_quote!(matches!((), () if { continue; true })), 1),
+            (parse_quote!(assert_matches!(c, Some(_), "{}", d?)), 1),
+            (parse_quote!(guard!(c => { break; })), 1),
+            (parse_quote!(guard!(c => { continue 'outer; })), 1),
             // In the bounds of a quantifier, which are not in its closure.
             (parse_quote!(kani::forall!(|i in (0, n?)| i < n)), 1),
             (parse_quote!(kani::exists!(|i: u8 in (0, { return true; })| i < n)), 1),
@@ -371,32 +473,44 @@ mod tests {
             ),
         ];
         for (expr, count) in cases {
-            assert_eq!(errors("requires", expr.clone(), &[]), count, "{}", quote::quote!(#expr));
+            assert_eq!(
+                errors("requires", expr.clone(), &no_lifted_calls),
+                count,
+                "{}",
+                quote::quote!(#expr)
+            );
         }
     }
 
     #[test]
     fn rejects_control_flow_in_lifted_arguments_everywhere() {
-        assert_eq!(errors("ensures", parse_quote!(|r| old(x?) == *r), &["old"]), 1);
-        assert_eq!(errors("ensures", parse_quote!(|r| (|| old(x?))() == *r), &["old"]), 1);
-        assert_eq!(errors("ensures", parse_quote!(|r| old(x) == *r), &["old"]), 0);
-        let lifted = ["on_entry", "prev"];
-        assert_eq!(errors("loop_invariant", parse_quote!(i < on_entry(n?)), &lifted), 1);
+        let ensures = |expr: Expr| errors("ensures", expr, &is_old_call);
+        assert_eq!(ensures(parse_quote!(|r| old(x?) == *r)), 1);
+        assert_eq!(ensures(parse_quote!(|r| (|| old(x?))() == *r)), 1);
+        assert_eq!(ensures(parse_quote!(|r| old(x) == *r)), 0);
+        // `old` moves only `old(..)`, not `::old(..)`, which stays in the closure.
+        assert_eq!(ensures(parse_quote!(|r| (|| ::old(x?))() == *r)), 0);
+        let invariant = |expr: Expr| errors("loop_invariant", expr, &is_lifted_by_loop_invariant);
+        assert_eq!(invariant(parse_quote!(i < on_entry(n?))), 1);
         assert_eq!(
-            errors(
-                "loop_invariant",
-                parse_quote!(
-                    (|| prev({
-                        return 0;
-                    }))()
-                        < i
-                ),
-                &lifted
-            ),
+            invariant(parse_quote!(
+                (|| prev({
+                    return 0;
+                }))()
+                    < i
+            )),
             1
         );
+        // The loop invariant moves calls whatever their leading `::`, `Self` type or generic
+        // arguments, inside closures too.
+        assert_eq!(invariant(parse_quote!((|| ::on_entry(n?))() < i)), 1);
+        assert_eq!(invariant(parse_quote!((|| ::prev(n?))() < i)), 1);
+        assert_eq!(invariant(parse_quote!((|| <T>::on_entry(n?))() < i)), 1);
+        assert_eq!(invariant(parse_quote!((|| on_entry::<u8>(n?))() < i)), 1);
+        // A path of several segments is not moved.
+        assert_eq!(invariant(parse_quote!((|| crate::on_entry(n?))() < i)), 0);
         // A function of the same name is lifted only in the clause kinds that lift it.
-        assert_eq!(errors("requires", parse_quote!(|| old(x?)), &[]), 0);
+        assert_eq!(errors("requires", parse_quote!(|| old(x?)), &no_lifted_calls), 0);
     }
 
     #[test]
@@ -451,12 +565,18 @@ mod tests {
             }),
             parse_quote!(kani::forall!(|i in (0, n)| { if i == 0 { return true; } i < n })),
             parse_quote!(matches!(c, Some(x) if x > 0)),
+            parse_quote!(matches!(c, Some(_) if loop { break true; })),
             parse_quote!(format!("{:?}", x).len() > 0),
             // `?Sized` in the tokens of a macro is a bound.
             parse_quote!(is_sized!(T: ?Sized)),
         ];
         for expr in cases {
-            assert_eq!(errors("requires", expr.clone(), &[]), 0, "{}", quote::quote!(#expr));
+            assert_eq!(
+                errors("requires", expr.clone(), &no_lifted_calls),
+                0,
+                "{}",
+                quote::quote!(#expr)
+            );
         }
         // The closure of a postcondition has its own control flow.
         let ensures = parse_quote!(|r| {
@@ -465,6 +585,6 @@ mod tests {
             }
             old(x) == 0
         });
-        assert_eq!(errors("ensures", ensures, &["old"]), 0);
+        assert_eq!(errors("ensures", ensures, &is_old_call), 0);
     }
 }

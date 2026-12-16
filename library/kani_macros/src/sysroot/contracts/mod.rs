@@ -520,7 +520,7 @@ use syn::{
     Error, Expr, ExprClosure, ImplItemFn, ItemFn, TraitItemFn, parse_macro_input, parse_quote,
 };
 
-use super::clause_exits::{all, reject_early_exits};
+use super::clause_exits::{all, no_lifted_calls, reject_early_exits};
 
 mod assert;
 mod bootstrap;
@@ -530,6 +530,8 @@ mod helpers;
 mod initialize;
 mod replace;
 mod shared;
+
+pub(super) use shared::is_old_call;
 
 const INTERNAL_RESULT_IDENT: &str = "result_kani_internal";
 const INTERNAL_SELF_IDENT: &str = "self_kani_internal";
@@ -677,14 +679,16 @@ impl ContractConditionsData {
         match self {
             ContractConditionsData::Requires { attr }
             | ContractConditionsData::PanicsOnlyIf { attr }
-            | ContractConditionsData::PanicsIf { attr } => reject_early_exits(&clause, attr, &[]),
+            | ContractConditionsData::PanicsIf { attr } => {
+                reject_early_exits(&clause, attr, &no_lifted_calls)
+            }
             // The postcondition is a closure, whose control flow stays inside it, but Kani
             // evaluates the arguments of `old` before the call, outside of the closure.
             ContractConditionsData::Ensures { attr } => {
-                reject_early_exits(&clause, &Expr::Closure(attr.clone()), &["old"])
+                reject_early_exits(&clause, &Expr::Closure(attr.clone()), &is_old_call)
             }
             ContractConditionsData::Modifies { attr } => {
-                all(attr.iter().map(|target| reject_early_exits(&clause, target, &[])))
+                all(attr.iter().map(|target| reject_early_exits(&clause, target, &no_lifted_calls)))
             }
         }
     }

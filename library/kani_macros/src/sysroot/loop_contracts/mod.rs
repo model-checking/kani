@@ -15,7 +15,7 @@ use syn::{
     parse_macro_input, parse_quote, visit_mut::VisitMut,
 };
 
-use super::clause_exits::{all, reject_early_exits};
+use super::clause_exits::{all, no_lifted_calls, reject_early_exits};
 
 /*
     Transform the loop to support on_entry(expr) : the value of expr before entering the loop
@@ -122,16 +122,20 @@ impl CallReplacer {
 
     //Check if the function name is old_name
     fn should_replace(&self, expr_path: &syn::ExprPath) -> bool {
-        let full_path = expr_path
-            .path
-            .segments
-            .iter()
-            .map(|seg| seg.ident.to_string())
-            .collect::<Vec<_>>()
-            .join("::");
-
-        full_path == self.old_name
+        path_name(expr_path) == self.old_name
     }
+}
+
+/// The name by which `CallReplacer` recognizes a call: the identifiers of the path's segments,
+/// whatever its leading `::`, its `Self` type and its generic arguments.
+fn path_name(expr_path: &syn::ExprPath) -> String {
+    expr_path.path.segments.iter().map(|seg| seg.ident.to_string()).collect::<Vec<_>>().join("::")
+}
+
+/// Whether `#[kani::loop_invariant]` evaluates the argument of `call` in the function, before the
+/// loop: a call of `on_entry` or `prev`, by the rule of `CallReplacer`, which moves them.
+pub(super) fn is_lifted_by_loop_invariant(call: &syn::ExprCall) -> bool {
+    matches!(call.func.as_ref(), Expr::Path(path) if matches!(path_name(path).as_str(), "on_entry" | "prev"))
 }
 
 impl VisitMut for CallReplacer {
@@ -762,12 +766,12 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     // generates: they must not leave that code.
     if let Err(err) = all(std::iter::once(&inv_expr)
         .chain(&other_invariants)
-        .map(|inv| reject_early_exits("loop_invariant", inv, &["on_entry", "prev"]))
+        .map(|inv| reject_early_exits("loop_invariant", inv, &is_lifted_by_loop_invariant))
         .chain(
             modifies_targets
                 .iter()
                 .flatten()
-                .map(|target| reject_early_exits("loop_modifies", target, &[])),
+                .map(|target| reject_early_exits("loop_modifies", target, &no_lifted_calls)),
         ))
     {
         let err = err.to_compile_error();
@@ -1108,7 +1112,9 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
         .into();
     }
     // Kani evaluates the measure in the function that contains the loop, before the loop.
-    if let Err(err) = all(decreases.iter().map(|d| reject_early_exits("loop_decreases", d, &[]))) {
+    if let Err(err) =
+        all(decreases.iter().map(|d| reject_early_exits("loop_decreases", d, &no_lifted_calls)))
+    {
         let LoopInput(loop_stmt) = parse_macro_input!(item as LoopInput);
         let err = err.to_compile_error();
         return quote!({ #err #loop_stmt }).into();
