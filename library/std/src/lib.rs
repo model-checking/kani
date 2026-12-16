@@ -252,7 +252,11 @@ impl core::fmt::Write for KaniPrintSink {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         // A real stream reads every byte it is given. Reading the first and the last byte checks
         // that the string lies in one live allocation (a `&str` into freed memory is reported),
-        // without a loop.
+        // without a loop. The bytes in between are not read. Reading one arbitrary byte instead
+        // would need `kani::any()`, whose value concrete playback would then hand to the next
+        // `kani::any()` of the harness, since the real `print!` of the playback test does not
+        // consume it. With `-Z uninit-checks`, the formatting code is reported as unsupported
+        // before it reaches this sink.
         if let (Some(first), Some(last)) = (s.as_bytes().first(), s.as_bytes().last()) {
             core::hint::black_box((*first, *last));
         }

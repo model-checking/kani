@@ -30,8 +30,18 @@ that only the formatting code makes, is not reported.
 
 With the unstable option `-Z print-formatting`, the print macros run the formatting code and write
 the output into a sink that discards it, so the `Display` and `Debug` implementations are checked
-like any other code. As in `std`, the macros panic if an implementation returns an error. The sink
-reads the first and the last byte of every string it receives, as a real stream would read them all.
-Formatting adds code to verify, so it can make a harness slower, in particular with symbolic
-values.
+with Kani's default checks. As in `std`, the macros panic if an implementation returns an error.
+The sink reads the first and the last byte of every string it receives, so a string that points
+to freed memory is reported, but it does not read the bytes in between.
+
+Some limits apply:
+
+- With `-Z uninit-checks`, every print is reported as unsupported, because the formatting code
+  calls methods through a trait object and uses `core::fmt::rt::Argument`, whose layout these
+  checks do not support. With `-Z valid-value-checks`, every print with an argument is reported as
+  unsupported, for `core::fmt::rt::Argument` too. So the implementations are not checked with
+  these options yet.
+- Formatting adds code to verify, so it can make a harness slower, in particular with symbolic
+  values. Some formats loop over their input, such as `{:#?}` of a slice, or a float with a width
+  and a precision, so they can need an unwinding bound (`#[kani::unwind]`) or take long to verify.
 
