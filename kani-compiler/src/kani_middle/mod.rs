@@ -66,6 +66,7 @@ pub fn strip_local_crate_prefix(name: String) -> String {
 pub mod abi;
 pub mod analysis;
 pub mod attributes;
+mod clause_exits;
 pub mod codegen_order;
 pub mod codegen_units;
 pub mod coercion;
@@ -338,6 +339,8 @@ pub fn check_reachable_items(tcx: TyCtxt, queries: &QueryDb, items: &[MonoItem])
             def_ids.insert(def_id);
         }
     }
+    // Check that the clauses that Kani evaluates in place cannot leave the code that evaluates them.
+    clause_exits::check_clause_exits(tcx, items);
     tcx.dcx().abort_if_errors();
 }
 

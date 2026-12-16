@@ -27,8 +27,16 @@
 //! `loop_decreases` measure that a call computes is computed once, before the loop, so that its
 //! decreases check fails. And with nested loops, clauses in closures gave CBMC a dead object in the
 //! write set of the outer loop.
+//!
+//! So the code that evaluates such a clause is put between the markers of a region (see
+//! [clause_region]), and the compiler checks, after the expansion of all macros, that every path
+//! from the start of a region reaches its end, unless it stops with a panic (see
+//! `kani_middle::clause_exits` in the compiler). This check reports the control flow that it sees
+//! here first, at its token.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
+use quote::{quote, quote_spanned};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -63,6 +71,58 @@ pub fn all(results: impl IntoIterator<Item = syn::Result<()>>) -> syn::Result<()
         }
     }
     errors.map_or(Ok(()), Err)
+}
+
+/// The kinds of clauses whose evaluation Kani puts in a region (see [clause_region]). The kind of a
+/// region is the remainder of its identifier by [CLAUSE_KINDS], which the compiler decodes with the
+/// same values (`kani_middle::clause_exits`) to name the clause in its error.
+#[derive(Clone, Copy)]
+pub enum ClauseKind {
+    Modifies = 0,
+    LoopModifies = 1,
+    LoopDecreases = 2,
+    OnEntry = 3,
+    Prev = 4,
+    LoopInvariant = 5,
+}
+
+/// The number of kinds of [ClauseKind].
+const CLAUSE_KINDS: usize = 8;
+
+/// The number of regions created so far, which makes the identifier of each region unique in the
+/// crate, and so in the function that contains it.
+static REGIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// The definitions of the markers of the regions, which the code that contains regions must have
+/// in scope. A marker does nothing: the compiler only looks for its calls.
+pub fn clause_marker_fns() -> TokenStream {
+    quote!(
+        #[inline(never)]
+        #[kanitool::fn_marker = "kani_clause_start"]
+        const fn kani_clause_start(_region: usize) {}
+        #[inline(never)]
+        #[kanitool::fn_marker = "kani_clause_end"]
+        const fn kani_clause_end(_region: usize) {}
+    )
+}
+
+/// Put the statements `stmts`, which evaluate a clause of kind `kind` at `span`, in a region: a
+/// call of `kani_clause_start` before them and a call of `kani_clause_end` after them, with the
+/// same identifier. The compiler checks that every path from the start reaches the end, so that the
+/// evaluation of the clause cannot leave the code that Kani generates for it through control flow
+/// that a macro expansion produces. The bindings of `stmts` stay in scope after the region.
+pub fn clause_region(kind: ClauseKind, span: Span, stmts: TokenStream) -> TokenStream {
+    let region = REGIONS.fetch_add(1, Ordering::Relaxed) * CLAUSE_KINDS + kind as usize;
+    let span = span.resolved_at(Span::call_site());
+    quote_spanned!(span=> kani_clause_start(#region); #stmts kani_clause_end(#region);)
+}
+
+/// Like [clause_region], for an expression `expr`, whose value the result has.
+pub fn clause_region_expr(kind: ClauseKind, span: Span, expr: TokenStream) -> TokenStream {
+    let value = quote_spanned!(span.resolved_at(Span::call_site())=> __kani_clause_region_value);
+    let stmts = quote!(let #value = #expr;);
+    let region = clause_region(kind, span, stmts);
+    quote!({ #region #value })
 }
 
 struct ExitFinder<'a> {

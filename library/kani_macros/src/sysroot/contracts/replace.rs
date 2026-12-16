@@ -14,6 +14,8 @@ use super::{
     helpers::*,
     shared::{build_ensures, split_for_remembers, try_as_result_assign},
 };
+use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
+use syn::spanned::Spanned;
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Create initial set of replace statements which is the return havoc.
@@ -178,8 +180,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 let havoc_stmts: Vec<_> = attr
                     .iter()
                     .map(|attr| {
-                        let bracketed =
-                            bracket_clause_expr(quote!(kani::internal::untracked_deref(&#attr)));
+                        // The target is evaluated in this closure, so it is in a region.
+                        let target = clause_region_expr(
+                            ClauseKind::Modifies,
+                            attr.span(),
+                            quote!(kani::internal::untracked_deref(&#attr)),
+                        );
+                        let bracketed = bracket_clause_expr(target);
                         quote!(unsafe {
                             kani::internal::write_any(kani::internal::Pointer::assignable(
                                 #bracketed,

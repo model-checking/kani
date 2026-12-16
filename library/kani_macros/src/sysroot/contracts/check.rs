@@ -13,6 +13,8 @@ use super::{
     helpers::*,
     shared::{build_ensures, split_for_remembers},
 };
+use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
+use syn::spanned::Spanned;
 
 const WRAPPER_ARG: &str = "_wrapper_arg";
 
@@ -110,7 +112,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 });
                 if let Some(Expr::Tuple(values)) = wrapper_tuple {
                     values.elems.extend(attr.iter().map(|attr| {
-                        let bracketed = bracket_clause_expr(quote!(#attr as *const _));
+                        // The target is evaluated in this closure, so it is in a region.
+                        let target = clause_region_expr(
+                            ClauseKind::Modifies,
+                            attr.span(),
+                            quote!(#attr as *const _),
+                        );
+                        let bracketed = bracket_clause_expr(target);
                         let expr: Expr = parse_quote!(#bracketed);
                         expr
                     }));

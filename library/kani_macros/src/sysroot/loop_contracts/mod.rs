@@ -15,7 +15,10 @@ use syn::{
     parse_macro_input, parse_quote, visit_mut::VisitMut,
 };
 
-use super::clause_exits::{all, no_lifted_calls, reject_early_exits};
+use super::clause_exits::{
+    ClauseKind, all, clause_marker_fns, clause_region, clause_region_expr, no_lifted_calls,
+    reject_early_exits,
+};
 
 /*
     Transform the loop to support on_entry(expr) : the value of expr before entering the loop
@@ -164,6 +167,7 @@ fn transform_function_calls(
     expr: Expr,
     function_name: &str,
     var_prefix: String,
+    kind: ClauseKind,
 ) -> TransformationResult {
     let mut replacer = CallReplacer::new(function_name, var_prefix);
     let mut transformed_expr = expr;
@@ -177,19 +181,20 @@ fn transform_function_calls(
         }
     }
 
-    // Generate declarations block of the newly generated variables (will added before the loop)
-    let declarations: Vec<Stmt> = newreplace
+    // Generate declarations block of the newly generated variables (will added before the loop),
+    // each in a region, since the argument is evaluated in the function
+    let declarations: Vec<proc_macro2::TokenStream> = newreplace
         .iter()
-        .map(|(call, var)| syn::parse_quote!(let mut #var = #call.clone();))
+        .map(|(call, var)| clause_region(kind, call.span(), quote!(let mut #var = #call.clone();)))
         .collect();
     let declarations_block: Block = syn::parse_quote!({
         #(#declarations)*
     });
 
     // Generate declarations block of the newly generated variables (will be added on the loop of the loop body)
-    let assignments: Vec<Stmt> = newreplace
+    let assignments: Vec<proc_macro2::TokenStream> = newreplace
         .into_iter()
-        .map(|(call, var)| syn::parse_quote!(#var = #call.clone();))
+        .map(|(call, var)| clause_region(kind, call.span(), quote!(#var = #call.clone();)))
         .collect();
     let assignments_block: Block = syn::parse_quote!({
         #(#assignments)*
@@ -780,8 +785,23 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     // The binding of the loop modifies clause of the loop, if any, which is put right before the
     // loop (after the code generated below for the loop, e.g. the `on_entry` variables or the
     // initialization of a `for` loop), so that it is attached to this loop.
-    let modifies_stmts =
-        modifies_targets.map(|targets| loop_modifies_binding(&targets)).unwrap_or_default();
+    // Each target is evaluated in the function, so it is in a region.
+    let modifies_stmts = modifies_targets
+        .map(|targets| {
+            let targets: Vec<Expr> = targets
+                .iter()
+                .map(|target| {
+                    let region = clause_region_expr(
+                        ClauseKind::LoopModifies,
+                        target.span(),
+                        quote!(#target),
+                    );
+                    syn::parse2(region).unwrap()
+                })
+                .collect();
+            loop_modifies_binding(&targets)
+        })
+        .unwrap_or_default();
     loop_stmt = while_let_rewrite(loop_stmt);
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     //We use Option to mark if the loop is a for loop.
@@ -810,8 +830,12 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     // adding on_entry variables
     let mut onentry_var_prefix: String = "__kani_onentry_var".to_owned();
     onentry_var_prefix.push_str(&loop_id);
-    let replace_onentry: TransformationResult =
-        transform_function_calls(inv_expr.clone(), "on_entry", onentry_var_prefix);
+    let replace_onentry: TransformationResult = transform_function_calls(
+        inv_expr.clone(),
+        "on_entry",
+        onentry_var_prefix,
+        ClauseKind::OnEntry,
+    );
     inv_expr = replace_onentry.transformed_expr.clone();
     let onentry_decl_stms = replace_onentry.declarations_block.stmts.clone();
 
@@ -819,7 +843,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut prev_var_prefix: String = "__kani_prev_var".to_owned();
     prev_var_prefix.push_str(&loop_id);
     let transform_inv: TransformationResult =
-        transform_function_calls(inv_expr.clone(), "prev", prev_var_prefix);
+        transform_function_calls(inv_expr.clone(), "prev", prev_var_prefix, ClauseKind::Prev);
     let has_prev = !transform_inv.declarations_block.stmts.is_empty();
     let prev_decl_stms = transform_inv.declarations_block.stmts.clone();
     let mut assign_stms = transform_inv.assignments_block.stmts.clone();
@@ -922,6 +946,12 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             .into();
         }
     }
+    // The markers of the regions of the clauses that are evaluated in the function, and, for a loop
+    // with `prev`, the check of the invariant when the loop does not run again after its first
+    // iteration, which is evaluated in the function as well.
+    let markers = clause_marker_fns();
+    let inline_invariant_check =
+        clause_region(ClauseKind::LoopInvariant, original_span, quote!(assert!(#inv_expr);));
     let ret: TokenStream = if let Some(ForLoopExtraStmts {
         init_iter_stmt,
         init_len_stmt,
@@ -935,6 +965,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         if has_prev {
             quote_spanned!(original_span =>
             {
+            #markers
             #init_iter_stmt
             #init_len_stmt
             assert!(#kani_iter_len > 0, "undefined prev when iter's length is zero");
@@ -963,7 +994,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
                 #loop_stmt
             }
             else {
-                assert!(#inv_expr);
+                #inline_invariant_check
             };
             }
             })
@@ -971,6 +1002,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         } else {
             quote_spanned!(original_span =>
             {
+            #markers
             #init_iter_stmt
             #init_len_stmt
             if #kani_iter_len > 0
@@ -996,6 +1028,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     } else if has_prev {
         quote_spanned!(original_span =>
         {
+        #markers
         if (#loop_guard) {
             #(#onentry_decl_stms)*
             #(#prev_decl_stms)*
@@ -1018,7 +1051,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
                 #loop_stmt
             }
             else {
-                assert!(#inv_expr);
+                #inline_invariant_check
             };
         }
         })
@@ -1026,6 +1059,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     } else {
         quote_spanned!(original_span =>
         {
+        #markers
         #(#onentry_decl_stms)*
         // Dummy function used to force the compiler to capture the environment.
         // We cannot call closures inside constant functions.
@@ -1121,9 +1155,14 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
     let loop_decreases_name: String = "kani_loop_decreases".to_owned();
     let loop_decreases_ident = format_ident!("{}", loop_decreases_name);
-    let loop_decreases_stmt: Stmt = parse_quote! {
-        let #loop_decreases_ident = (#(#decreases),*);
-    };
+    // The measure is evaluated in the function, so the binding is in a region.
+    let span = decreases.first().map_or_else(proc_macro2::Span::call_site, |d| d.span());
+    let loop_decreases_stmt = clause_region(
+        ClauseKind::LoopDecreases,
+        span,
+        quote!(let #loop_decreases_ident = (#(#decreases),*);),
+    );
+    let markers = clause_marker_fns();
     // Pass a reference to the binding to a function, so that the MIR optimizations of rustc keep
     // the assignment of the binding, which codegen needs to find the measure. Otherwise, if the
     // measure is a variable that is assigned only once, copy propagation replaces the binding by
@@ -1138,6 +1177,7 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
     let LoopInput(loop_stmt) = parse_macro_input!(item as LoopInput);
     let ret: TokenStream = quote!(
     {
+        #markers
         #loop_decreases_stmt
         #(#loop_decreases_keep_stmts)*
         #loop_stmt
