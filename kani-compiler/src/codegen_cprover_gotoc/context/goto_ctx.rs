@@ -108,6 +108,8 @@ pub struct GotocCtx<'tcx, 'r> {
     pub quantifier_spans: HashMap<InternedString, Span>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
+    /// The symbols of the static items declared in this codegen unit.
+    pub static_symbols: Vec<InternedString>,
 }
 
 /// Constructor
@@ -142,6 +144,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
+            static_symbols: Vec::new(),
         }
     }
 
