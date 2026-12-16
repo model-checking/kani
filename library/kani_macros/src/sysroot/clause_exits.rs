@@ -22,6 +22,11 @@
 //! `panics_only_if` clauses and the arguments of `old` in closures of their own (see
 //! `contracts::helpers::in_own_closure`), so that such control flow only leaves that closure there.
 //! The targets of `modifies` clauses and the clauses of loop contracts are evaluated without one.
+//! A closure would change what a `modifies` target borrows. A loop clause is evaluated in the
+//! function that contains the loop, which may be a `const fn`, where a closure cannot be called. A
+//! `loop_decreases` measure that a call computes is computed once, before the loop, so that its
+//! decreases check fails. And with nested loops, clauses in closures gave CBMC a dead object in the
+//! write set of the outer loop.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream};
