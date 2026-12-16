@@ -196,13 +196,8 @@ macro_rules! generate_models {
 
                 // Note that this check must come after the t_size check, c.f. https://github.com/model-checking/kani/issues/3896
                 let offset = offset.to_isize();
-                if offset == 0 {
-                    // It's always safe to perform an offset of length 0.
-                    return ptr;
-                }
 
                 let (byte_offset, overflow) = offset.overflowing_mul(t_size);
-                kani::safety_check(!overflow, "Offset in bytes overflows isize");
                 let orig_ptr = ptr.to_const_ptr();
                 // The equation below asserts Rust's semantic contract for `offset`:
                 // the address of the result must equal the address of the original
@@ -234,15 +229,24 @@ macro_rules! generate_models {
                 //   address over every object and blow up, e.g., on harnesses using
                 //   `sort()`).
                 let new_ptr = orig_ptr.wrapping_byte_offset(byte_offset);
-                let no_wrap = new_ptr.addr() == orig_ptr.addr().wrapping_add_signed(byte_offset);
-                kani::safety_check(
-                    no_wrap,
-                    "Offset result address must equal original pointer address plus offset",
-                );
-                kani::safety_check(
-                    kani::mem::same_allocation_internal(orig_ptr, new_ptr),
-                    "Offset result and original pointer must point to the same allocation",
-                );
+                // For an offset of zero the result is the original pointer and the
+                // checks below are trivially satisfied; keep this case free of
+                // `same_allocation_internal` so that dangling pointers used with
+                // offset zero do not trigger the unallocated-memory unsupported
+                // construct.
+                if offset != 0 {
+                    kani::safety_check(!overflow, "Offset in bytes overflows isize");
+                    let no_wrap =
+                        new_ptr.addr() == orig_ptr.addr().wrapping_add_signed(byte_offset);
+                    kani::safety_check(
+                        no_wrap,
+                        "Offset result address must equal original pointer address plus offset",
+                    );
+                    kani::safety_check(
+                        kani::mem::same_allocation_internal(orig_ptr, new_ptr),
+                        "Offset result and original pointer must point to the same allocation",
+                    );
+                }
                 P::from_const_ptr(new_ptr)
             }
 
@@ -281,8 +285,8 @@ macro_rules! generate_models {
 
             impl ToISize for usize {
                 fn to_isize(self) -> isize {
-                    if let Ok(val) = self.try_into() {
-                        val
+                    if self <= isize::MAX as usize {
+                        self as isize
                     } else {
                         kani::safety_check(false, "Offset value overflows isize");
                         unreachable!();
