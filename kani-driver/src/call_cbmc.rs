@@ -571,6 +571,19 @@ impl VerificationResult {
         }
     }
 
+    /// Drop the trace of every property, and keep everything else.
+    ///
+    /// Traces are by far the largest part of a result: CBMC reports one for every property that
+    /// it shows to fail, which includes satisfied covers and reachability checks, so even a
+    /// successful harness can have many of them.
+    pub fn drop_traces(&mut self) {
+        if let Ok(properties) = &mut self.results {
+            for property in properties {
+                property.trace = None;
+            }
+        }
+    }
+
     pub fn mock_success() -> VerificationResult {
         VerificationResult {
             status: VerificationStatus::Success,
@@ -814,7 +827,7 @@ pub fn resolve_harness_timeout(
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::args;
-    use crate::cbmc_output_parser::{PropertyId, SourceLocation};
+    use crate::cbmc_output_parser::{PropertyId, SourceLocation, TraceItem};
     use crate::metadata::tests::mock_proof_harness;
     use clap::Parser;
 
@@ -976,6 +989,56 @@ pub(crate) mod tests {
         assert!(matches!(vr.status, VerificationStatus::Failure));
         assert!(matches!(vr.failed_properties, FailedProperties::Other));
         assert!(matches!(vr.results, Err(ExitStatus::OutOfMemory)));
+    }
+
+    #[test]
+    fn drop_traces_keeps_everything_else() {
+        let trace_item = TraceItem {
+            step_type: "assignment".to_string(),
+            lhs: Some("x".to_string()),
+            source_location: None,
+            value: None,
+        };
+        let with_trace = |class, id, status| Property {
+            trace: Some(vec![trace_item.clone(); 3]),
+            ..property(class, id, status)
+        };
+        let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
+            process_status: 10,
+            processed_items: vec![
+                ParserItem::Result {
+                    result: vec![
+                        with_trace("assertion", 1, CheckStatus::Failure),
+                        property("assertion", 2, CheckStatus::Success),
+                        with_trace("cover", 3, CheckStatus::Satisfied),
+                    ],
+                },
+                ParserItem::ProverStatus { _c_prover_status: "failure".to_string() },
+            ],
+        };
+        let mut vr = VerificationResult::from(output, false, Instant::now());
+        let summary = |vr: &VerificationResult| {
+            let properties = vr.results.as_ref().unwrap();
+            let checks = properties
+                .iter()
+                .map(|p| (p.property_name(), p.description.clone(), p.status))
+                .collect::<Vec<_>>();
+            (vr.status, format!("{:?}", vr.failed_properties), checks)
+        };
+        let before = summary(&vr);
+        assert_eq!(vr.results.as_ref().unwrap().iter().filter(|p| p.trace.is_some()).count(), 2);
+
+        vr.drop_traces();
+
+        assert!(vr.results.as_ref().unwrap().iter().all(|p| p.trace.is_none()));
+        assert_eq!(summary(&vr), before);
+
+        // A result without properties (CBMC did not report them) is left as is.
+        let mut no_results = VerificationResult::mock_failure();
+        no_results.drop_traces();
+        assert!(matches!(no_results.results, Err(ExitStatus::Other(42))));
     }
 
     #[test]

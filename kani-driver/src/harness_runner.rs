@@ -32,6 +32,9 @@ pub(crate) struct HarnessRunner<'sess, 'pr> {
 
 /// The result of checking a single harness. This both hangs on to the harness metadata
 /// (as a means to identify which harness), and provides that harness's verification result.
+///
+/// The traces of the result's properties are kept only if a report written at the end of the run
+/// reads them (see [`KaniSession::final_reports_read_traces`]).
 pub(crate) struct HarnessResult<'pr> {
     pub harness: &'pr HarnessMetadata,
     pub result: VerificationResult,
@@ -162,7 +165,7 @@ impl<'pr> HarnessRunner<'_, 'pr> {
                     self.sess.synthesize_loop_contracts(goto_file, goto_file, harness)?;
                 }
 
-                let result = self.sess.check_harness(goto_file, self.project, harness)?;
+                let mut result = self.sess.check_harness(goto_file, self.project, harness)?;
 
                 // Update progress indicator if active
                 if progress_indicator.is_active() {
@@ -174,6 +177,14 @@ impl<'pr> HarnessRunner<'_, 'pr> {
 
                 let aborts =
                     self.sess.args.fail_fast && result.status == VerificationStatus::Failure;
+
+                // `check_harness` has printed the harness's results and generated its concrete
+                // playback test, which are the only uses of the traces until the end of the run.
+                // The result of every harness is kept until then, so keeping the traces would
+                // make the memory of a run grow with the size of all traces of all harnesses.
+                if !self.sess.final_reports_read_traces() {
+                    result.drop_traces();
+                }
 
                 Ok(Completed { payload: HarnessResult { harness, result }, aborts })
             })
@@ -190,6 +201,13 @@ impl<'pr> HarnessRunner<'_, 'pr> {
 }
 
 impl KaniSession {
+    /// Whether a report written once every harness has been checked reads the traces of the
+    /// properties: SARIF uses the location of a trace step for a property without one, and
+    /// `--export-json` says whether a trace is available.
+    pub(crate) fn final_reports_read_traces(&self) -> bool {
+        self.args.sarif.is_some() || self.args.export_json.is_some()
+    }
+
     fn process_output(
         &self,
         result: &VerificationResult,
