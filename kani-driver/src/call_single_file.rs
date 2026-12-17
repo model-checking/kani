@@ -232,6 +232,7 @@ impl KaniSession {
                 "-Z",
                 "mir-enable-passes=-RemoveStorageMarkers",
                 "--check-cfg=cfg(kani)",
+                "--check-cfg=cfg(kani_print_formatting)",
                 // Do not invoke the linker since the compiler will not generate real object files
                 "-Clinker=echo",
             ]
@@ -263,6 +264,13 @@ impl KaniSession {
 
         if self.args.coverage {
             flags.push("-Zmir-enable-passes=-SingleUseConsts".into());
+        }
+
+        // The print macros of Kani's `std` format their arguments only under this cfg
+        // (`library/std/src/lib.rs`). It is set for every crate, since the macros expand where
+        // they are used.
+        if self.args.common_args.unstable_features.contains(UnstableFeature::PrintFormatting) {
+            flags.push("--cfg=kani_print_formatting".into());
         }
 
         if self.args.prove_safety_only {

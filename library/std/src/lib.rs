@@ -191,32 +191,89 @@ macro_rules! debug_assert_ne {
     ($($x:tt)*) => ({ if cfg!(debug_assertions) { $crate::assert_ne!($($x)*); } })
 }
 
-// Override the print macros to skip all the printing functionality (which
-// is not relevant for verification)
+// Override the print macros to skip all the printing functionality (which is not relevant for
+// verification): they evaluate their arguments, but neither format nor print them, so the
+// `Display` and `Debug` implementations of the arguments are not checked. With
+// `-Z print-formatting` (which sets `--cfg kani_print_formatting`), they run the formatting code
+// too, writing into a sink that discards the output.
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! print {
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! eprint {
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! println {
     () => { $crate::print!("\n") };
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! eprintln {
     () => { $crate::eprint!("\n") };
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
+}
+
+/// The sink into which the print macros format their arguments under `-Z print-formatting`: the
+/// output is discarded, only the formatting code runs.
+#[cfg(not(feature = "concrete_playback"))]
+struct KaniPrintSink;
+
+#[cfg(not(feature = "concrete_playback"))]
+impl core::fmt::Write for KaniPrintSink {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        // A real stream reads every byte it is given. Reading the first and the last byte checks
+        // that the string lies in one live allocation (a `&str` into freed memory is reported),
+        // without a loop. The bytes in between are not read. Reading one arbitrary byte instead
+        // would need `kani::any()`, whose value concrete playback would then hand to the next
+        // `kani::any()` of the harness, since the real `print!` of the playback test does not
+        // consume it. With `-Z uninit-checks`, the formatting code is reported as unsupported
+        // before it reaches this sink.
+        if let (Some(first), Some(last)) = (s.as_bytes().first(), s.as_bytes().last()) {
+            core::hint::black_box((*first, *last));
+        }
+        Ok(())
+    }
+}
+
+/// Format `args` as the print macros would, without printing them. Like `std`, panic if a
+/// formatting trait implementation returns an error although the sink did not.
+#[cfg(not(feature = "concrete_playback"))]
+#[doc(hidden)]
+pub fn __kani_format_print_args(args: core::fmt::Arguments<'_>) {
+    if core::fmt::write(&mut KaniPrintSink, args).is_err() {
+        panic!(
+            "a formatting trait implementation returned an error when the underlying stream did not"
+        );
+    }
 }
 
 #[cfg(not(feature = "concrete_playback"))]
