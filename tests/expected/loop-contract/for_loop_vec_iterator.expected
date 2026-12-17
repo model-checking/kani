@@ -1,0 +1,7 @@
+Checking harness vec_iterator_keeps_boxed_elements...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness vec_iterator_keeps_elements...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.
