@@ -72,6 +72,23 @@ macro_rules! kani_valid_value {
             }
         }
 
+        /// Whether a reference or `Box` with the address and metadata of `ptr` may exist: its
+        /// pointee is zero-sized, or all of its bytes are in a live allocation. Producing a
+        /// dangling reference is undefined behavior even if it is never dereferenced
+        /// (<https://doc.rust-lang.org/reference/behavior-considered-undefined.html>).
+        ///
+        /// Only meaningful in an assertion: for a pointer that is not valid, `is_allocated` may
+        /// return either value.
+        #[kanitool::disable_checks(pointer)]
+        #[kanitool::fn_marker = "IsDereferenceableModel"]
+        fn is_dereferenceable<T: ?Sized>(ptr: *const T) -> bool {
+            match super::mem::checked_size_of_raw(ptr) {
+                Some(0) => true,
+                Some(size) => unsafe { super::mem::is_allocated(ptr as *const (), size) },
+                None => false,
+            }
+        }
+
         /// Whether one of the `size` bytes at `ptr` was written untyped.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "IsUntypedWriteModel"]
