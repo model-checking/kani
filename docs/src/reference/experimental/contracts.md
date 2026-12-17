@@ -118,4 +118,6 @@ Keep in mind that:
 Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.
 If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani cannot check the contract by induction.
 Verification then fails with a check that says that Kani could not detect this recursion at compile time, which is not currently supported by Kani.
-Add `#[kani::recursion]` to the function to use induction in that case.
+
+The `#[kani::recursion]` attribute is deprecated.
+Kani used to require it on recursive functions with a contract, but it now detects recursion, so the attribute has no effect, and Kani warns when it is used.

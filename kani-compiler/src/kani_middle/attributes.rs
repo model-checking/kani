@@ -135,8 +135,8 @@ enum KaniAttributeKind {
     /// expanded with additional pointer arguments that are not used in the function
     /// but referenced by the `modifies` annotation.
     ModifiesWrapper,
-    /// Attribute used to mark contracts for functions with recursion.
-    /// Kani then checks the contract by induction even if it does not detect the recursion.
+    /// Deprecated attribute that used to mark contracts for functions with recursion. Kani now
+    /// detects recursion, so the attribute has no effect, and Kani warns when it is used.
     Recursion,
     /// Generic marker that can be used to mark functions so this list doesn't have to keep growing.
     /// This takes a key which is the marker.
@@ -293,8 +293,22 @@ impl<'tcx> KaniAttributes<'tcx> {
             .collect()
     }
 
-    pub(crate) fn has_recursion(&self) -> bool {
-        self.map.contains_key(&KaniAttributeKind::Recursion)
+    /// Warn about the deprecated attributes of this item.
+    pub(super) fn check_deprecated_attributes(&self) {
+        if let Some(attrs) = self.map.get(&KaniAttributeKind::Recursion) {
+            self.tcx
+                .dcx()
+                .struct_span_warn(
+                    attr_span(attrs[0]),
+                    "the `kani::recursion` attribute is deprecated and has no effect: Kani now \
+                     detects recursion when it checks a function contract",
+                )
+                .with_help(
+                    "remove the attribute; see \
+                     https://model-checking.github.io/kani/reference/experimental/contracts.html#recursive-functions",
+                )
+                .emit();
+        }
     }
 
     /// Parse and extract the `proof_for_contract(TARGET)` attribute. The

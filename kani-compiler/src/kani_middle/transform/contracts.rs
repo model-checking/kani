@@ -712,12 +712,13 @@ impl FunctionWithContractPass {
     ///
     /// A re-entry uses the contract replacement, so that the contract is verified by
     /// induction (the rule for recursive procedures): the check of the body may assume that
-    /// recursive calls satisfy the contract. Kani compiles the replacement if the function has
-    /// `#[kani::recursion]`, or if [find_reentry_path] finds a call path from `instance` back
-    /// to itself. Otherwise, a re-entry is a recursion that the call-graph search does not see,
-    /// such as a call through a function pointer created by the harness, and it fails
-    /// verification as an unsupported construct (see [Self::set_check_mode]). It must not reach
-    /// the check closure, which would assume the contract's precondition (see #5016).
+    /// recursive calls satisfy the contract. Kani compiles the replacement if
+    /// [find_reentry_path] finds a call path from `instance` back to itself. Otherwise, a
+    /// re-entry is a recursion that the call-graph search does not see, such as a call through
+    /// a function pointer created by the harness, and it fails verification as an unsupported
+    /// construct (see [Self::set_check_mode]). It must not reach the check closure, which would
+    /// assume the contract's precondition (see #5016). The deprecated `#[kani::recursion]`
+    /// attribute has no effect.
     ///
     /// The replacement havocs the return value and the `modifies` targets, so it needs them
     /// to implement `kani::Arbitrary`. Kani only keeps it when it may be used, so contracts of
@@ -733,12 +734,9 @@ impl FunctionWithContractPass {
     ) -> (ContractMode, ContractMode) {
         let nested =
             if self.assert_contracts { ContractMode::Assert } else { ContractMode::Original };
-        let recursive = KaniAttributes::for_def_id(tcx, fn_def.def_id()).has_recursion() || {
-            let path = find_reentry_path(tcx, instance, &self.stubs);
-            debug!(?path, "check_modes: call path back to the function under verification");
-            path.is_some()
-        };
-        let reentry = if recursive {
+        let path = find_reentry_path(tcx, instance, &self.stubs);
+        debug!(?path, "check_modes: call path back to the function under verification");
+        let reentry = if path.is_some() {
             if self.report_missing_arbitrary(tcx, fn_def, body) {
                 // Compilation fails. Do not keep the replacement, so that `AnyModifiesPass`
                 // does not report the same types again.

@@ -5,7 +5,8 @@
 //! Kani checks the contracts of mutually recursive functions with `#[kani::recursion]` by
 //! induction. While Kani checks the contract of `mutual_a`, the call to `mutual_b` asserts
 //! `mutual_b`'s contract around its body, and the call back to `mutual_a` uses `mutual_a`'s
-//! contract, which is sound. Kani used to reject this program.
+//! contract, which is sound. Kani used to reject this program. The attribute is deprecated and
+//! has no effect.
 
 #[kani::requires(x < 100)]
 #[kani::ensures(|&result| result <= x)]

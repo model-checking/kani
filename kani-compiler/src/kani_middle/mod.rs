@@ -89,10 +89,18 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     let mut all_stub_verified_targets = FxHashMap::default();
     let mut all_contract_targets = HashSet::new();
 
+    let crate_items = tcx.hir_crate_items(());
+    let methods = crate_items.impl_items().map(|item| item.owner_id.def_id.to_def_id());
+    let trait_methods = crate_items.trait_items().map(|item| item.owner_id.def_id.to_def_id());
+    for def_id in methods.chain(trait_methods) {
+        KaniAttributes::for_item(tcx, def_id).check_deprecated_attributes();
+    }
+
     for item in tcx.hir_free_items() {
         let def_id = item.owner_id.def_id.to_def_id();
-        let (stub_verified_targets, contract_targets) =
-            KaniAttributes::for_item(tcx, def_id).check_attributes();
+        let attributes = KaniAttributes::for_item(tcx, def_id);
+        attributes.check_deprecated_attributes();
+        let (stub_verified_targets, contract_targets) = attributes.check_attributes();
         all_stub_verified_targets.extend(stub_verified_targets);
         all_contract_targets.extend(contract_targets);
 

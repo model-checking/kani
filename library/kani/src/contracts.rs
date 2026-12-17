@@ -264,8 +264,9 @@
 //! or trait objects. A call to another instance of a generic function is not a
 //! recursive call. A recursion that Kani does not detect at compile time (for
 //! example through a function pointer created by the harness) is not
-//! supported: verification fails when the function re-enters itself. Add
-//! `#[kani::recursion]` to the function to use induction anyway.
+//! supported: verification fails when the function re-enters itself. The
+//! `#[kani::recursion]` attribute that Kani used to require on recursive
+//! functions is deprecated and has no effect.
 //!
 //! Inductive verification proves partial correctness: the contract holds when
 //! the function returns, but the termination of the recursion is not checked.

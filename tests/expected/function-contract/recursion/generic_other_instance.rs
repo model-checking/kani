@@ -3,7 +3,8 @@
 // kani-flags: -Zfunction-contracts
 
 //! A call to another monomorphization of a generic function is not a re-entry, so Kani does
-//! not assume its contract (#5017). `f::<u16>` returns 1, so the contract `*r == 0` is false
+//! not assume its contract (#5017). `f` keeps the deprecated `#[kani::recursion]` of the
+//! reproducer of #5017: the attribute has no effect. `f::<u16>` returns 1, so the contract `*r == 0` is false
 //! for `f::<u8>`, which returns `f::<u16>(x)`. In `g`, the other instance is itself recursive:
 //! its recursion is unwound, since the harness does not check its contract, so the harness
 //! needs a bound.
