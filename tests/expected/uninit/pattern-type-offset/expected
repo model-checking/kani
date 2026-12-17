@@ -1,0 +1,19 @@
+Checking harness nonnull_field_init_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness slice_ptr_len_uninit...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `WithSlicePtr`
+VERIFICATION:- FAILED
+
+Checking harness box_field_uninit...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `WithBox`
+VERIFICATION:- FAILED
+
+Checking harness nonnull_field_uninit...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `WithNonNull`
+VERIFICATION:- FAILED
+
+Verification failed for - nonnull_field_uninit
+Verification failed for - box_field_uninit
+Verification failed for - slice_ptr_len_uninit
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.
