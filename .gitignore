@@ -90,3 +90,8 @@ tests/kani-multicrate/type-mismatch/mismatch/target
 /docs/gen_src
 /docs/mdbook*
 /kani-*.tar.gz
+
+.local/
+.direnv/
+result
+result-*

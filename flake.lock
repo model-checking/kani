@@ -1,0 +1,154 @@
+{
+  "nodes": {
+    "cbmc-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1787282586,
+        "narHash": "sha256-GHpgcGBE/AAhTVxGVzTPMdZ8BkuXa7/OgMumZJ8ENRc=",
+        "owner": "diffblue",
+        "repo": "cbmc",
+        "rev": "820ff0f555b43fb78e0cd9332e498461bd14244b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "diffblue",
+        "ref": "cbmc-6.11.0",
+        "repo": "cbmc",
+        "type": "github"
+      }
+    },
+    "charon-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795511394,
+        "narHash": "sha256-/0WbqUov/ZK/xbv/MbYb0O1Jis1VLO3gx4aH1nSn3uA=",
+        "owner": "AeneasVerif",
+        "repo": "charon",
+        "rev": "01d8875fd599a2a38f56fb96fed6880b8492fb09",
+        "type": "github"
+      },
+      "original": {
+        "owner": "AeneasVerif",
+        "repo": "charon",
+        "rev": "01d8875fd599a2a38f56fb96fed6880b8492fb09",
+        "type": "github"
+      }
+    },
+    "flake-utils": {
+      "inputs": {
+        "systems": "systems"
+      },
+      "locked": {
+        "lastModified": 1794427683,
+        "narHash": "sha256-o7ey9gEilsxaifqJWnBDlYSKbNWYQYtKwDyXeZU2kaU=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "cd489559845d81f673a12885576016c65cbe9363",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
+      }
+    },
+    "kissat-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1726136721,
+        "narHash": "sha256-+y9TlSEgnMTtRT9F6OBSle9OqGfljChcHOFJ5lgwjyk=",
+        "owner": "arminbiere",
+        "repo": "kissat",
+        "rev": "43f02cf3e992cb44653b35e5cb26f93281552ae0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "arminbiere",
+        "ref": "rel-4.0.1",
+        "repo": "kissat",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1797493581,
+        "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "1e69be93f90631933f1b6cb823bc985c152d2575",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "cbmc-src": "cbmc-src",
+        "charon-src": "charon-src",
+        "flake-utils": "flake-utils",
+        "kissat-src": "kissat-src",
+        "nixpkgs": "nixpkgs",
+        "rust-overlay": "rust-overlay",
+        "z3-src": "z3-src"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797495327,
+        "narHash": "sha256-iaVY4RPGul5aSYu0UtdPH+7OBt6kWplOWlSSPeeyqc0=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "d7247da512f137bc56f529511a0fea50ec0b37b3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "systems": {
+      "locked": {
+        "lastModified": 1791244623,
+        "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "d36eeed142f88b5a636f2e3856a53c61654cf29b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    },
+    "z3-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796428551,
+        "narHash": "sha256-lsnYwFLk2yDBCRCSi2YcfSO9STM3FKK8QYBbZdHi/sE=",
+        "owner": "Z3Prover",
+        "repo": "z3",
+        "rev": "a73b5d76aeb833b3e5a7cc4be0d5d4a300994b6c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Z3Prover",
+        "ref": "z3-5.5.0",
+        "repo": "z3",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

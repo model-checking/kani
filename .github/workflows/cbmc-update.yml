@@ -67,6 +67,16 @@ jobs:
             echo "next_step=none" >> $GITHUB_ENV
           fi
 
+      - name: Install Nix
+        if: env.next_step == 'create_pr'
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Sync solver versions into the Nix flake
+        if: env.next_step == 'create_pr'
+        env:
+          NIX_CONFIG: "access-tokens = github.com=${{ github.token }}"
+        run: ./scripts/sync-flake-solvers.sh
+
       - name: Create Pull Request
         if: ${{ env.next_step == 'create_pr' }}
         uses: peter-evans/create-pull-request@v8
@@ -76,7 +86,7 @@ jobs:
           delete-branch: true
           title: 'Automatic upgrade of CBMC from ${{ env.CBMC_VERSION }} to ${{ env.CBMC_LATEST }}'
           body: >
-            Upgrade CBMC to its latest release.
+            Upgrade CBMC to its latest release and sync the Nix flake's CBMC pin.
 
       - name: Create Issue
         if: ${{ env.next_step == 'create_issue' }}

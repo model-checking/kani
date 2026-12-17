@@ -1,6 +1,6 @@
 module/mod.rs:10:5 in function module::not_empty
 main.rs:13:5 in function same_file
-/toolchains/
+lib/rustlib/src/rust/library/
 alloc/src/vec/mod.rs:
 in function <std::vec::Vec<i32> as std::ops::Drop>::drop
 
