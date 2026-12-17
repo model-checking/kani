@@ -91,6 +91,9 @@ pub enum UnstableFeature {
     LoopContracts,
     /// Memory predicate APIs.
     MemPredicates,
+    /// Run the code that the print macros (`print!`, `println!`, `eprint!`, `eprintln!`) run to
+    /// format their arguments, so that their `Display` and `Debug` implementations are checked.
+    PrintFormatting,
     /// Enable vtable restriction.
     RestrictVtable,
     /// Enable source-based code coverage workflow.

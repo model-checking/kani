@@ -50,6 +50,11 @@ The following classes of undefined behavior are **not detected** by Kani:
 - **Incorrect use of inline assembly**: Kani does not support inline assembly.
   Global assembly (`global_asm!`) is ignored with a warning.
 - **ABI violations**: Kani relies on `rustc` for ABI checking.
+- **Formatting code in the print macros**: `print!`, `println!`, `eprint!`
+  and `eprintln!` do not run the `Display` and `Debug` implementations of their
+  arguments, so undefined behavior or a panic inside those implementations is
+  not detected unless the unstable `-Z print-formatting` flag is enabled. See
+  [Formatting in the print macros](./overrides.md#formatting-in-the-print-macros).
 - **Transmute to invalid values**: `kani::any()` always produces valid values,
   but `transmute` of invalid bit patterns is not detected unless the unstable
   `-Z valid-value-checks` flag is enabled.
