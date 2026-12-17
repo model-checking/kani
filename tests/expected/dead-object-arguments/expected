@@ -1,0 +1,13 @@
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function arg_read_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function arg_field_read_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function local_field_read_after_scope
+
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.
