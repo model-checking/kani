@@ -1370,7 +1370,7 @@ impl<'tcx> FnAbiOfHelpers<'tcx> for GotocCtx<'tcx, '_> {
 /// This drops the overflow check, which is acceptable inside quantifier bodies
 /// where CBMC requires side-effect-free expressions.
 #[allow(clippy::collapsible_if, clippy::cmp_owned)]
-fn simplify_overflow_result(expr: &Expr) -> Expr {
+pub(crate) fn simplify_overflow_result(expr: &Expr) -> Expr {
     use cbmc::goto_program::BinaryOperator::*;
     match expr.value() {
         // Member(Struct([f0, f1, ...]), "N") → simplify(fN)

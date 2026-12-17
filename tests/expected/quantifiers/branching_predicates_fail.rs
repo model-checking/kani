@@ -80,3 +80,64 @@ fn loop_invariant_implication_fail() {
         a[i] = true;
     }
 }
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_checked_add_fail() {
+    let a: [u8; 4] = [0, 1, 2, 3];
+    assert!(kani::exists!(|i in (0, 8)| i < 4 && a[i] + 1 == 100), "false exists with checked add");
+}
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_guarded_division_fail() {
+    assert!(
+        kani::exists!(|i in (0, 4)| i != 0 && 10 / i > 100),
+        "false exists with guarded division"
+    );
+}
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_guarded_remainder_fail() {
+    assert!(
+        kani::exists!(|i in (1, 4)| if i > 1 { 12 % i == 1 } else { false }),
+        "false exists with guarded remainder"
+    );
+}
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_branch_free_division_fail() {
+    assert!(kani::exists!(|i in (1, 4)| 10 / i > 100), "false branch-free exists with division");
+}
+
+#[kani::proof]
+fn forall_reassigned_parameter_fail() {
+    assert!(
+        kani::internal::kani_forall(0usize, 8usize, |mut i: usize| {
+            i >>= 1;
+            i < 2
+        }),
+        "false forall with reassigned parameter"
+    );
+}
+
+fn gt10(x: usize) -> bool {
+    x > 10
+}
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_function_call_fail() {
+    assert!(kani::exists!(|i in (0, 4)| gt10(i)), "false exists with function call");
+}
+
+#[kani::proof]
+#[kani::solver(z3)]
+fn exists_branching_function_call_fail() {
+    assert!(
+        kani::exists!(|i in (0, 4)| i < 4 && gt10(i)),
+        "false branching exists with function call"
+    );
+}
