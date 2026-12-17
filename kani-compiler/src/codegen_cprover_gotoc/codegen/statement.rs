@@ -502,7 +502,21 @@ impl GotocCtx<'_, '_> {
                         self.codegen_place_stable(&place, loc)
                     )
                     .goto_expr;
-                    assert_eq!(rty, self.place_ty_stable(&place), "Unexpected return type");
+                    let body_rty = self.place_ty_stable(&place);
+                    if rty != body_rty {
+                        // Holes in rustc's type system can make a function's signature and its
+                        // body normalize the return type to different types (for example
+                        // https://github.com/rust-lang/rust/issues/57893): the value returned is
+                        // then reinterpreted as another type. Fail closed instead of crashing.
+                        return self.codegen_unimplemented_stmt(
+                            &format!(
+                                "Returning a value of type `{body_rty}` from a function whose \
+                                 signature returns `{rty}`"
+                            ),
+                            loc,
+                            "https://github.com/model-checking/kani/issues/4841",
+                        );
+                    }
                     if rty.kind().is_bool() {
                         place_expr.cast_to(Type::c_bool()).ret(loc)
                     } else {
