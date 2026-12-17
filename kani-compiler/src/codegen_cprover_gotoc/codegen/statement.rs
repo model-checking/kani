@@ -1091,6 +1091,19 @@ impl GotocCtx<'_, '_> {
 
         let vtable_ref = trait_fat_ptr.to_owned().member("vtable", &self.symbol_table);
         let vtable = vtable_ref.dereference();
+        if vtable.typ().lookup_field_type(vtable_field_name, &self.symbol_table).is_none() {
+            // rustc can lay out the vtable of a trait object type that it believes can never be
+            // constructed without the slots of some methods
+            // (https://github.com/rust-lang/rust/issues/164521), so a call can name a slot that the
+            // vtable does not have. Fail closed instead of crashing.
+            return vec![self.codegen_unimplemented_stmt(
+                &format!(
+                    "Calling a trait method through slot {idx} of a vtable that has no such slot"
+                ),
+                loc,
+                "https://github.com/model-checking/kani/issues/new/choose",
+            )];
+        }
         let fn_ptr = vtable.member(vtable_field_name, &self.symbol_table);
         trace!(fn_typ=?fn_ptr.typ(), "codegen_virtual_funcall");
 
