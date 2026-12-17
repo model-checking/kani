@@ -518,8 +518,11 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
 
         // A missing link is the connections between the arguments in the caller and parameters in
-        // the callee, add it to the graph.
-        if self.tcx.is_closure_like(instance.def.def_id()) {
+        // the callee, add it to the graph. A coroutine is closure-like, but its body takes its
+        // arguments one by one, like a function's (the `next` of a `gen` block passes only the
+        // coroutine), so it is connected as a regular call.
+        let def_id = instance.def.def_id();
+        if self.tcx.is_closure_like(def_id) && !self.tcx.is_coroutine(def_id) {
             // This means we encountered a closure call.
             // Sanity check. The first argument is the closure itself and the second argument is the tupled arguments from the caller.
             assert!(args.len() == 2);
