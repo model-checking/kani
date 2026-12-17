@@ -167,7 +167,10 @@ impl<'tcx> PointsToGraph<'tcx> {
                 | ProjectionElem::Subslice { .. }
                 | ProjectionElem::Downcast(..)
                 | ProjectionElem::OpaqueCast(..)
-                | ProjectionElem::UnwrapUnsafeBinder(..) => {
+                | ProjectionElem::UnwrapUnsafeBinder(..)
+                // `Wrap` (rust-lang/rust#166666) only changes the type of the place, e.g. from
+                // `T` to `MaybeDangling<T>`.
+                | ProjectionElem::Wrap(..) => {
                     /* There operations are no-ops w.r.t aliasing since we are tracking it on per-object basis. */
                 }
             }

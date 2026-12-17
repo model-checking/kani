@@ -303,7 +303,7 @@ impl CodegenBackend for GotocCodegenBackend {
         let target_config = TargetConfig {
             // As of nightly-2026-08-21 the separate stable/unstable `Vec<Symbol>` feature lists
             // are a single `UnordSet`, so there is no longer an unstable list to populate.
-            internal_target_features: UnordSet::from_iter(target_features),
+            rust_target_features: UnordSet::from_iter(target_features),
             has_reliable_f16,
             has_reliable_f16_math: has_reliable_f16,
             // CBMC has no bfloat16 type, so `f16b` is not supported.

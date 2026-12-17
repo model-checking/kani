@@ -168,7 +168,7 @@ impl LlbcCodegenBackend {
 impl CodegenBackend for LlbcCodegenBackend {
     fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
         let target_config = TargetConfig {
-            internal_target_features: UnordSet::from_iter(required_target_features(sess)),
+            rust_target_features: UnordSet::from_iter(required_target_features(sess)),
             // The remaining fields keep rustc's defaults.
             has_reliable_f16: true,
             has_reliable_f16_math: true,
