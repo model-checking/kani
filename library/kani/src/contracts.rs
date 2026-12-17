@@ -206,6 +206,13 @@
 //! Unlike `proof_for_contract` multiple `stub_verified` attributes are allowed
 //! on the same proof harness though they must target different functions.
 //!
+//! When Kani replaces a function by its contract, it does not drop the by-value
+//! arguments that the body consumes (moves): the contract describes what
+//! happens to them. It still drops the other by-value arguments when the
+//! replacement returns, as the function does. The memory that a consumed
+//! argument owns is not freed by the replacement, so CBMC's memory-leak check,
+//! which Kani does not enable, may report it.
+//!
 //! ## Panic Conditions
 //!
 //! By default, a [`proof_for_contract`][macro@proof_for_contract] harness reports

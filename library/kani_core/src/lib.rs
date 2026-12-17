@@ -722,6 +722,19 @@ macro_rules! kani_intrinsics {
             #[kanitool::fn_marker = "InitContractsHook"]
             pub fn init_contracts() {}
 
+            /// Forget `closure` without dropping the values that it captures by value.
+            ///
+            /// A contract replacement builds a closure with the body of the function, which it
+            /// never calls, to take out of the replacement the arguments that the body consumes,
+            /// and forgets it, so that their destructors do not run. The contract describes
+            /// what happens to these arguments. The `FnOnce` bound makes the compiler infer the
+            /// closure as `FnOnce`, like the closures of the contract (see #3764).
+            #[doc(hidden)]
+            #[inline(always)]
+            pub fn forget_captures<T, F: FnOnce() -> T>(closure: F) {
+                core::mem::forget(closure)
+            }
+
             /// This should only be used within contracts. The intent is to
             /// perform type inference on a closure's argument
             #[doc(hidden)]
