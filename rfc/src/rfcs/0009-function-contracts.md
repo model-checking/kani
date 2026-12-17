@@ -733,13 +733,23 @@ Instead of
 ### Polymorphism during contract checking
 
 A current limitation with how contracts are enforced means that if the target of
-a `proof_for_contract` is polymorphic, only one monomorphization is permitted to
-occur in the harness. This does not limit the target to a single occurrence,
+a `proof_for_contract` is polymorphic, the harness may check the contract of only
+one monomorphization. This does not limit the target to a single occurrence,
 *but* to a single instantiation of its generic parameters.
 
 This is because we rely on CBMC for enforcing the `modifies` contract. At the
 GOTO level all monomorphized instances are distinct functions *and* CBMC only
 allows checking one function contract at a time, hence this restriction.
+
+The check starts at the first call to an instance of the target, so the
+instances whose contract a harness may check are the ones that the harness
+reaches without going through an instance of the target. Kani computes them on
+the call graph of the harness and enforces the `modifies` contract of that
+instance. If there is more than one, Kani reports a compile error: CBMC would
+not check the frame of the others. A call from the checked instance to another
+instance runs inside the check, so CBMC checks its writes against the frame of
+the checked instance, and Kani asserts the contract of the other instance (see
+"Recursion").
 
 ### User supplied harnesses
 

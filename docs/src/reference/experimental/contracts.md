@@ -96,7 +96,9 @@ Kani asserts the precondition of the call and assumes its postcondition.
 This proves the contract for all the inputs that the harness covers, without unwinding the recursion.
 Kani detects the recursion itself, including recursion through other functions (mutual recursion), closures, function pointers and trait objects.
 A call to another instance of a generic function, such as `f::<u16>` from `f::<u8>`, is not a recursive call:
-Kani asserts its contract around its body, as for a call to any other function with a contract.
+Kani asserts its contract around its body, as for a call to any other function with a contract, and checks its writes against the `modifies` clause of `f::<u8>`.
+A harness can check the contract of only one instance of a generic function.
+Kani reports a compile-time error if a harness may check two instances, for example if it calls both `f::<u8>` and `f::<u16>`.
 
 Keep in mind that:
 

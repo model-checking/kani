@@ -189,7 +189,10 @@
 //! All of these should be initialized to as general value as possible, usually
 //! achieved using `kani::any`. The harness must call e.g. `foo` at least once
 //! and if `foo` has type parameters, only one instantiation of those parameters
-//! is admissible. Violating either results in a compile error.
+//! is admissible. Violating either results in a compile error. A call from the
+//! checked instance to another instance is allowed: Kani asserts the contract
+//! of that instance and checks its writes against the `modifies` clause of the
+//! checked instance.
 //!
 //! If any inputs have special invariants you *can* use `kani::assume` to
 //! enforce them but this may introduce unsoundness. In general all restrictions

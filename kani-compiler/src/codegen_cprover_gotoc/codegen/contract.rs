@@ -8,20 +8,17 @@ use crate::kani_middle::attributes::KaniAttributes;
 use cbmc::goto_program::FunctionContract;
 use cbmc::goto_program::{Expr, Lambda, Location};
 use kani_metadata::AssignsContract;
-use rustc_hir::def_id::DefId as InternalDefId;
 use rustc_public::CrateDef;
-use rustc_public::mir::mono::{Instance, MonoItem};
+use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{Local, VarDebugInfoContents};
-use rustc_public::rustc_internal;
 use rustc_public::ty::{FnDef, RigidTy, TyKind};
 
 impl GotocCtx<'_, '_> {
-    /// Given the `proof_for_contract` target `function_under_contract` and the reachable `items`,
-    /// find or create the `AssignsContract` that needs to be enforced and attach it to the symbol
-    /// for which it needs to be enforced.
+    /// Given the instance of the `proof_for_contract` target whose contract the harness checks
+    /// (see `check_contract_instance`), find or create the `AssignsContract` that needs to be
+    /// enforced and attach it to the symbol for which it needs to be enforced.
     ///
-    /// 1. Gets the `#[kanitool::modifies_wrapper = "..."]` target, then resolves exactly one
-    ///    instance of it. Panics if there are more or less than one instance.
+    /// 1. Gets the `#[kanitool::modifies_wrapper = "..."]` closure of the instance.
     /// 2. The additional arguments for the inner checks are locations that may be modified.
     ///    Add them to the list of CBMC's assigns.
     /// 3. Returns the mangled name of the symbol it attached the contract to.
@@ -29,24 +26,10 @@ impl GotocCtx<'_, '_> {
     /// The contract instrumentation no longer has a recursion tracker static to exclude from
     /// `--nondet-static`: the state of the contract check is verifier-internal (see
     /// `kani::internal::contract_check_mode`), so `recursion_tracker` is always `None`.
-    pub fn handle_check_contract(
-        &mut self,
-        function_under_contract: InternalDefId,
-        items: &[MonoItem],
-    ) -> AssignsContract {
-        let tcx = self.tcx;
-        let modify = items
-            .iter()
-            .find_map(|item| {
-                // Find the instance under contract
-                let MonoItem::Fn(instance) = *item else { return None };
-                if rustc_internal::internal(tcx, instance.def.def_id()) == function_under_contract {
-                    self.find_modifies(instance)
-                } else {
-                    None
-                }
-            })
-            .unwrap();
+    pub fn handle_check_contract(&mut self, checked_instance: Instance) -> AssignsContract {
+        let modify = self.find_modifies(checked_instance).unwrap_or_else(|| {
+            panic!("no modifies wrapper for the checked instance `{}`", checked_instance.name())
+        });
         self.attach_modifies_contract(modify);
         AssignsContract { recursion_tracker: None, contracted_function_name: modify.mangled_name() }
     }

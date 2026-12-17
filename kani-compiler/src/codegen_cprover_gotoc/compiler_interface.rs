@@ -13,7 +13,7 @@ use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
 use crate::kani_middle::provide;
-use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::reachability::{CallGraph, collect_reachable_items, filter_crate_items};
 use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
@@ -100,6 +100,11 @@ impl GotocCodegenBackend {
             || collect_reachable_items(tcx, transformer, starting_items),
             "codegen reachability analysis",
         );
+
+        // The instance of the function under contract verification whose check the harness
+        // runs (see `check_contract_instance`).
+        let checked_instance = check_contract
+            .and_then(|def_id| check_contract_instance(tcx, starting_items, &call_graph, def_id));
 
         // Retrieve all instances from the currently codegened items.
         let instances = items
@@ -188,7 +193,7 @@ impl GotocCodegenBackend {
                     }
                 }
 
-                check_contract.map(|check_id| gcx.handle_check_contract(check_id, &items))
+                checked_instance.map(|instance| gcx.handle_check_contract(instance))
             },
             "codegen",
         );
@@ -587,6 +592,67 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
     fn new_archive_builder<'a>(&self, sess: &'a Session) -> Box<dyn ArchiveBuilder + 'a> {
         Box::new(ArArchiveBuilder::new(sess, &DEFAULT_OBJECT_READER))
     }
+}
+
+/// The instance of the function under contract verification `def_id` whose contract a harness
+/// checks, i.e., the instance whose `modifies` wrapper the contract instrumentation enforces.
+///
+/// The check of the function under contract verification starts at the first call to any of
+/// its instances (see `kani::internal::contract_check_mode`), and calls to other instances made
+/// during the check run inside it, where the instrumentation checks their writes against the
+/// frame of the checked instance. So the instances whose check a harness may run are the ones it
+/// reaches without going through an instance of the function. The instrumentation enforces the
+/// frame of one function per harness, so Kani rejects a harness that may check more than one
+/// instance: the frame of the others would not be checked.
+///
+/// Returns `None` if the harness does not reach the function, which `check_reachable_items`
+/// reports.
+fn check_contract_instance(
+    tcx: TyCtxt,
+    starting_items: &[MonoItem],
+    call_graph: &CallGraph,
+    def_id: InternalDefId,
+) -> Option<Instance> {
+    let is_target = |item: &MonoItem| {
+        matches!(item, MonoItem::Fn(instance)
+            if rustc_internal::internal(tcx, instance.def.def_id()) == def_id)
+    };
+    let checked: Vec<Instance> = call_graph
+        .first_reached(starting_items, is_target)
+        .into_iter()
+        .filter_map(|item| if let MonoItem::Fn(instance) = item { Some(instance) } else { None })
+        .collect();
+    match checked.as_slice() {
+        [] => return None,
+        [instance] => return Some(*instance),
+        _ => {}
+    }
+    let harness = starting_items
+        .iter()
+        .find_map(|item| if let MonoItem::Fn(instance) = item { Some(*instance) } else { None })
+        .expect("a contract harness is a function");
+    let fn_name = tcx.def_path_str(def_id);
+    let instances =
+        checked.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
+    tcx.dcx()
+        .struct_span_err(
+            rustc_internal::internal(tcx, harness.def.span()),
+            format!(
+                "the harness `{}` may check the contract of more than one instance of \
+                 `{fn_name}`: {}",
+                harness.trimmed_name(),
+                instances.join(", ")
+            ),
+        )
+        .with_note(format!(
+            "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
+             in a harness. A call from that instance to another instance is checked against the \
+             frame of the first one."
+        ))
+        .with_help(format!("check each instance of `{fn_name}` in its own harness"))
+        .emit();
+    tcx.dcx().abort_if_errors();
+    unreachable!()
 }
 
 fn check_target(session: &Session) {

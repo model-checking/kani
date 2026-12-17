@@ -38,9 +38,8 @@ fn check_rec() {
     let _ = f::<Rec>(kani::any());
 }
 
-/// The harness checks both instances.
+/// A harness checks the contract of one instance (see `generic_two_checked_instances.rs`).
 #[kani::proof_for_contract(f)]
-fn check_leaf_and_rec() {
+fn check_leaf() {
     let _ = f::<Leaf>(kani::any());
-    let _ = f::<Rec>(kani::any());
 }

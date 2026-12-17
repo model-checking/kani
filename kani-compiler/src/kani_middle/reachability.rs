@@ -577,6 +577,33 @@ struct Node(pub MonoItem);
 struct CollectedNode(pub CollectedItem);
 
 impl CallGraph {
+    /// The items that satisfy `stop` and that are reachable from `roots` along a path whose
+    /// other items do not satisfy `stop`, i.e., the first items on each path that satisfy it.
+    /// The result is sorted by name.
+    pub fn first_reached(
+        &self,
+        roots: &[MonoItem],
+        stop: impl Fn(&MonoItem) -> bool,
+    ) -> Vec<MonoItem> {
+        let mut visited: HashSet<MonoItem> = HashSet::new();
+        let mut stack: Vec<MonoItem> = roots.to_vec();
+        let mut reached = vec![];
+        while let Some(item) = stack.pop() {
+            if !visited.insert(item.clone()) {
+                continue;
+            }
+            if stop(&item) {
+                reached.push(item);
+                continue;
+            }
+            if let Some(edges) = self.edges.get(&Node(item)) {
+                stack.extend(edges.iter().map(|CollectedNode(collected)| collected.item.clone()));
+            }
+        }
+        reached.sort_by_cached_key(|item| Node(item.clone()).to_string());
+        reached
+    }
+
     /// Add a new node into a graph.
     fn add_node(&mut self, item: MonoItem) {
         let node = Node(item);
