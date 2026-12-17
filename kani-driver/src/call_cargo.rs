@@ -241,8 +241,6 @@ crate-type = ["lib"]
                     .pass_rustc_args(&rustc_args, PassTo::AllCrates)
                     .pass_rustc_args(&self.kani_rustc_local_flags(), PassTo::OnlyLocalCrate)
                     .pass_rustc_arg(encode_as_rustc_arg(&kani_pkg_args), PassTo::OnlyLocalCrate)
-                    // This is only required for stable but is a no-op for nightly channels
-                    .env("RUSTC_BOOTSTRAP", "1")
                     .env("CARGO_TERM_PROGRESS_WHEN", "never");
 
                 match self.run_build_target(cmd, verification_target.target()) {
