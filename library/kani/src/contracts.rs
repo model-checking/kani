@@ -262,8 +262,9 @@
 //! Kani detects the recursion when it checks a contract: a call path from the
 //! function back to itself, through direct calls, closures, function pointers
 //! or trait objects. A call to another instance of a generic function is not a
-//! recursive call. A recursion that Kani does not detect (for example through a
-//! function pointer created by the harness) is unwound. Add
+//! recursive call. A recursion that Kani does not detect at compile time (for
+//! example through a function pointer created by the harness) is not
+//! supported: verification fails when the function re-enters itself. Add
 //! `#[kani::recursion]` to the function to use induction anyway.
 //!
 //! Inductive verification proves partial correctness: the contract holds when

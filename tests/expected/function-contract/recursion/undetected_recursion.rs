@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Zfunction-contracts
 
-//! `apply` re-enters itself through a function pointer that the harness creates. Kani does
-//! not detect this recursion before verification, so it unwinds it, which needs a bound. With
-//! `#[kani::recursion]`, Kani uses the contract for the re-entry instead, and no bound is needed.
+//! Each function below re-enters itself through a function pointer or a trait object that the
+//! harness creates. Kani does not detect this recursion at compile time, so it cannot check the
+//! contract by induction, and the re-entry fails verification as an unsupported construct.
+//! In particular, the re-entry does not assume the contract's precondition, so `with_requires`
+//! does not pass vacuously (#5016).
 
 #[kani::requires(n < 5)]
 #[kani::ensures(|&r| r == n)]
@@ -17,23 +19,48 @@ fn call_apply(n: u32) -> u32 {
 }
 
 #[kani::proof_for_contract(apply)]
-#[kani::unwind(7)]
 fn check_apply() {
     let _ = apply(call_apply, kani::any());
 }
 
-#[kani::requires(n < 1_000_000)]
+trait Step {
+    fn step(&self, n: u32) -> u32;
+}
+
+struct Recurse;
+
+impl Step for Recurse {
+    fn step(&self, n: u32) -> u32 {
+        apply_dyn(self, n)
+    }
+}
+
+#[kani::requires(n < 5)]
 #[kani::ensures(|&r| r == n)]
-#[kani::recursion]
-fn apply_deep(f: fn(u32) -> u32, n: u32) -> u32 {
-    if n == 0 { 0 } else { f(n - 1) + 1 }
+fn apply_dyn(s: &dyn Step, n: u32) -> u32 {
+    if n == 0 { 0 } else { s.step(n - 1) + 1 }
 }
 
-fn call_apply_deep(n: u32) -> u32 {
-    apply_deep(call_apply_deep, n)
+#[kani::proof_for_contract(apply_dyn)]
+fn check_apply_dyn() {
+    let _ = apply_dyn(&Recurse, kani::any());
 }
 
-#[kani::proof_for_contract(apply_deep)]
-fn check_apply_deep() {
-    let _ = apply_deep(call_apply_deep, kani::any());
+#[kani::requires(x > 0)]
+#[kani::ensures(|r| *r == 1)]
+fn with_requires(callback: fn(u32) -> u32, x: u32) -> u32 {
+    if x == 5 {
+        let _ = callback(0);
+        return 2;
+    }
+    1
+}
+
+fn call_with_requires(x: u32) -> u32 {
+    with_requires(call_with_requires, x)
+}
+
+#[kani::proof_for_contract(with_requires)]
+fn check_with_requires() {
+    with_requires(call_with_requires, kani::any());
 }

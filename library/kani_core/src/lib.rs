@@ -843,6 +843,12 @@ macro_rules! kani_intrinsics {
             /// Insert the contract into the body of the function as assertion(s).
             pub const ASSERT: Mode = 4;
 
+            /// Fail verification: the function under contract verification re-entered itself,
+            /// but Kani did not detect this recursion at compile time, so it cannot use the
+            /// contract for the recursive call. Only used as the `reentry` mode of
+            /// [contract_check_mode]; the compiler checks for this value after the call.
+            pub const UNDETECTED_RECURSION: Mode = 5;
+
             /// Identifies the instance of the function under contract verification whose
             /// check is in progress, or `0` if none is. Set by [contract_check_mode] when the
             /// harness calls the function, and cleared by [end_contract_check] when the check
@@ -861,9 +867,9 @@ macro_rules! kani_intrinsics {
             /// to this function, where `instance` is a nonzero identifier of the instance. The
             /// first call checks the contract (`SIMPLE_CHECK`) and records the instance. While
             /// the check is in progress, a call to the same instance is a re-entry and uses
-            /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or the mode
-            /// of other functions with contracts to unwind the recursion), and a call to
-            /// another instance uses `nested`. Calls made while evaluating a contract clause
+            /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or
+            /// `UNDETECTED_RECURSION` if Kani did not detect the recursion at compile time), and
+            /// a call to another instance uses `nested`. Calls made while evaluating a contract clause
             /// use the original body.
             ///
             /// See [enter_contract_clause] regarding the symbol name.

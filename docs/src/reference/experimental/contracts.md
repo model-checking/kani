@@ -114,6 +114,7 @@ Keep in mind that:
 - The contract replacement generates the return value and the `modifies` targets with `kani::any()`, so their types must implement `kani::Arbitrary` when the function is recursive.
   Contracts of functions that are not recursive do not need it.
 
-Kani detects the recursion before verification, from the calls, function pointers and trait objects in the code that the function reaches.
-If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani unwinds that recursion, and the harness may need `#[kani::unwind]`.
+Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.
+If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani cannot check the contract by induction.
+Verification then fails with a check that says that Kani could not detect this recursion at compile time, which is not currently supported by Kani.
 Add `#[kani::recursion]` to the function to use induction in that case.
