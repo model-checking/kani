@@ -521,7 +521,6 @@ impl CodegenBackend for GotocCodegenBackend {
         ongoing_codegen: Box<dyn Any>,
         _sess: &Session,
         _incr_comp_session: Option<&mut IncrCompSession>,
-        _filenames: &OutputFilenames,
         _crate_info: &CrateInfo,
     ) -> CompiledModules {
         match ongoing_codegen.downcast::<CompiledModules>() {
