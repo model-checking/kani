@@ -8,7 +8,7 @@ use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
-use crate::kani_middle::transform::stubs::ExternFnStubPass;
+use crate::kani_middle::transform::stubs::{ExternFnStubPass, FnStubPass};
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use cbmc::{InternString, InternedString};
@@ -1215,7 +1215,11 @@ fn find_call_path(
 /// monomorphization of the same generic function is not a re-entry (see #5017).
 fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<Vec<String>> {
     let root = MonoItem::Fn(instance);
-    // Redirect the calls to stubbed extern functions, as reachability analysis does.
+    // Load each body as reachability analysis does. `FnStubPass` replaces the body of a function
+    // that has an ordinary stub by the body of the stub, once `FnStubValidator` checks that the
+    // stub is valid for this instantiation (otherwise it reports the error and keeps the body).
+    // `ExternFnStubPass` redirects the calls to stubbed extern functions.
+    let mut fn_stubs = FnStubPass::new(stubs);
     let mut extern_stubs = ExternFnStubPass::new(stubs);
     // Breadth-first, so that the path we report is a shortest one.
     let mut parents: HashMap<MonoItem, MonoItem> = HashMap::new();
@@ -1224,21 +1228,11 @@ fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<V
     while let Some(item) = queue.pop_front() {
         let successors = match &item {
             MonoItem::Fn(from) => {
-                // Follow the body that FnStubPass will execute.
-                let effective = match from.ty().kind() {
-                    TyKind::RigidTy(RigidTy::FnDef(def, args)) => match stubs.get(&def) {
-                        Some(replacement) => match Instance::resolve(*replacement, &args) {
-                            Ok(stub) => stub,
-                            Err(_) => continue,
-                        },
-                        None => *from,
-                    },
-                    _ => *from,
-                };
-                let Some(body) = crate::kani_middle::body_without_tail_calls(tcx, effective) else {
+                let Some(body) = crate::kani_middle::body_without_tail_calls(tcx, *from) else {
                     continue;
                 };
-                let (_, body) = extern_stubs.transform(tcx, body, effective);
+                let (_, body) = fn_stubs.transform(tcx, body, *from);
+                let (_, body) = extern_stubs.transform(tcx, body, *from);
                 crate::kani_middle::reachability::collect_body_items(tcx, &body)
             }
             MonoItem::Static(def) => {
