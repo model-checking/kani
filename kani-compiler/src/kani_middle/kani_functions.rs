@@ -179,8 +179,6 @@ pub enum KaniModel {
     PtrOffsetFrom,
     #[strum(serialize = "PtrOffsetFromUnsignedModel")]
     PtrOffsetFromUnsigned,
-    #[strum(serialize = "ResetContractClauseDepthModel")]
-    ResetContractClauseDepth,
     #[strum(serialize = "SetPanicsOnlyIfModel")]
     SetPanicsOnlyIf,
     #[strum(serialize = "SetPanicsIfModel")]

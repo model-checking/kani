@@ -856,8 +856,7 @@ macro_rules! kani_intrinsics {
             /// call to the same instance, and any other call otherwise.
             ///
             /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
-            /// `__CPROVER_` symbol prefix, so it is not havocked by `--nondet-static`) and
-            /// reset at harness entry by [reset_contract_clause_depth].
+            /// `__CPROVER_` symbol prefix, see `CONTRACT_CLAUSE_DEPTH`).
             #[unsafe(export_name = "__CPROVER_kani_contract_checked_instance")]
             static mut CONTRACT_CHECKED_INSTANCE: usize = 0;
 
@@ -930,26 +929,19 @@ macro_rules! kani_intrinsics {
             /// dispatch (including OUTSIDE any enter/exit bracket) without
             /// risking a spuriously-nonzero havocked value causing a call to
             /// be mis-dispatched to the original body.
+            ///
+            /// The prefix also keeps CBMC from havocking the static: its
+            /// `--nondet-static` (which the contract instrumentation applies
+            /// to the other statics) skips `__CPROVER_` symbols. So the static
+            /// keeps its zero initializer, which CBMC applies once, before
+            /// the harness runs. The same holds for the other contract state
+            /// in this module. Kani does not reset this state when a harness
+            /// starts: a harness is also an ordinary function, which the code
+            /// under verification may call while a contract check is in
+            /// progress, and such a call must not change the state of that
+            /// check.
             #[unsafe(export_name = "__CPROVER_kani_contract_clause_depth")]
             static mut CONTRACT_CLAUSE_DEPTH: usize = 0;
-
-            /// Resets the clause-depth counter at harness entry. Static
-            /// variables are not reliably zero-initialized in every
-            /// verification configuration, so harnesses reset the counter
-            /// explicitly before the first contract dispatch.
-            #[doc(hidden)]
-            #[inline(never)]
-            #[kanitool::fn_marker = "ResetContractClauseDepthModel"]
-            pub fn reset_contract_clause_depth() {
-                unsafe {
-                    CONTRACT_CLAUSE_DEPTH = 0;
-                    CONTRACT_CHECKED_INSTANCE = 0;
-                    PANICS_ONLY_IF_SET = false;
-                    PANICS_ONLY_IF = false;
-                    PANICS_IF = false;
-                    PANIC_PERMITTED = false;
-                }
-            }
 
             /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the
             /// function under contract verification, for the current call. In a
@@ -957,8 +949,8 @@ macro_rules! kani_intrinsics {
             /// this flag at every panic site, instead of failing unconditionally.
             ///
             /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
-            /// `__CPROVER_` symbol prefixes) and reset at harness entry by
-            /// [reset_contract_clause_depth]. Kani's compiler refers to this symbol by name.
+            /// `__CPROVER_` symbol prefixes, see `CONTRACT_CLAUSE_DEPTH`). Kani's compiler
+            /// refers to this symbol by name.
             #[unsafe(export_name = "__CPROVER_kani_panic_permitted")]
             static mut PANIC_PERMITTED: bool = false;
             /// Whether a `panics_only_if` condition was recorded for the current call.
