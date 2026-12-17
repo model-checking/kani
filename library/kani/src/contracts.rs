@@ -273,12 +273,24 @@
 //! The contract must also be strong enough to be proved by induction. Since the
 //! recursive calls are replaced by the contract, a panic or a `kani::cover!`
 //! that only a recursive call reaches is not reached: only what the contract
-//! says about panics applies to that call.
+//! says about panics applies to that call. Conversely, a satisfied
+//! `kani::cover!` or a panic that a `#[kani::should_panic]` harness observes
+//! may come from the replacement of a recursive call, not from a real
+//! execution: the replacement returns any value that the contract allows,
+//! including values that the function never returns.
+//!
+//! The harness must cover every input that the recursive calls can reach. Kani
+//! assumes the contract for every recursive call, but it checks the body only
+//! for the inputs that the harness gives, so a harness that restricts its
+//! inputs can make a false contract verify. State the restrictions in the
+//! [`requires`](macro@requires) clause instead.
 //!
 //! The replacement needs the return value and the `modifies` targets of a
 //! recursive function to implement `kani::Arbitrary`, otherwise Kani reports a
 //! compile-time error. Contracts of functions that are not recursive do not
-//! need it to be checked.
+//! need it to be checked. Kani trusts these implementations: they must produce
+//! every value that the function can produce, otherwise a false contract can
+//! verify. The same holds for verified stubs.
 //!
 //! ## Write Sets
 //!

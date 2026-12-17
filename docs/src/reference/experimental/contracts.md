@@ -93,7 +93,7 @@ We highly recommend reading our [blog post about contracts](https://model-checki
 `gcd` is recursive, and Kani verifies its contract by induction.
 Kani runs the body of `gcd` once, and the recursive call uses the contract instead of the body:
 Kani asserts the precondition of the call and assumes its postcondition.
-This proves the contract for all inputs without unwinding the recursion.
+This proves the contract for all the inputs that the harness covers, without unwinding the recursion.
 Kani detects the recursion itself, including recursion through other functions (mutual recursion), closures, function pointers and trait objects.
 A call to another instance of a generic function, such as `f::<u16>` from `f::<u8>`, is not a recursive call:
 Kani asserts its contract around its body, as for a call to any other function with a contract.
@@ -107,13 +107,25 @@ Keep in mind that:
   Kani always checks the contract of a recursive function by induction: there is no option to unwind the recursion instead.
 - Kani proves partial correctness: the contract holds whenever the function returns.
   Kani does not check that the recursion terminates, so the contract of a function that calls itself forever is verified.
+- The harness must cover every input that the recursive calls can reach.
+  Kani assumes the contract for every recursive call, whatever its arguments, but it checks the body only for the inputs that the harness gives.
+  If the harness restricts its inputs, a false contract can verify.
+  For example, if `f(false)` calls `f(true)`, a harness that only calls `f(false)` never checks the body of `f(true)`, and it uses the contract for the result of `f(true)`.
+  Use `kani::any()` for the arguments, and for the statics and the memory that the function reads, and state the restrictions in the precondition.
 - Only the first call runs the body of the function.
   The recursive calls are replaced by the contract, so a panic or a `kani::cover!` that only a recursive call reaches is not reached.
   For such a call, only what the contract says about panics applies (see `panics_if` and `panics_only_if` above).
   For example, a `#[kani::should_panic]` harness fails if the function only panics in a recursive call and its contract does not allow that panic.
+- The converse also holds: a satisfied `kani::cover!` or a panic that a `#[kani::should_panic]` harness observes may come from the replacement of a recursive call, not from a real execution.
+  The replacement returns any value that the contract allows, including values that the function never returns.
+  So under induction, such a result shows what the contract allows, not what the function does.
 - The contract replacement generates the return value and the `modifies` targets with `kani::any()`, so their types must implement `kani::Arbitrary` when the function is recursive.
   Otherwise, Kani reports a compile-time error at the contract.
   Contracts of functions that are not recursive do not need it.
+- The `kani::Arbitrary` implementations that the replacement uses must produce every value that the function can produce.
+  Kani trusts them: an implementation that produces fewer values hides the results that it leaves out, and a false contract can verify.
+  This also applies to verified stubs (`stub_verified`).
+  The implementations that Kani provides, and the derived ones, produce every value of the type.
 
 Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.
 If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani cannot check the contract by induction.
