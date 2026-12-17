@@ -2,7 +2,7 @@
 - **Feature Request Issue:** [#2652](https://github.com/model-checking/kani/issues/2652) and [Milestone](https://github.com/model-checking/kani/milestone/31)
 - **RFC PR:** [#2620](https://github.com/model-checking/kani/pull/2620)
 - **Status:** Unstable
-- **Version:** 1
+- **Version:** 2
 - **Proof-of-concept:** [features/contracts](https://github.com/model-checking/kani/tree/features/contracts)
 - **Feature Gate:** `-Zfunction-contracts`, enforced by compile time error[^gate]
 
@@ -474,37 +474,89 @@ variables and their occurrence in the postcondition is renamed. In addition a
 
 ### Recursion
 
-Kani verifies contracts for recursive functions inductively. Reentry of the
-function is detected with a function-specific static variable. Upon detecting
-reentry we use the replacement of the contract instead of the function body.
+Kani verifies the contract of a recursive function by induction. This is the
+Hoare rule for recursive procedures: to prove that `f` satisfies its contract,
+Kani checks the body of `f` once, and assumes that the recursive calls satisfy
+the contract. At a recursive call, Kani asserts the precondition, havocs the
+return value and the `modifies` targets, and assumes the postcondition. This is
+the contract replacement, the same code that `stub_verified` uses. Kani proves
+partial correctness: the contract holds whenever `f` returns. It does not check
+that the recursion terminates.
 
-Kani generates an additional wrapper around the function to add the detection.
-The additional wrapper is there so we can place the `modifies` contract on
-`check_pop` and `replace_pop` instead of `recursion_wrapper` which prevents CBMC
-from triggering its recursion induction as this would skip our replacement checks.
+Kani does not unwind the recursion of the function under verification. A
+contract that holds but is too weak to be proved by induction fails, and must be
+strengthened. For example, `count(n) = count(n - 1) + 1` with
+`requires(n <= 10)` satisfies `ensures(|r| *r <= 10)`, but from
+`count(n - 1) <= 10` Kani can only deduce `count(n) <= 11`.
+`ensures(|r| *r == n)` can be proved by induction.
+
+The recursive calls are replaced by the contract, so only what the contract says
+about panics applies to them. A panic or a `kani::cover!` that only a recursive
+call reaches is not reached.
+
+**Detection at run time.** Every call to the function under verification goes
+through `kani::internal::contract_check_mode(instance, reentry, nested)`, which
+the compiler inserts in place of the mode selection of the contract macros. The
+function keeps the state of the check in a verifier-internal variable, so it is
+not havocked by `--nondet-static`, and it is reset at harness entry:
 
 ```rs
-#[checked_with = "recursion_wrapper"]
-#[replaced_with = "replace_pop"]
-fn pop(&mut self) { ... }
-
-fn check_pop(&mut self) { ... }
-
-fn replace_pop(&mut self) { ... }
-
-fn recursion_wrapper(&mut self) { 
-  static mut IS_ENTERED: bool = false;
-
-  if unsafe { IS_ENTERED } {
-    replace_pop(self)
-  } else {
-    unsafe { IS_ENTERED = true; }
-    let result = check_pop(self);
-    unsafe { IS_ENTERED = false; }
-    result
-  };
+fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
+    if CONTRACT_CLAUSE_DEPTH > 0 {
+        ORIGINAL              // a call made while evaluating a contract clause
+    } else if CHECKED_INSTANCE == 0 {
+        CHECKED_INSTANCE = instance;
+        SIMPLE_CHECK          // the first call: check the contract
+    } else if CHECKED_INSTANCE == instance {
+        reentry               // a recursive call
+    } else {
+        nested                // a call to another instance of a generic function
+    }
 }
 ```
+
+The check closure resets `CHECKED_INSTANCE` when it returns. `instance`
+identifies the monomorphized instance: a call from `f::<u8>` to `f::<u16>` is
+not a recursive call, so its contract is not assumed. It is asserted around its
+body (`nested` is `ASSERT`), as for any other function with a contract that the
+harness does not check. Mutual recursion needs nothing more: when Kani checks
+`f`, a call to `g` runs `g`'s body with `g`'s contract asserted, and only the call
+back to `f` uses `f`'s contract.
+
+**Detection at compile time.** The contract replacement havocs the return value
+and the `modifies` targets with `kani::any()`, so it requires their types to
+implement `kani::Arbitrary`. The contract macros cannot tell whether a function
+is recursive, so they cannot require this bound. Kani only keeps the replacement
+when the function may call itself. Before the harness is compiled, Kani searches
+the call graph from the instance under verification for a path back to it. The
+search follows the edges of reachability analysis: direct calls, closures,
+functions and closures that become function pointers, the methods of the vtables
+that a body creates, and the items in constants and statics. It follows stubs,
+and compares instances, not definitions.
+
+- If the search finds a path, `reentry` is `REPLACE`. If a type that the
+  replacement havocs does not implement `kani::Arbitrary`, Kani reports a
+  compile error at the contract clause that havocs it.
+- Otherwise, the replacement is removed, so contracts of functions that are not
+  recursive do not need `kani::Arbitrary`, and `reentry` is
+  `UNDETECTED_RECURSION`. If the function re-enters itself anyway, verification
+  fails with an unsupported-construct check, which says that Kani could not
+  detect the recursion at compile time and so cannot check the contract by
+  induction.
+
+The run-time check makes a miss of the compile-time search safe: a re-entry
+never reaches the check closure again, which would assume the precondition.
+
+**Known limitation.** The search follows a function pointer or a trait object
+from the code that creates it. A recursion through a function pointer or a trait
+object that is created outside the code that the function reaches, for example
+by the harness, is not found, so it is not supported.
+
+**`#[kani::recursion]`.** Kani used to require this attribute on a recursive
+function to check its contract by induction. The macros generated a recursion
+wrapper with a function-specific `static mut` re-entry flag, and the attribute
+told the compiler to use it. The wrapper is gone, and the attribute is
+deprecated: Kani accepts it, warns when it is used, and ignores it.
 
 Note that this is insufficient to verify all types of recursive functions, as
 the contract specification language has no support for inductive lemmas (for
