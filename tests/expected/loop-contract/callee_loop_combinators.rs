@@ -128,3 +128,46 @@ fn by_ref_for_each_drop() {
     it.by_ref().for_each(drop);
     assert!(it.start <= n);
 }
+
+#[kani::proof]
+fn fold_multiple_closure_invariants() {
+    let n: u64 = kani::any();
+    #[kani::loop_invariant(|acc: &u64, r: &Range<u64>| r.start <= n && r.end == n && *acc == r.start)]
+    #[kani::loop_invariant(|acc: &u64| *acc <= n)]
+    let acc: u64 = (0..n).fold(0u64, |acc, _| acc + 1);
+    assert!(acc == n);
+}
+
+#[kani::proof]
+fn fold_closure_and_plain_invariants() {
+    let n: u64 = kani::any();
+    #[kani::loop_invariant(|acc: &u64, r: &Range<u64>| r.start <= n && r.end == n && *acc == r.start)]
+    #[kani::loop_invariant(n <= u64::MAX)]
+    let acc: u64 = (0..n).fold(0u64, |acc, _| acc + 1);
+    assert!(acc == n);
+}
+
+fn looping_input() -> u64 {
+    let mut s = 0;
+    for _ in 0..2 {
+        s += 1;
+    }
+    s
+}
+
+fn outer_loop(x: u64) -> u64 {
+    let mut s = 0;
+    while s < x {
+        s += 1;
+    }
+    s
+}
+
+#[kani::proof]
+fn outer_call_with_looping_argument() {
+    let n: u64 = kani::any();
+    kani::assume(n <= u64::MAX - 2);
+    #[kani::loop_invariant(|acc: &u64| *acc <= n + 2)]
+    let y = outer_loop(looping_input() + n);
+    assert!(y == n + 2);
+}
