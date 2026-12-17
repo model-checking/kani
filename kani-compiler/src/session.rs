@@ -8,7 +8,7 @@ use rustc_errors::{
     ColorConfig, DiagInner, emitter::Emitter, emitter::HumanReadableErrorType, json::JsonEmitter,
 };
 use rustc_session::EarlyDiagCtxt;
-use rustc_session::config::ErrorOutputType;
+use rustc_session::output::ErrorOutputType;
 use rustc_span::source_map::FilePathMapping;
 use rustc_span::source_map::SourceMap;
 use std::io;

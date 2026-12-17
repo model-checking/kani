@@ -1560,6 +1560,9 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
 
     pub fn codegen_prim_typ(&self, primitive: Primitive) -> Ty<'tcx> {
         match primitive {
+            // A `bool` scalar is stored as a byte, like rustc's own backends do. It was
+            // `Int(I8, false)` before rust-lang/rust#165481, so keep mapping it to `u8`.
+            Primitive::Bool => self.tcx.types.u8,
             Primitive::Int(k, signed) => match k {
                 Integer::I8 => {
                     if signed {

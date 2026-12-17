@@ -9,7 +9,7 @@ use crate::kani_queries::QueryDb;
 use kani_metadata::ArtifactType;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::{Instance, MonoItem};
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use std::fs::File;
 use std::io::BufWriter;
 use std::io::Write;

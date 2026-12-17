@@ -33,7 +33,7 @@ use rustc_public::rustc_internal;
 use rustc_public::ty::{Allocation, ClosureKind, ConstantKind, RigidTy, Ty, TyKind};
 use rustc_public::{CrateDef, ItemKind};
 #[cfg(debug_assertions)]
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 #[cfg(debug_assertions)]

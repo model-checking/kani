@@ -39,7 +39,7 @@ use rustc_public::ty::{
 };
 use rustc_public::{CrateDef, CrateItem};
 use rustc_public_bridge::IndexedVal;
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;

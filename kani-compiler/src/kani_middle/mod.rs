@@ -914,6 +914,8 @@ pub fn scalar_niche(tcx: TyCtxt, ty: Ty) -> Option<ScalarNiche> {
     let Scalar::Initialized { value, valid_range } = scalar else { return None };
     let bits = match value {
         Primitive::Int(int, _) => int.size().bits(),
+        // A `bool` occupies one byte. It was `Int(I8, false)` before rust-lang/rust#165481.
+        Primitive::Bool => 8,
         Primitive::Pointer(_) => tcx.data_layout.pointer_size().bits(),
         Primitive::Float(_) => return None,
     };
