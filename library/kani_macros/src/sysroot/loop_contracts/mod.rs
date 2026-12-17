@@ -5,14 +5,14 @@
 //!
 
 use proc_macro::TokenStream;
-use proc_macro_error2::abort_call_site;
-use quote::{format_ident, quote};
+use proc_macro2_diagnostics::{Diagnostic, Level};
+use quote::{format_ident, quote, quote_spanned};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::token::AndAnd;
 use syn::{
-    BinOp, Block, Expr, ExprBinary, Ident, Stmt, Token, parse_macro_input, parse_quote,
-    visit_mut::VisitMut,
+    BinOp, Block, Expr, ExprBinary, ExprForLoop, ExprWhile, Ident, Stmt, Token, parse_macro_input,
+    parse_quote, visit_mut::VisitMut,
 };
 
 /*
@@ -137,20 +137,18 @@ impl VisitMut for CallReplacer {
         // Visit nested expressions first
         syn::visit_mut::visit_expr_mut(self, expr);
 
-        if let Expr::Call(call) = expr {
-            if let Expr::Path(expr_path) = &*call.func {
-                if self.should_replace(expr_path) {
-                    let replace_var =
-                        self.replacements.iter().find(|(e, _)| e == expr).map(|(_, v)| v);
-                    if let Some(var) = replace_var {
-                        *expr = syn::parse_quote!(#var);
-                    } else {
-                        let new_var = self.generate_var_name();
-                        self.replacements.push((expr.clone(), new_var.clone()));
-                        *expr = syn::parse_quote!(#new_var);
-                    };
-                }
-            }
+        if let Expr::Call(call) = expr
+            && let Expr::Path(expr_path) = &*call.func
+            && self.should_replace(expr_path)
+        {
+            let replace_var = self.replacements.iter().find(|(e, _)| e == expr).map(|(_, v)| v);
+            if let Some(var) = replace_var {
+                *expr = syn::parse_quote!(#var);
+            } else {
+                let new_var = self.generate_var_name();
+                self.replacements.push((expr.clone(), new_var.clone()));
+                *expr = syn::parse_quote!(#new_var);
+            };
         }
     }
 }
@@ -194,19 +192,120 @@ fn transform_function_calls(
     TransformationResult { transformed_expr, declarations_block, assignments_block }
 }
 
-struct BreakContinueReplacer;
+/// Rewrites the body of the loop that has `prev` into the body of a closure that runs one
+/// iteration (see the comment at the top of this file): a `break` or `continue` of that loop
+/// becomes a `return` from the closure, saying whether the loop goes on, and a `return` from the
+/// enclosing function becomes a `return` that carries its value out of the closure.
+///
+/// Only jumps that leave the loop body are rewritten. A `break` or `continue` that targets a loop
+/// nested in the body (unlabeled inside that loop, or naming its label), or a `break` out of a
+/// labeled block in the body, stays as it is, as does everything inside a nested closure or `async`
+/// block, whose `return`s belong to that closure.
+/// Rewriting those made, e.g., an unlabeled `break` of an inner loop end the outer loop after its
+/// first iteration, so the rest of the outer loop was never checked.
+struct BreakContinueReplacer {
+    /// The label of the loop whose body is being rewritten, if it has one.
+    loop_label: Option<syn::Lifetime>,
+    /// The loops and labeled blocks between the loop body and the expression being visited,
+    /// innermost last.
+    nested: Vec<JumpTarget>,
+    /// A `break` or `continue` that targets a loop enclosing the rewritten one. The closure that
+    /// runs the first iteration cannot express it, so it is reported as unsupported.
+    enclosing_jump: Option<proc_macro2::Span>,
+}
+
+/// Something nested in the loop body that a `break` or `continue` can target.
+enum JumpTarget {
+    /// A loop, with its label if it has one.
+    Loop(Option<syn::Lifetime>),
+    /// A labeled block (`'a: { .. }`), which only a `break` naming it can target.
+    Block(syn::Lifetime),
+}
+
+impl JumpTarget {
+    fn label(&self) -> Option<&syn::Lifetime> {
+        match self {
+            JumpTarget::Loop(label) => label.as_ref(),
+            JumpTarget::Block(label) => Some(label),
+        }
+    }
+}
+
+impl BreakContinueReplacer {
+    /// Whether a `break`/`continue` with the given label leaves the loop body, i.e. targets the
+    /// loop that is being rewritten rather than something nested in its body.
+    fn targets_rewritten_loop(&self, label: &Option<syn::Lifetime>) -> bool {
+        match label {
+            // An unlabeled jump targets the innermost loop; a block is never its target.
+            None => !self.nested.iter().any(|target| matches!(target, JumpTarget::Loop(_))),
+            // A labeled jump targets the innermost loop or block with that label, so a nested one
+            // that reuses the rewritten loop's label takes precedence over it.
+            Some(label) => !self.targets_nested(label) && self.loop_label.as_ref() == Some(label),
+        }
+    }
+
+    fn targets_nested(&self, label: &syn::Lifetime) -> bool {
+        self.nested.iter().any(|target| target.label() == Some(label))
+    }
+
+    /// Record a labeled jump that targets neither the rewritten loop nor one nested in it.
+    fn check_enclosing_jump(&mut self, label: &Option<syn::Lifetime>, span: proc_macro2::Span) {
+        if let Some(name) = label
+            && !self.targets_nested(name)
+            && self.loop_label.as_ref() != Some(name)
+            && self.enclosing_jump.is_none()
+        {
+            self.enclosing_jump = Some(span);
+        }
+    }
+
+    fn visit_nested(&mut self, target: JumpTarget, expr: &mut Expr) {
+        self.nested.push(target);
+        syn::visit_mut::visit_expr_mut(self, expr);
+        self.nested.pop();
+    }
+}
 
 impl VisitMut for BreakContinueReplacer {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            // A nested closure or `async` block has its own `return`s, and cannot `break` or
+            // `continue` an enclosing loop.
+            Expr::Closure(_) | Expr::Async(_) => return,
+            Expr::ForLoop(e) => {
+                let label = e.label.as_ref().map(|l| l.name.clone());
+                return self.visit_nested(JumpTarget::Loop(label), expr);
+            }
+            Expr::Loop(e) => {
+                let label = e.label.as_ref().map(|l| l.name.clone());
+                return self.visit_nested(JumpTarget::Loop(label), expr);
+            }
+            Expr::While(e) => {
+                let label = e.label.as_ref().map(|l| l.name.clone());
+                return self.visit_nested(JumpTarget::Loop(label), expr);
+            }
+            Expr::Block(syn::ExprBlock { label: Some(label), .. }) => {
+                let label = label.name.clone();
+                return self.visit_nested(JumpTarget::Block(label), expr);
+            }
+            _ => {}
+        }
+
         // Visit nested expressions first
         syn::visit_mut::visit_expr_mut(self, expr);
 
+        match expr {
+            Expr::Break(b) => self.check_enclosing_jump(&b.label, b.span()),
+            Expr::Continue(c) => self.check_enclosing_jump(&c.label, c.span()),
+            _ => {}
+        }
+
         // Replace the expression
         *expr = match expr {
-            Expr::Break(_) => {
+            Expr::Break(b) if self.targets_rewritten_loop(&b.label) => {
                 syn::parse_quote!(return (false, None))
             }
-            Expr::Continue(_) => {
+            Expr::Continue(c) if self.targets_rewritten_loop(&c.label) => {
                 syn::parse_quote!(return (true, None))
             }
             Expr::Return(rexpr) => match rexpr.expr.clone() {
@@ -216,36 +315,293 @@ impl VisitMut for BreakContinueReplacer {
             _ => return,
         };
     }
+
+    // An item (e.g. a nested `fn`) has its own `return`s and loops.
+    fn visit_item_mut(&mut self, _item: &mut syn::Item) {}
 }
 
 // This function replace the break/continue statements inside a loop body with return statements
-fn transform_break_continue(block: &mut Block) {
-    let mut replacer = BreakContinueReplacer;
+fn transform_break_continue(
+    block: &mut Block,
+    loop_label: Option<syn::Lifetime>,
+) -> Option<proc_macro2::Span> {
+    let mut replacer =
+        BreakContinueReplacer { loop_label, nested: Vec::new(), enclosing_jump: None };
     replacer.visit_block_mut(block);
     let return_stmt: Stmt = syn::parse_quote! {
         return (true, None);
     };
     // Add semicolon to the last statement if it's an expression without semicolon
-    if let Some(Stmt::Expr(_, ref mut semi)) = block.stmts.last_mut() {
-        if semi.is_none() {
-            *semi = Some(Default::default());
-        }
+    if let Some(&mut Stmt::Expr(_, ref mut semi)) = block.stmts.last_mut()
+        && semi.is_none()
+    {
+        *semi = Some(Default::default());
     }
     block.stmts.push(return_stmt);
+    replacer.enclosing_jump
+}
+
+fn while_let_rewrite(loopexpr: Stmt) -> Stmt {
+    if let Stmt::Expr(ref expr, _) = loopexpr
+        && let Expr::While(ExprWhile { attrs, label, cond, body, .. }) = expr
+        && let Expr::Let(ref let_expr) = **cond
+    {
+        let pat = &let_expr.pat;
+        let scrutinee = &let_expr.expr;
+
+        // Transform to loop with match.
+        // Keep the label and the remaining attributes of the loop (e.g., a
+        // `#[kani::loop_modifies]` or `#[kani::loop_decreases]` written after
+        // `#[kani::loop_invariant]`).
+        return parse_quote! {
+            #(#attrs)*
+            #label loop {
+                match #scrutinee {
+                    #pat => #body,
+                    _ => break,
+                }
+            };
+        };
+    }
+
+    loopexpr.clone()
+}
+
+/*
+`for` loop implementation:
+A for loop of the form
+``` rust
+for pat in expr {
+    body
+}
+```
+is transformed into a `while` loop:
+
+``` rust
+let kaniiter = kani::KaniIntoIter::kani_into_iter(expr); \\ init_iter_stmt
+let kani_iter_len = kani::KaniIter::len(&kaniiter); \\ init_len_stmt
+if kani_iter_len > 0 {
+    let mut kani_index = 0; \\ init_index_stmt
+    kani::assume (kani::KaniIter::assumption(&kaniiter)); \\ iter_assume_stmt
+    let pat = kani::KaniIter::first(&kaniiter); \\ init_pat_stmt
+    while kani_index < kani_iter_len {
+        kani::assume (kani::KaniIter::assumption(&kaniiter)); \\ iter_assume_stmt
+        let pat = kani::KaniIter::nth(&kaniiter, kani_index); \\ pat_assign_stmt
+        kani_index = kani_index + 1; \\ increase_iter_stmt
+        body
+    }
+}
+```
+Note that
+
+1. expr's type is required to impl KaniIntoIter trait, which is the override impl of Rust's IntoIter (see library/kani_core/src/iter.rs).
+Reasons:
+    a) Avoid types that cannot be havocked effectively (user cannot state the type invariant in the loop invariant due to private fields)
+    b) There is no generic way to handle Rust's into_iter().
+
+2. The init_index_stmt and init_pat_stmt statements supports writing the loop-invariant properties that involve pat and kani_index
+
+3. The iter_assume_stmt assumes some truths about allocation, so that the user does not neet to specify them in the loop invariant
+*/
+
+//The group of 5 extra stmts (mentioned above) that are outside of the loop
+pub struct ForLoopExtraStmts {
+    init_iter_stmt: Stmt,
+    init_len_stmt: Stmt,
+    init_index_stmt: Stmt,
+    init_pat_stmt: Stmt,
+    iter_assume_stmt: Stmt,
+    kani_index: Ident,
+    kani_iter_len: Ident,
+}
+
+//Transform a for loop into a while loop according to the mechanism mentioned above
+pub fn transform_for_to_loop(
+    for_loop: ExprForLoop,
+    loop_id: &str,
+) -> (Stmt, Option<ForLoopExtraStmts>) {
+    // Extract components from the for loop
+    let label = for_loop.label;
+    let pat = *for_loop.pat;
+    let expr = for_loop.expr;
+    let body = for_loop.body;
+
+    // Create an iterator variable name
+    let mut index_name = "kani_index".to_owned();
+    index_name.push_str(loop_id);
+    let kani_index = format_ident!("{}", index_name);
+
+    let mut iter_name = "kaniiter".to_owned();
+    iter_name.push_str(loop_id);
+    let iter_ident = format_ident!("{}", iter_name);
+
+    let mut len_name = "kani_iter_len".to_owned();
+    len_name.push_str(loop_id);
+    let kani_iter_len = format_ident!("{}", len_name);
+
+    // Create initialization statement for the iterator
+    let init_iter_stmt: Stmt = parse_quote! {
+        let #iter_ident = kani::KaniIntoIter::kani_into_iter(#expr);
+    };
+
+    let init_index_stmt: Stmt = parse_quote! {
+        let mut #kani_index = 0;
+    };
+
+    let init_len_stmt: Stmt = parse_quote! {
+        let #kani_iter_len = kani::KaniIter::len(&#iter_ident);
+    };
+
+    // It is very hard to handle "let mut" for tuples
+    // We instead use the shadowed "pat" ident in pat_assign_stmt
+    // Let's call the "pat" ident here the "firstpat" and the one in pat_assign_stmt the "indexpat"
+    // We will replace the "firstpat" with the "indexpat" (and all their projections)
+    // by the function replace_firstpat_by_indexingpat in kani_middle/transform/loop_contracts.rs
+    let init_pat_stmt: Stmt = parse_quote! {
+        let #pat = kani::KaniIter::first(&#iter_ident);
+    };
+
+    // Create the new loop body with iterator advancement
+    let mut new_body_stmts = Vec::new();
+
+    let iter_assume_stmt: Stmt = parse_quote! {
+        kani::assume (kani::KaniIter::assumption(&#iter_ident));
+    };
+
+    // Increase the iter
+    let increase_iter_stmt: Stmt = parse_quote! {
+        #kani_index = #kani_index + 1;
+    };
+
+    let pat_assign_stmt: Stmt = parse_quote! {
+        // See the comments in init_pat_stmt
+        let #pat = kani::KaniIter::nth(&#iter_ident, #kani_index);
+    };
+
+    new_body_stmts.push(iter_assume_stmt.clone());
+    new_body_stmts.push(pat_assign_stmt);
+    new_body_stmts.push(increase_iter_stmt);
+
+    // Add the original loop body statements
+    new_body_stmts.extend(body.stmts.iter().cloned());
+
+    // Create the final expression with the iterator initialization.
+    // Keep the label of the loop. Attributes after the invariant are intentionally not carried
+    // over yet: see #4929 (and #4940 for why a loop_modifies clause would then fail).
+    let loop_loop: Stmt = parse_quote! {
+            #label while (#kani_index < #kani_iter_len) {
+                #(#new_body_stmts)*
+            }
+    };
+    let for_loop_extras = ForLoopExtraStmts {
+        init_iter_stmt,
+        init_len_stmt,
+        init_index_stmt,
+        init_pat_stmt,
+        iter_assume_stmt,
+        kani_index,
+        kani_iter_len,
+    };
+
+    (loop_loop, Some(for_loop_extras))
+}
+
+struct KaniIndexReplacer {
+    pub kani_index: Ident,
+}
+
+impl VisitMut for KaniIndexReplacer {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Check if this is a path expression like "kani::index"
+        let kani_index = self.kani_index.clone();
+        if let Expr::Path(expr_path) = expr
+            && expr_path.path.segments.len() == 2
+        {
+            let first = &expr_path.path.segments[0].ident;
+            let second = &expr_path.path.segments[1].ident;
+
+            if first == "kani" && second == "index" {
+                // Replace with single identifier "kani_index"
+                *expr = syn::parse_quote!(#kani_index);
+                return;
+            }
+        }
+        // Handle macro expressions
+        if let Expr::Macro(expr_macro) = expr {
+            let tokens_str = expr_macro.mac.tokens.to_string();
+            let replaced = tokens_str.replace("kani::index", &self.kani_index.to_string());
+
+            if let Ok(new_tokens) = replaced.parse() {
+                expr_macro.mac.tokens = new_tokens;
+            }
+        }
+
+        // Continue visiting nested expressions
+        syn::visit_mut::visit_expr_mut(self, expr);
+    }
+}
+
+struct KaniIterLenReplacer {
+    pub kani_iter_len: Ident,
+}
+
+impl VisitMut for KaniIterLenReplacer {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Check if this is a path expression like "kani::index"
+        let kani_iter_len = self.kani_iter_len.clone();
+        if let Expr::Path(expr_path) = expr
+            && expr_path.path.segments.len() == 2
+        {
+            let first = &expr_path.path.segments[0].ident;
+            let second = &expr_path.path.segments[1].ident;
+
+            if first == "kani" && second == "iter_len" {
+                // Replace with single identifier "kani_index"
+                *expr = syn::parse_quote!(#kani_iter_len);
+                return;
+            }
+        }
+
+        // Handle macro expressions
+        if let Expr::Macro(expr_macro) = expr {
+            let tokens_str = expr_macro.mac.tokens.to_string();
+            let replaced = tokens_str.replace("kani::iter_len", &self.kani_iter_len.to_string());
+
+            if let Ok(new_tokens) = replaced.parse() {
+                expr_macro.mac.tokens = new_tokens;
+            }
+        }
+        // Continue visiting nested expressions
+        syn::visit_mut::visit_expr_mut(self, expr);
+    }
 }
 
 pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     // parse the stmt of the loop
     let mut loop_stmt: Stmt = syn::parse(item.clone()).unwrap();
-
+    loop_stmt = while_let_rewrite(loop_stmt);
+    let loop_id = generate_unique_id_from_span(&loop_stmt);
+    //We use Option to mark if the loop is a for loop.
+    //i.e. if for_loop_extras.is_some() then it is a for loop
+    let mut for_loop_extras: Option<ForLoopExtraStmts> = None;
+    if let Stmt::Expr(Expr::ForLoop(for_loop), _) = &loop_stmt {
+        (loop_stmt, for_loop_extras) = transform_for_to_loop(for_loop.clone(), &loop_id);
+    }
     // name of the loop invariant as closure of the form
     // __kani_loop_invariant_#startline_#startcol_#endline_#endcol
     let mut inv_name: String = "__kani_loop_invariant".to_owned();
-    let loop_id = generate_unique_id_from_span(&loop_stmt);
     inv_name.push_str(&loop_id);
 
     // expr of the loop invariant
     let mut inv_expr: Expr = syn::parse(attr).unwrap();
+    let original_span = inv_expr.span();
+    if let Some(ForLoopExtraStmts { ref kani_index, ref kani_iter_len, .. }) = for_loop_extras {
+        let mut index_replacer = KaniIndexReplacer { kani_index: kani_index.clone() };
+        index_replacer.visit_expr_mut(&mut inv_expr);
+        let mut len_replacer = KaniIterLenReplacer { kani_iter_len: kani_iter_len.clone() };
+        len_replacer.visit_expr_mut(&mut inv_expr);
+        inv_expr = parse_quote! { #kani_index <= #kani_iter_len && #inv_expr};
+    }
 
     // adding on_entry variables
     let mut onentry_var_prefix: String = "__kani_onentry_var".to_owned();
@@ -263,17 +619,32 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     let has_prev = !transform_inv.declarations_block.stmts.is_empty();
     let prev_decl_stms = transform_inv.declarations_block.stmts.clone();
     let mut assign_stms = transform_inv.assignments_block.stmts.clone();
-    let (mut loop_body, loop_guard) = match loop_stmt {
+    let (mut loop_body, loop_guard, loop_label) = match loop_stmt {
         Stmt::Expr(ref mut e, _) => match e {
-            Expr::While(ew) => (ew.body.clone(), ew.cond.clone()),
-            Expr::Loop(el) => (el.body.clone(), parse_quote!(true)),
+            Expr::While(ew) => {
+                (ew.body.clone(), ew.cond.clone(), ew.label.as_ref().map(|l| l.name.clone()))
+            }
+            Expr::Loop(el) => {
+                (el.body.clone(), parse_quote!(true), el.label.as_ref().map(|l| l.name.clone()))
+            }
             _ => panic!(),
         },
         _ => panic!(),
     };
     let loop_body_stms = loop_body.stmts.clone();
     assign_stms.extend(loop_body_stms);
-    transform_break_continue(&mut loop_body);
+    let enclosing_jump = transform_break_continue(&mut loop_body, loop_label);
+    if has_prev && let Some(span) = enclosing_jump {
+        return Diagnostic::spanned(
+            span,
+            Level::Error,
+            "`break` or `continue` to a loop enclosing a loop whose `#[kani::loop_invariant]` \
+             uses `prev` is not supported"
+                .to_string(),
+        )
+        .emit_as_item_tokens()
+        .into();
+    }
     let mut loop_body_closure_name: String = "__kani_loop_body_closure".to_owned();
     loop_body_closure_name.push_str(&loop_id);
     let loop_body_closure = format_ident!("{}", loop_body_closure_name);
@@ -300,11 +671,11 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     register_name.push_str(&loop_id);
     let register_ident = format_ident!("{}", register_name);
 
-    match loop_stmt {
-        Stmt::Expr(ref mut e, _) => match e {
+    match &mut loop_stmt {
+        &mut Stmt::Expr(ref mut e, _) => match *e {
             Expr::While(ref mut ew) => {
                 let new_cond: Expr = syn::parse(
-                    quote!(
+                    quote_spanned!(original_span =>
                         #register_ident(&||->bool{#inv_expr}, 0))
                     .into(),
                 )
@@ -317,55 +688,136 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
                 });
             }
             Expr::Loop(ref mut el) => {
-                //let retexpr = get_return_statement(&el.body);
-                let invstmt: Stmt = syn::parse(quote!(if !(#register_ident(&||->bool{#inv_expr}, 0)) {assert!(false); unreachable!()};).into()).unwrap();
+                let invstmt: Stmt = syn::parse(quote_spanned!(original_span =>
+                    if !(#register_ident(&||->bool{#inv_expr}, 0)) {assert!(false); unreachable!()};)
+                    .into()).unwrap();
                 let mut new_stmts: Vec<Stmt> = Vec::new();
                 new_stmts.push(invstmt);
                 new_stmts.extend(el.body.stmts.clone());
                 el.body.stmts = new_stmts.clone();
             }
             _ => {
-                abort_call_site!("`#[kani::loop_invariant]` is now only supported for while-loops.";
-                    note = "for now, loop contracts is only supported for while-loops.";
+                return Diagnostic::spanned(
+                    proc_macro2::Span::call_site(),
+                    Level::Error,
+                    "`#[kani::loop_invariant]` is now only supported for while-loops.".to_string(),
                 )
+                .note("for now, loop contracts is only supported for while-loops.".to_string())
+                .emit_as_item_tokens()
+                .into();
             }
         },
-        _ => abort_call_site!("`#[kani::loop_invariant]` is now only supported for while-loops.";
-            note = "for now, loop contracts is only supported for while-loops.";
-        ),
+        _ => {
+            return Diagnostic::spanned(
+                proc_macro2::Span::call_site(),
+                Level::Error,
+                "`#[kani::loop_invariant]` is now only supported for while-loops.".to_string(),
+            )
+            .note("for now, loop contracts is only supported for while-loops.".to_string())
+            .emit_as_item_tokens()
+            .into();
+        }
     }
-
-    if has_prev {
-        quote!(
+    let ret: TokenStream = if let Some(ForLoopExtraStmts {
+        init_iter_stmt,
+        init_len_stmt,
+        init_index_stmt,
+        init_pat_stmt,
+        iter_assume_stmt,
+        kani_index: _,
+        kani_iter_len,
+    }) = for_loop_extras
+    {
+        if has_prev {
+            quote_spanned!(original_span =>
+            {
+            #init_iter_stmt
+            #init_len_stmt
+            assert!(#kani_iter_len > 0, "undefined prev when iter's length is zero");
+            {
+            #init_index_stmt
+            #iter_assume_stmt
+            #init_pat_stmt
+            #(#onentry_decl_stms)*
+            #(#prev_decl_stms)*
+            let mut #loop_body_closure = ||
+            #loop_body;
+            let (#loop_body_closure_ret_1, #loop_body_closure_ret_2) = #loop_body_closure ();
+            if #loop_body_closure_ret_2.is_some() {
+                return #loop_body_closure_ret_2.unwrap();
+            }
+            if #loop_body_closure_ret_1 {
+            // Dummy function used to force the compiler to capture the environment.
+            // We cannot call closures inside constant functions.
+            // This function gets replaced by `kani::internal::call_closure`.
+                #[inline(never)]
+                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
+                    true
+                }
+                #loop_stmt
+            }
+            else {
+                assert!(#inv_expr);
+            };
+            }
+            })
+            .into()
+        } else {
+            quote_spanned!(original_span =>
+            {
+            #init_iter_stmt
+            #init_len_stmt
+            if #kani_iter_len > 0
+            {
+                #init_index_stmt
+                #iter_assume_stmt
+                #init_pat_stmt
+                #(#onentry_decl_stms)*
+                // Dummy function used to force the compiler to capture the environment.
+                // We cannot call closures inside constant functions.
+                // This function gets replaced by `kani::internal::call_closure`.
+                #[inline(never)]
+                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
+                    true
+                }
+                #loop_stmt
+            }
+            })
+            .into()
+        }
+    } else if has_prev {
+        quote_spanned!(original_span =>
         {
         if (#loop_guard) {
-        #(#onentry_decl_stms)*
-        #(#prev_decl_stms)*
-        let mut #loop_body_closure = ||
-        #loop_body;
-        let (#loop_body_closure_ret_1, #loop_body_closure_ret_2) = #loop_body_closure ();
-        if #loop_body_closure_ret_2.is_some() {
-            return #loop_body_closure_ret_2.unwrap();
-        }
-        if #loop_body_closure_ret_1 {
-        // Dummy function used to force the compiler to capture the environment.
-        // We cannot call closures inside constant functions.
-        // This function gets replaced by `kani::internal::call_closure`.
-            #[inline(never)]
-            #[kanitool::fn_marker = "kani_register_loop_contract"]
-            const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
-                true
+            #(#onentry_decl_stms)*
+            #(#prev_decl_stms)*
+            let mut #loop_body_closure = ||
+            #loop_body;
+            let (#loop_body_closure_ret_1, #loop_body_closure_ret_2) = #loop_body_closure ();
+            if #loop_body_closure_ret_2.is_some() {
+                return #loop_body_closure_ret_2.unwrap();
             }
-            #loop_stmt
-        }
-        else {
-            assert!(#inv_expr);
-        };
+            if #loop_body_closure_ret_1 {
+                // Dummy function used to force the compiler to capture the environment.
+                // We cannot call closures inside constant functions.
+                // This function gets replaced by `kani::internal::call_closure`.
+                #[inline(never)]
+                #[kanitool::fn_marker = "kani_register_loop_contract"]
+                const fn #register_ident<F: Fn() -> bool>(_f: &F, _transformed: usize) -> bool {
+                    true
+                }
+                #loop_stmt
+            }
+            else {
+                assert!(#inv_expr);
+            };
         }
         })
         .into()
     } else {
-        quote!(
+        quote_spanned!(original_span =>
         {
         #(#onentry_decl_stms)*
         // Dummy function used to force the compiler to capture the environment.
@@ -379,7 +831,8 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         #loop_stmt
         })
         .into()
-    }
+    };
+    ret
 }
 
 fn generate_unique_id_from_span(stmt: &Stmt) -> String {
@@ -407,6 +860,57 @@ pub fn loop_modifies(attr: TokenStream, item: TokenStream) -> TokenStream {
     let ret: TokenStream = quote!(
     {
         #loop_assign_stmt
+        #loop_stmt
+    })
+    .into();
+    ret
+}
+
+/// Implements the `#[kani::loop_decreases(expr1, expr2, ...)]` attribute.
+///
+/// A decreases clause specifies a measure that must strictly decrease at every
+/// iteration of a loop, proving termination. The macro creates a local binding
+/// `let kani_loop_decreases = (expr1, expr2, ...);` which the compiler detects
+/// during codegen and attaches to the loop's goto statement as a CBMC
+/// `#spec_decreases` annotation. CBMC's `goto-instrument` then instruments the
+/// termination check (record old value → execute body → assert new < old).
+///
+/// For multi-dimensional decreases, CBMC uses lexicographic ordering.
+pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let decreases = parse_macro_input!(attr with Punctuated::<Expr, Token![,]>::parse_terminated)
+        .into_iter()
+        .collect::<Vec<Expr>>();
+    if decreases.len() > 1 {
+        return syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "multi-dimensional `#[kani::loop_decreases]` (multiple comma-separated expressions) \
+             is not yet supported and may produce unsound results. \
+             Use a single expression instead.",
+        )
+        .to_compile_error()
+        .into();
+    }
+    let loop_decreases_name: String = "kani_loop_decreases".to_owned();
+    let loop_decreases_ident = format_ident!("{}", loop_decreases_name);
+    let loop_decreases_stmt: Stmt = parse_quote! {
+        let #loop_decreases_ident = (#(#decreases),*);
+    };
+    let loop_stmt: Stmt = syn::parse(item.clone()).unwrap();
+    // Validate that the attribute is applied to a loop statement.
+    match &loop_stmt {
+        Stmt::Expr(Expr::While(_) | Expr::Loop(_) | Expr::ForLoop(_), _) => {}
+        _ => {
+            return syn::Error::new_spanned(
+                proc_macro2::TokenStream::from(item),
+                "`#[kani::loop_decreases]` must be applied to a loop statement",
+            )
+            .to_compile_error()
+            .into();
+        }
+    }
+    let ret: TokenStream = quote!(
+    {
+        #loop_decreases_stmt
         #loop_stmt
     })
     .into();

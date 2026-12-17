@@ -64,13 +64,6 @@ impl ValidateArgs for CargoListArgs {
             ));
         }
 
-        if self.format == Format::Pretty && self.common_args.quiet {
-            return Err(Error::raw(
-                ErrorKind::ArgumentConflict,
-                "The `--quiet` flag is not compatible with the `pretty` format, since `pretty` prints to the terminal. Either specify a different format or don't pass `--quiet`.",
-            ));
-        }
-
         Ok(())
     }
 }
@@ -78,13 +71,6 @@ impl ValidateArgs for CargoListArgs {
 impl ValidateArgs for StandaloneListArgs {
     fn validate(&self) -> Result<(), Error> {
         self.common_args.validate()?;
-
-        if self.format == Format::Pretty && self.common_args.quiet {
-            return Err(Error::raw(
-                ErrorKind::ArgumentConflict,
-                "The `--quiet` flag is not compatible with the `pretty` format, since `pretty` prints to the terminal. Either specify a different format or don't pass `--quiet`.",
-            ));
-        }
 
         if self.format == Format::Pretty && self.common_args.quiet {
             return Err(Error::raw(

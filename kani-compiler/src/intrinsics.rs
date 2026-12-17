@@ -3,9 +3,11 @@
 
 //! Single source of truth about which intrinsics we support.
 
-use stable_mir::{
+use rustc_middle::ty::TyCtxt;
+use rustc_public::{
     mir::{Mutability, mono::Instance},
-    ty::{FloatTy, IntTy, RigidTy, TyKind, UintTy},
+    rustc_internal,
+    ty::{FloatTy, IntTy, RigidTy, Ty, TyKind, UintTy},
 };
 
 // Enumeration of all intrinsics we support right now, with the last option being a catch-all. This
@@ -14,6 +16,8 @@ use stable_mir::{
 #[derive(Clone, Debug)]
 pub enum Intrinsic {
     AddWithOverflow,
+    AlignOf,
+    AlignOfVal,
     ArithOffset,
     AssertInhabited,
     AssertMemUninitializedValid,
@@ -59,6 +63,8 @@ pub enum Intrinsic {
     Exp2F64,
     ExpF32,
     ExpF64,
+    FabsF128,
+    FabsF16,
     FabsF32,
     FabsF64,
     FaddFast,
@@ -81,12 +87,9 @@ pub enum Intrinsic {
     LogF64,
     MaxNumF32,
     MaxNumF64,
-    MinAlignOf,
-    MinAlignOfVal,
     MinNumF32,
     MinNumF64,
     MulWithOverflow,
-    NeedsDrop,
     PowF32,
     PowF64,
     PowIF32,
@@ -109,6 +112,7 @@ pub enum Intrinsic {
     SimdAdd,
     SimdAnd,
     SimdDiv,
+    SimdReduceAll,
     SimdRem,
     SimdEq,
     SimdExtract,
@@ -123,8 +127,10 @@ pub enum Intrinsic {
     SimdShl,
     SimdShr,
     SimdShuffle(String),
+    SimdSplat,
     SimdSub,
     SimdXor,
+    SizeOf,
     SizeOfVal,
     SqrtF32,
     SqrtF64,
@@ -132,16 +138,16 @@ pub enum Intrinsic {
     Transmute,
     TruncF32,
     TruncF64,
-    TypeId,
-    TypeName,
     TypedSwap,
     UnalignedVolatileLoad,
+    UnalignedVolatileStore,
     UncheckedDiv,
     UncheckedRem,
     Unlikely,
     VolatileCopyMemory,
     VolatileCopyNonOverlappingMemory,
     VolatileLoad,
+    VolatileSetMemory,
     VolatileStore,
     VtableSize,
     VtableAlign,
@@ -172,6 +178,63 @@ macro_rules! assert_sig_matches {
 }
 
 impl Intrinsic {
+    /// The operand that must be a SIMD vector for this intrinsic to have a meaning, given the
+    /// monomorphized argument and return types of a call to it; `None` for a non-SIMD intrinsic.
+    ///
+    /// rustc's codegen backends reject a violation with `E0511` (`invalid monomorphization of
+    /// `simd_lt` intrinsic: expected SIMD input type, found non-SIMD `i32``). Kani replaces the
+    /// backend, so it sees such calls: from a harness that calls `imin::<i32>` directly, and from
+    /// instantiations that `-Z autoharness` picks for a helper like
+    /// `fn imin<T: Copy>(a: T, b: T) -> T` whose body calls `simd_lt`, since nothing bounds `T` to
+    /// the SIMD types. See <https://github.com/model-checking/kani/issues/4919>.
+    pub fn simd_vector_operand(&self, arg_tys: &[Ty], ret_ty: Ty) -> Option<Ty> {
+        match self {
+            // `simd_splat<T, U>(value: U) -> T` broadcasts a scalar, so its vector is the return
+            // type. Every other SIMD intrinsic takes a vector first, including the ones that take
+            // a scalar or an index later (`simd_insert`, `simd_extract`, `simd_shuffle`).
+            Intrinsic::SimdSplat => Some(ret_ty),
+            Intrinsic::SimdAdd
+            | Intrinsic::SimdAnd
+            | Intrinsic::SimdDiv
+            | Intrinsic::SimdEq
+            | Intrinsic::SimdExtract
+            | Intrinsic::SimdGe
+            | Intrinsic::SimdGt
+            | Intrinsic::SimdInsert
+            | Intrinsic::SimdLe
+            | Intrinsic::SimdLt
+            | Intrinsic::SimdMul
+            | Intrinsic::SimdNe
+            | Intrinsic::SimdOr
+            | Intrinsic::SimdReduceAll
+            | Intrinsic::SimdRem
+            | Intrinsic::SimdShl
+            | Intrinsic::SimdShr
+            | Intrinsic::SimdShuffle(_)
+            | Intrinsic::SimdSub
+            | Intrinsic::SimdXor => arg_tys.first().copied(),
+            // Listing the non-SIMD intrinsics would not make a new SIMD one any harder to miss:
+            // `try_match_simd` is where they are added, and it sits next to this match.
+            _ => None,
+        }
+    }
+
+    /// Whether this is a SIMD lane-wise comparison. Its result is a mask: a vector with as many
+    /// lanes as the operands, whose lanes are integers (all ones for true, zero for false). rustc
+    /// rejects any other result type with `E0511`, and Kani's codegen relies on the same shape;
+    /// see [simd_mask_problem].
+    pub fn is_simd_comparison(&self) -> bool {
+        matches!(
+            self,
+            Intrinsic::SimdEq
+                | Intrinsic::SimdGe
+                | Intrinsic::SimdGt
+                | Intrinsic::SimdLe
+                | Intrinsic::SimdLt
+                | Intrinsic::SimdNe
+        )
+    }
+
     /// Create an intrinsic enum from a given intrinsic instance, shallowly validating the argument types.
     pub fn from_instance(intrinsic_instance: &Instance) -> Self {
         let intrinsic_str = intrinsic_instance.intrinsic_name().unwrap();
@@ -180,6 +243,14 @@ impl Intrinsic {
             "add_with_overflow" => {
                 assert_sig_matches!(sig, _, _ => RigidTy::Tuple(_));
                 Self::AddWithOverflow
+            }
+            "align_of" => {
+                Self::AlignOf
+                //"Expected `core::intrinsics::align_of` to be handled by NullOp::SizeOf"
+            }
+            "align_of_val" => {
+                assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Not) => RigidTy::Uint(UintTy::Usize));
+                Self::AlignOfVal
             }
             "arith_offset" => {
                 assert_sig_matches!(sig,
@@ -228,7 +299,7 @@ impl Intrinsic {
                 }
             }
             "catch_unwind" => {
-                assert_sig_matches!(sig, RigidTy::FnPtr(_), RigidTy::RawPtr(_, Mutability::Mut), RigidTy::FnPtr(_) => RigidTy::Int(IntTy::I32));
+                assert_sig_matches!(sig, RigidTy::FnPtr(_), RigidTy::RawPtr(_, Mutability::Mut), RigidTy::FnPtr(_) => RigidTy::Bool);
                 Self::Unimplemented {
                     name: intrinsic_str,
                     issue_link: "https://github.com/model-checking/kani/issues/267".into(),
@@ -309,22 +380,14 @@ impl Intrinsic {
                 assert_sig_matches!(sig, RigidTy::Bool => RigidTy::Bool);
                 Self::Likely
             }
-            "align_of" => {
-                assert_sig_matches!(sig, => RigidTy::Uint(UintTy::Usize));
-                Self::MinAlignOf
-            }
-            "align_of_val" => {
-                assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Not) => RigidTy::Uint(UintTy::Usize));
-                Self::MinAlignOfVal
-            }
             "mul_with_overflow" => {
                 assert_sig_matches!(sig, _, _ => RigidTy::Tuple(_));
                 Self::MulWithOverflow
             }
-            "needs_drop" => {
-                assert_sig_matches!(sig, => RigidTy::Bool);
-                Self::NeedsDrop
-            }
+            // For const eval of nullary intrinsics, see https://github.com/rust-lang/rust/pull/142839
+            "needs_drop" => unreachable!(
+                "Expected nullary intrinsic `core::intrinsics::type_id` to be const-evaluated before codegen"
+            ),
             // As of https://github.com/rust-lang/rust/pull/110822 the `offset` intrinsic is lowered to `mir::BinOp::Offset`
             "offset" => unreachable!(
                 "Expected `core::intrinsics::unreachable` to be handled by `BinOp::OffSet`"
@@ -361,7 +424,7 @@ impl Intrinsic {
                 assert_sig_matches!(sig, _, _ => _);
                 Self::SaturatingSub
             }
-            "size_of" => unreachable!(),
+            "size_of" => Self::SizeOf,
             "size_of_val" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Not) => RigidTy::Uint(UintTy::Usize));
                 Self::SizeOfVal
@@ -374,14 +437,12 @@ impl Intrinsic {
                 assert_sig_matches!(sig, _ => _);
                 Self::Transmute
             }
-            "type_id" => {
-                assert_sig_matches!(sig, => RigidTy::Uint(UintTy::U128));
-                Self::TypeId
-            }
-            "type_name" => {
-                assert_sig_matches!(sig, => RigidTy::Ref(_, _, Mutability::Not));
-                Self::TypeName
-            }
+            "type_id" => unreachable!(
+                "Expected nullary intrinsic `core::intrinsics::type_id` to be const-evaluated before codegen"
+            ),
+            "type_name" => unreachable!(
+                "Expected nullary intrinsic `core::intrinsics::type_name` to be const-evaluated before codegen"
+            ),
             "typed_swap_nonoverlapping" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), RigidTy::RawPtr(_, Mutability::Mut) => RigidTy::Tuple(_));
                 Self::TypedSwap
@@ -389,6 +450,10 @@ impl Intrinsic {
             "unaligned_volatile_load" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Not) => _);
                 Self::UnalignedVolatileLoad
+            }
+            "unaligned_volatile_store" => {
+                assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), _ => RigidTy::Tuple(_));
+                Self::UnalignedVolatileStore
             }
             "unchecked_add" | "unchecked_mul" | "unchecked_shl" | "unchecked_shr"
             | "unchecked_sub" => {
@@ -409,6 +474,9 @@ impl Intrinsic {
             "unreachable" => unreachable!(
                 "Expected `std::intrinsics::unreachable` to be handled by `TerminatorKind::Unreachable`"
             ),
+            "variant_count" => unreachable!(
+                "Expected nullary intrinsic `core::intrinsics::variant_count` to be const-evaluated before codegen"
+            ),
             "volatile_copy_memory" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), RigidTy::RawPtr(_, Mutability::Not), RigidTy::Uint(UintTy::Usize) => RigidTy::Tuple(_));
                 Self::VolatileCopyMemory
@@ -420,6 +488,10 @@ impl Intrinsic {
             "volatile_load" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Not) => _);
                 Self::VolatileLoad
+            }
+            "volatile_set_memory" => {
+                assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), RigidTy::Uint(UintTy::U8), RigidTy::Uint(UintTy::Usize) => RigidTy::Tuple(_));
+                Self::VolatileSetMemory
             }
             "volatile_store" => {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), _ => RigidTy::Tuple(_));
@@ -449,6 +521,16 @@ impl Intrinsic {
                 assert_sig_matches!(sig, RigidTy::RawPtr(_, Mutability::Mut), RigidTy::Uint(UintTy::U8), RigidTy::Uint(UintTy::Usize) => RigidTy::Tuple(_));
                 Self::WriteBytes
             }
+            // `fabs` is generic over the float type as of nightly-2026-03-21, where it used to be
+            // one intrinsic per width (`fabsf32` and friends). Recover the width from the signature
+            // so that codegen can keep using the width-specific CBMC builtins.
+            "fabs" => match sig.inputs()[0].kind() {
+                TyKind::RigidTy(RigidTy::Float(FloatTy::F16)) => Self::FabsF16,
+                TyKind::RigidTy(RigidTy::Float(FloatTy::F32)) => Self::FabsF32,
+                TyKind::RigidTy(RigidTy::Float(FloatTy::F64)) => Self::FabsF64,
+                TyKind::RigidTy(RigidTy::Float(FloatTy::F128)) => Self::FabsF128,
+                other => unreachable!("Unexpected `fabs` argument type: {other:?}"),
+            },
             _ => try_match_atomic(intrinsic_instance)
                 .or_else(|| try_match_simd(intrinsic_instance))
                 .or_else(|| try_match_f32(intrinsic_instance))
@@ -557,6 +639,10 @@ fn try_match_simd(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, _, _ => _);
             Some(Intrinsic::SimdDiv)
         }
+        "simd_reduce_all" => {
+            assert_sig_matches!(sig, _ => RigidTy::Bool);
+            Some(Intrinsic::SimdReduceAll)
+        }
         "simd_rem" => {
             assert_sig_matches!(sig, _, _ => _);
             Some(Intrinsic::SimdRem)
@@ -609,6 +695,10 @@ fn try_match_simd(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, _, _ => _);
             Some(Intrinsic::SimdShr)
         }
+        "simd_splat" => {
+            assert_sig_matches!(sig, _ => _);
+            Some(Intrinsic::SimdSplat)
+        }
         "simd_sub" => {
             assert_sig_matches!(sig, _, _ => _);
             Some(Intrinsic::SimdSub)
@@ -654,10 +744,6 @@ fn try_match_f32(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
             Some(Intrinsic::ExpF32)
         }
-        "fabsf32" => {
-            assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
-            Some(Intrinsic::FabsF32)
-        }
         "floorf32" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
             Some(Intrinsic::FloorF32)
@@ -678,11 +764,11 @@ fn try_match_f32(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
             Some(Intrinsic::LogF32)
         }
-        "maxnumf32" => {
+        "maximum_number_nsz_f32" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32), RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
             Some(Intrinsic::MaxNumF32)
         }
-        "minnumf32" => {
+        "minimum_number_nsz_f32" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F32), RigidTy::Float(FloatTy::F32) => RigidTy::Float(FloatTy::F32));
             Some(Intrinsic::MinNumF32)
         }
@@ -744,10 +830,6 @@ fn try_match_f64(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
             Some(Intrinsic::ExpF64)
         }
-        "fabsf64" => {
-            assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
-            Some(Intrinsic::FabsF64)
-        }
         "floorf64" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
             Some(Intrinsic::FloorF64)
@@ -768,11 +850,11 @@ fn try_match_f64(intrinsic_instance: &Instance) -> Option<Intrinsic> {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
             Some(Intrinsic::LogF64)
         }
-        "maxnumf64" => {
+        "maximum_number_nsz_f64" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64), RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
             Some(Intrinsic::MaxNumF64)
         }
-        "minnumf64" => {
+        "minimum_number_nsz_f64" => {
             assert_sig_matches!(sig, RigidTy::Float(FloatTy::F64), RigidTy::Float(FloatTy::F64) => RigidTy::Float(FloatTy::F64));
             Some(Intrinsic::MinNumF64)
         }
@@ -806,4 +888,28 @@ fn try_match_f64(intrinsic_instance: &Instance) -> Option<Intrinsic> {
         }
         _ => None,
     }
+}
+
+/// Why `ret_ty` cannot be the result of a SIMD comparison over the SIMD type `operand_ty`, if it
+/// cannot, as a phrase for a diagnostic. A comparison's result is a mask: a vector with integer
+/// lanes and as many lanes as the operands. rustc's codegen backends reject anything else with
+/// `E0511`; Kani has to check it itself, because it replaces the backend.
+///
+/// Both autoharness (which rejects candidate instantiations that break the rule) and codegen
+/// (which reports the ones it is handed anyway as unsupported) call this, so they cannot disagree
+/// on what a valid mask is. See <https://github.com/model-checking/kani/issues/4950>.
+///
+/// `rustc_public` does not expose a SIMD type's lane count or lane type, so ask rustc for them.
+pub fn simd_mask_problem(tcx: TyCtxt, operand_ty: Ty, ret_ty: Ty) -> Option<String> {
+    let ret = rustc_internal::internal(tcx, ret_ty);
+    if !ret.is_simd() {
+        return Some("not a SIMD type".to_string());
+    }
+    let (operand_lanes, _) = rustc_internal::internal(tcx, operand_ty).simd_size_and_type(tcx);
+    let (ret_lanes, ret_lane_ty) = ret.simd_size_and_type(tcx);
+    if !ret_lane_ty.is_integral() {
+        return Some(format!("non-integer `{ret_lane_ty}` lanes"));
+    }
+    (ret_lanes != operand_lanes)
+        .then(|| format!("{ret_lanes} lanes for a {operand_lanes}-lane comparison"))
 }
