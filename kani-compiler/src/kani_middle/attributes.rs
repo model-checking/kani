@@ -139,8 +139,7 @@ enum KaniAttributeKind {
     /// but referenced by the `modifies` annotation.
     ModifiesWrapper,
     /// Attribute used to mark contracts for functions with recursion.
-    /// We use this attribute to properly instantiate `kani::any_modifies` in
-    /// cases when recursion is present given our contracts instrumentation.
+    /// Kani then checks the contract by induction even if it does not detect the recursion.
     Recursion,
     /// Attribute used to mark the static variable used for tracking recursion check.
     RecursionTracker,
@@ -216,8 +215,6 @@ pub struct KaniAttributes<'tcx> {
 #[derive(Clone, Debug)]
 /// Bundle contract attributes for a function annotated with contracts.
 pub struct ContractAttributes {
-    /// Whether the contract was marked with #[recursion] attribute.
-    pub has_recursion: bool,
     /// The name of the contract recursion check.
     pub recursion_check: Symbol,
     /// The name of the contract check.
@@ -332,7 +329,6 @@ impl<'tcx> KaniAttributes<'tcx> {
     /// `None` indicates this function does not use a contract, or an error was found.
     /// Note that the error will already be emitted, so we don't return an error.
     pub fn contract_attributes(&self) -> Option<ContractAttributes> {
-        let has_recursion = self.has_recursion();
         let recursion_check = self.attribute_value(KaniAttributeKind::RecursionCheck);
         let checked_with = self.attribute_value(KaniAttributeKind::CheckedWith);
         let replace_with = self.attribute_value(KaniAttributeKind::ReplacedWith);
@@ -354,7 +350,6 @@ impl<'tcx> KaniAttributes<'tcx> {
             ));
         }
         Some(ContractAttributes {
-            has_recursion,
             recursion_check: recursion_check?,
             checked_with: checked_with?,
             replaced_with: replace_with?,

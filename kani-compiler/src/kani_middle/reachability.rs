@@ -74,6 +74,26 @@ pub fn collect_reachable_items(
     (sorted_items, collector.call_graph)
 }
 
+/// Collect the items that `body` may call or take the address of, as reachability analysis
+/// does: direct calls, drop glue, functions and closures that become function pointers, the
+/// methods of the vtables the body creates, and the items in its constants.
+///
+/// Unlike [collect_reachable_items], this does not follow the collected items.
+pub fn collect_body_items(tcx: TyCtxt, body: &Body) -> Vec<MonoItem> {
+    let mut collector = MonoItemsFnCollector { tcx, collected: FxHashSet::default(), body };
+    collector.visit_body(body);
+    collector.collected.into_iter().map(|CollectedItem { item, .. }| item).collect()
+}
+
+/// Collect the items that the initializer of a static refers to, as reachability analysis does.
+pub fn collect_static_items(tcx: TyCtxt, def: StaticDef) -> Vec<MonoItem> {
+    if is_anon_static(tcx, def.def_id()) {
+        return vec![];
+    }
+    let Ok(alloc) = def.eval_initializer() else { return vec![] };
+    alloc.provenance.ptrs.iter().flat_map(|(_, prov)| collect_alloc_items(tcx, prov.0)).collect()
+}
+
 /// Collect all (top-level) items in the crate that matches the given predicate.
 /// An item can only be a root if they are a non-generic function.
 pub fn filter_crate_items<F>(tcx: TyCtxt, predicate: F) -> Vec<Instance>

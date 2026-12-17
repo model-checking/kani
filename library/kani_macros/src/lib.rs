@@ -52,11 +52,13 @@ pub fn should_panic(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::should_panic(attr, item)
 }
 
-/// Specifies that a function contains recursion for contract instrumentation.**
+/// Specifies that a function with a contract is recursive.**
 ///
-/// This attribute is only used for function-contract instrumentation. Kani uses
-/// this annotation to identify recursive functions and properly instantiate
-/// `kani::any_modifies` to check such functions using induction.
+/// This attribute is optional. Kani detects recursion when it checks a contract, and
+/// verifies the contract of a recursive function by induction: the check of the body
+/// assumes that recursive calls satisfy the contract. With this attribute, Kani uses
+/// induction even when it does not detect the recursion, for example when the function
+/// calls itself through a function pointer that the harness creates.
 #[proc_macro_attribute]
 pub fn recursion(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr_impl::recursion(attr, item)

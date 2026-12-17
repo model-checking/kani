@@ -106,6 +106,9 @@ const SKIPPED_ITEMS: &[KaniFunction] = &[
     KANI_SET_PANICS_ONLY_IF,
     KANI_SET_PANICS_IF,
     KANI_RESTORE_PANIC_PERMISSION,
+    // Access the verifier-internal state of the contract check, like the functions above.
+    KaniFunction::Model(KaniModel::ContractCheckMode),
+    KaniFunction::Model(KaniModel::EndContractCheck),
     // Initializes the shadow memory and the argument buffer, which hold no user data.
     KaniFunction::Model(KaniModel::InitializeMemoryInitializationState),
     // The state of `-Z valid-value-checks`, which `ValidValuePass` instruments the program with.

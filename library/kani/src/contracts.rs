@@ -253,22 +253,29 @@
 //!
 //! ## Inductive Verification
 //!
-//! Function contracts by default use inductive verification to efficiently
-//! verify recursive functions. In inductive verification a recursive function
-//! is executed once and every recursive call instead uses the contract
-//! replacement. In this way many recursive calls can be checked with a
-//! single verification pass.
+//! Function contracts use inductive verification to efficiently verify
+//! recursive functions. In inductive verification a recursive function is
+//! executed once and every recursive call instead uses the contract
+//! replacement. In this way many recursive calls can be checked with a single
+//! verification pass.
 //!
-//! The downside of inductive verification is that the return value of a
-//! contracted function must implement `kani::Arbitrary`. Due to restrictions to
-//! code generation in proc macros, the contract macros cannot determine reliably
-//! in all cases whether a given function with a contract is recursive. As a
-//! result it conservatively sets up inductive verification for every function
-//! and requires the `kani::Arbitrary` constraint for contract checks.
+//! Kani detects the recursion when it checks a contract: a call path from the
+//! function back to itself, through direct calls, closures, function pointers
+//! or trait objects. A call to another instance of a generic function is not a
+//! recursive call. A recursion that Kani does not detect (for example through a
+//! function pointer created by the harness) is unwound. Add
+//! `#[kani::recursion]` to the function to use induction anyway.
 //!
-//! If you feel strongly about this issue you can join the discussion on issue
-//! [#2823](https://github.com/model-checking/kani/issues/2823) to enable
-//! opt-out of inductive verification.
+//! Inductive verification proves partial correctness: the contract holds when
+//! the function returns, but the termination of the recursion is not checked.
+//! The contract must also be strong enough to be proved by induction. Since the
+//! recursive calls are replaced by the contract, a panic or a `kani::cover!`
+//! that only a recursive call reaches is not reached: only what the contract
+//! says about panics applies to that call.
+//!
+//! The replacement needs the return value and the `modifies` targets of a
+//! recursive function to implement `kani::Arbitrary`. Contracts of functions
+//! that are not recursive do not need it to be checked.
 //!
 //! ## Write Sets
 //!

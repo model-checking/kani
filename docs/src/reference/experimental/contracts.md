@@ -25,14 +25,12 @@ In that case, we could write contracts like these:
 ```rust
 #[kani::requires(min != 0 && max != 0)]
 #[kani::ensures(|result| *result != 0 && max % *result == 0 && min % *result == 0)]
-#[kani::recursion]
 fn gcd(mut max: u8, mut min: u8) -> u8 { ... }
 ```
 
 Since `gcd` performs `max % min` (and perhaps swaps those values), passing zero as an argument could cause a division by zero.
 The `requires` contract tells Kani to restrict the range of nondeterministic inputs to nonzero ones so that we don't run into this error.
 The `ensures` contract is what actually checks that the result is a correct divisor for the inputs.
-(The `recursion` attribute is required when using contracts on recursive functions).
 
 Then, we would write a harness to *verify* those contracts, like so:
 
@@ -89,3 +87,33 @@ See the `contracts` module documentation for details.
 
 There is far more to learn about contracts.
 We highly recommend reading our [blog post about contracts](https://model-checking.github.io/kani-verifier-blog/2024/01/29/function-contracts.html) (from which this `gcd` example is taken). We also recommend looking at the `contracts` module in our [documentation](../../crates/index.md).
+
+## Recursive functions
+
+`gcd` is recursive, and Kani verifies its contract by induction.
+Kani runs the body of `gcd` once, and the recursive call uses the contract instead of the body:
+Kani asserts the precondition of the call and assumes its postcondition.
+This proves the contract for all inputs without unwinding the recursion.
+Kani detects the recursion itself, including recursion through other functions (mutual recursion), closures, function pointers and trait objects.
+A call to another instance of a generic function, such as `f::<u16>` from `f::<u8>`, is not a recursive call:
+Kani asserts its contract around its body, as for a call to any other function with a contract.
+
+Keep in mind that:
+
+- The contract must be strong enough to be proved by induction, because Kani only knows what the postcondition states about the result of the recursive call.
+  A contract that holds can still fail.
+  For example, a function `count(n)` that returns `count(n - 1) + 1` and `0` for `n == 0` satisfies `#[kani::ensures(|r| *r <= 10)]` for `n <= 10`, but from `count(n - 1) <= 10` Kani can only deduce `count(n) <= 11`.
+  Strengthen such a contract: `#[kani::ensures(|r| *r == n)]` can be proved by induction.
+  Kani always checks the contract of a recursive function by induction: there is no option to unwind the recursion instead.
+- Kani proves partial correctness: the contract holds whenever the function returns.
+  Kani does not check that the recursion terminates, so the contract of a function that calls itself forever is verified.
+- Only the first call runs the body of the function.
+  The recursive calls are replaced by the contract, so a panic or a `kani::cover!` that only a recursive call reaches is not reached.
+  For such a call, only what the contract says about panics applies (see `panics_if` and `panics_only_if` above).
+  For example, a `#[kani::should_panic]` harness fails if the function only panics in a recursive call and its contract does not allow that panic.
+- The contract replacement generates the return value and the `modifies` targets with `kani::any()`, so their types must implement `kani::Arbitrary` when the function is recursive.
+  Contracts of functions that are not recursive do not need it.
+
+Kani detects the recursion before verification, from the calls, function pointers and trait objects in the code that the function reaches.
+If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani unwinds that recursion, and the harness may need `#[kani::unwind]`.
+Add `#[kani::recursion]` to the function to use induction in that case.

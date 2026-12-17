@@ -95,8 +95,8 @@ impl GotocCtx<'_, '_> {
         recursion_tracker
     }
 
-    /// Find the modifies recursively since we may have a recursion wrapper.
-    /// I.e.: [recursion_wrapper ->]? check -> modifies.
+    /// Find the modifies wrapper of the function under contract verification, in its check
+    /// closure. I.e.: check -> modifies.
     fn find_modifies(&mut self, instance: Instance) -> Option<Instance> {
         let contract_attrs =
             KaniAttributes::for_instance(self.tcx, instance).contract_attributes()?;
@@ -115,12 +115,7 @@ impl GotocCtx<'_, '_> {
                 None
             })
         };
-        let check_instance = if contract_attrs.has_recursion {
-            let recursion_check = find_closure(instance, contract_attrs.recursion_check.as_str())?;
-            find_closure(recursion_check, contract_attrs.checked_with.as_str())?
-        } else {
-            find_closure(instance, contract_attrs.checked_with.as_str())?
-        };
+        let check_instance = find_closure(instance, contract_attrs.checked_with.as_str())?;
         find_closure(check_instance, contract_attrs.modifies_wrapper.as_str())
     }
 
