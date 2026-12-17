@@ -131,39 +131,68 @@ impl<V: CodegenCacheVal> CacheEntry for StatsEntry<V> {
 pub(crate) mod stats {
     use std::time::Duration;
 
+    /// The number of recorded durations and their sum: all the report needs, in constant space.
+    /// Keeping each query's duration would grow without bound, since a large crate makes billions
+    /// of cache queries and the span cache is never cleared.
+    #[derive(Default, Clone, Copy)]
+    struct DurationTotal {
+        count: usize,
+        sum: Duration,
+    }
+
+    impl DurationTotal {
+        fn add(&mut self, time: Duration) {
+            self.count += 1;
+            self.sum = self.sum.saturating_add(time);
+        }
+
+        /// The mean of the recorded durations, or zero when none was recorded.
+        ///
+        /// A cache that saw only hits or only misses records nothing in one of these totals,
+        /// while the debug formatting below prints all three averages, so this must not divide
+        /// by zero.
+        fn mean(&self) -> Duration {
+            if self.count == 0 {
+                return Duration::ZERO;
+            }
+            let nanos = self.sum.as_nanos() / self.count as u128;
+            Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+        }
+    }
+
     #[derive(Default, Clone)]
     pub(crate) struct CacheStats {
-        /// The end to end time taken to return a result for each cache hit.
-        hit_times: Vec<Duration>,
-        /// The end to end time taken to return a result for each cache miss.
-        miss_times: Vec<Duration>,
-        /// The time taken to calculate a new entry's value on each cache miss
+        /// The end to end time taken to return a result for the cache hits.
+        hit_times: DurationTotal,
+        /// The end to end time taken to return a result for the cache misses.
+        miss_times: DurationTotal,
+        /// The time taken to calculate a new entry's value on the cache misses
         /// (essentially the miss time minus the time spent inserting the new value into the cache).
-        calc_times: Vec<Duration>,
+        calc_times: DurationTotal,
     }
 
     impl CacheStats {
         /// The number of queries to this cache which hit.
         pub fn hits(&self) -> usize {
-            self.hit_times.len()
+            self.hit_times.count
         }
 
         /// The number of queries to this cache which missed.
         pub fn misses(&self) -> usize {
             // Since each miss should contain a calculations, the number of misses
             // should always be equal to the number of calculations.
-            assert_eq!(self.calc_times.len(), self.miss_times.len());
-            self.miss_times.len()
+            assert_eq!(self.calc_times.count, self.miss_times.count);
+            self.miss_times.count
         }
 
         pub fn add_time(&mut self, time: CacheTime) {
             match time {
                 CacheTime::Hit(time) => {
-                    self.hit_times.push(time);
+                    self.hit_times.add(time);
                 }
                 CacheTime::Miss { calc_time, total_time } => {
-                    self.calc_times.push(calc_time);
-                    self.miss_times.push(total_time);
+                    self.calc_times.add(calc_time);
+                    self.miss_times.add(total_time);
                 }
             }
         }
@@ -184,24 +213,14 @@ pub(crate) mod stats {
                 write!(
                     f,
                     "- avg hit time: {:?}, avg miss time: {:?} (of which {:?} was calc)",
-                    avg_duration(&self.hit_times),
-                    avg_duration(&self.miss_times),
-                    avg_duration(&self.calc_times)
+                    self.hit_times.mean(),
+                    self.miss_times.mean(),
+                    self.calc_times.mean()
                 )?;
             }
 
             std::fmt::Result::Ok(())
         }
-    }
-
-    /// The mean of `durations`, or zero when empty.
-    ///
-    /// A cache that saw only hits or only misses leaves one of these vectors empty, while the
-    /// debug formatting above prints all three averages, so this must not divide by zero.
-    fn avg_duration(durations: &[Duration]) -> Duration {
-        let len = durations.len() as u32;
-        let sum: Duration = durations.iter().sum();
-        sum.checked_div(len).unwrap_or(Duration::ZERO)
     }
 
     pub(crate) fn total_hits_and_queries<'a>(
