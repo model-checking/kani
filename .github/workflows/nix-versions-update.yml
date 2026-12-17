@@ -1,0 +1,119 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Keeps the Nix flake's generated data and pins up to date, by opening pull requests. See
+# `nix/README.md`.
+#  * `create-nix-versions-update-pr` records a Kani release in `nix/versions.json`, so that the
+#    flake's `kaniReleases` (and `kaniReleases.latest`) include it.
+#  * `create-rust-overlay-update-pr` refreshes the rust-overlay pin in `flake.lock` when it does not
+#    provide the nightly in `rust-toolchain.toml` yet. `toolchain-upgrade.yml` already does this in
+#    its own pull requests; this job also covers toolchain changes made any other way.
+
+name: Nix flake updates
+
+on:
+  release:
+    types: [published]
+  push:
+    branches:
+      - main
+    paths:
+      - rust-toolchain.toml
+  schedule:
+    - cron: "0 4 * * Tue" # Every Tuesday at 04:00 UTC, in case an event was missed.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Kani version to record, e.g. 0.68.0 (default: the latest release)"
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  create-nix-versions-update-pr:
+    # These jobs are restricted to the main repository (model-checking/kani) to prevent
+    # unnecessary PRs being created in forks.
+    if: github.repository == 'model-checking/kani' && github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          # `update-versions` reads each release from its `kani-<version>` tag.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      - name: Determine the version to record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ -n $INPUT_VERSION ]]; then
+            version=$INPUT_VERSION
+          elif [[ -n $RELEASE_TAG ]]; then
+            version=${RELEASE_TAG#kani-}
+          else
+            version=$(gh release view --json tagName --jq .tagName)
+            version=${version#kani-}
+          fi
+          echo "version=$version" >> "$GITHUB_ENV"
+
+      - name: Record the release in nix/versions.json
+        env:
+          # Avoids GitHub's API rate limit when reading the release's bundle digests.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          nix run .#update-versions -- "$version"
+          git diff
+
+      # Opens no pull request if `nix/versions.json` did not change.
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: Record Kani ${{ env.version }} in nix/versions.json
+          branch: nix-versions-update-${{ env.version }}
+          delete-branch: true
+          title: 'Automatic Nix versions update for Kani ${{ env.version }}'
+          body: >
+            Records Kani ${{ env.version }} in `nix/versions.json` with `nix run .#update-versions`,
+            so that the Nix flake's `kaniReleases` include it.
+
+  create-rust-overlay-update-pr:
+    if: github.repository == 'model-checking/kani' && github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+
+      # Leaves `flake.lock` unchanged if the pinned rust-overlay already provides the nightly.
+      - name: Make the pinned rust-overlay provide the nightly in rust-toolchain.toml
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          echo "channel=$channel" >> "$GITHUB_ENV"
+          if ! nix eval --raw .#rust-toolchain.drvPath; then
+            nix flake update rust-overlay
+            nix eval --raw .#rust-toolchain.drvPath
+          fi
+          git diff
+
+      # Opens no pull request if `flake.lock` did not change.
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: Update the Nix flake's rust-overlay for ${{ env.channel }}
+          branch: nix-rust-overlay-update
+          delete-branch: true
+          title: 'Automatic Nix rust-overlay update for ${{ env.channel }}'
+          body: >
+            `rust-toolchain.toml` uses ${{ env.channel }}, which the rust-overlay revision pinned
+            in `flake.lock` did not provide yet. This updates that pin with
+            `nix flake update rust-overlay`, so that `nix develop` works again.
