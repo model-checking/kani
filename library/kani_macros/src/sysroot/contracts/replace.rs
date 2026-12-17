@@ -15,6 +15,9 @@ use super::{
     shared::{build_ensures, split_for_remembers, try_as_result_assign},
 };
 
+/// The prefix of the locals in which a replace closure saves its `modifies` targets.
+const INTERNAL_TARGET_PREFIX: &str = "__kani_modifies_target_";
+
 impl<'a> ContractConditionsHandler<'a> {
     /// Create initial set of replace statements which is the return havoc.
     fn initial_replace_stmts(&self) -> Vec<syn::Stmt> {
@@ -40,11 +43,13 @@ impl<'a> ContractConditionsHandler<'a> {
     /// // multiple preconditions and argument copies like like
     /// kani::assert(.. precondition);
     /// let arg_name = kani::internal::untracked_deref(&arg_value);
+    /// // multiple `modifies` targets, evaluated in the entry state
+    /// let __kani_modifies_target_0 = unsafe { kani::internal::Pointer::assignable(..) };
     /// // single result havoc
     /// let result : ResultType = kani::any();
     ///
-    /// // multiple argument havockings
-    /// *unsafe { kani::internal::Pointer::assignable(argument) } = kani::any();
+    /// // multiple target havocs
+    /// unsafe { kani::internal::write_any(__kani_modifies_target_0) };
     /// // multiple postconditions
     /// kani::assume(postcond);
     /// // multiple argument copy (used in postconditions) cleanups
@@ -173,21 +178,36 @@ impl<'a> ContractConditionsHandler<'a> {
                 })
             }
             ContractConditionsData::Modifies { attr } => {
+                // Evaluate every target in the entry state, before any target is havocked, as
+                // the check closure does: a target may depend on another target, such as
+                // `&mut cells[*idx as usize]` and `idx`. The targets are saved in locals before
+                // the result havoc, which every `modifies` attribute keeps in front of the
+                // havocs (see `split_replace`), so this also holds for targets in separate
+                // attributes.
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let havoc_stmts: Vec<_> = attr
-                    .iter()
-                    .map(|attr| {
-                        let bracketed =
-                            bracket_clause_expr(quote!(kani::internal::untracked_deref(&#attr)));
-                        quote!(unsafe {
-                            kani::internal::write_any(kani::internal::Pointer::assignable(
-                                #bracketed,
-                            ))
-                        };)
-                    })
+                let first = before.iter().filter(|stmt| is_replace_target(stmt)).count();
+                let targets: Vec<Ident> = (first..first + attr.len())
+                    .map(|i| Ident::new(&format!("{INTERNAL_TARGET_PREFIX}{i}"), Span::call_site()))
                     .collect();
+                let target_stmts = attr.iter().zip(&targets).map(|(attr, target)| {
+                    let bracketed =
+                        bracket_clause_expr(quote!(kani::internal::untracked_deref(&#attr)));
+                    quote!(
+                        let #target = unsafe { kani::internal::Pointer::assignable(#bracketed) };
+                    )
+                });
+                let havoc_stmts = targets
+                    .iter()
+                    .map(|target| quote!(unsafe { kani::internal::write_any(#target) };));
+                let havoc_pos = before
+                    .iter()
+                    .position(is_replace_return_havoc)
+                    .expect("ICE: Could not find result let binding in statement sequence");
+                let (entry, rest) = before.split_at(havoc_pos);
                 quote!({
-                    #(#before)*
+                    #(#entry)*
+                    #(#target_stmts)*
+                    #(#rest)*
                     #(#havoc_stmts)*
                     #(#after)*
                     #recv_move
@@ -246,6 +266,16 @@ fn is_replace_receiver_move(stmt: &syn::Stmt) -> bool {
                     && p.path.segments.len() == 1
                     && p.path.segments[0].ident == "self"
         )
+}
+
+/// Is this the statement `let __kani_modifies_target_<n> = ..;` that saves a `modifies` target
+/// (see [`ContractConditionsHandler::expand_replace_body`]).
+fn is_replace_target(stmt: &syn::Stmt) -> bool {
+    matches!(
+        stmt,
+        syn::Stmt::Local(syn::Local { pat: syn::Pat::Ident(syn::PatIdent { ident, .. }), .. })
+            if ident.to_string().starts_with(INTERNAL_TARGET_PREFIX)
+    )
 }
 
 /// Is this statement `let result_kani_internal : <...> = kani::any_modifies();`.
