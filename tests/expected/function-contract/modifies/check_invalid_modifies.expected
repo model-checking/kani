@@ -1,2 +1,2 @@
-error: `&str` doesn't implement `kani::Arbitrary`.
-= help: All objects in the modifies clause must implement the Arbitrary. The return type must also implement the Arbitrary trait if you are checking recursion or using verified stub.
+error: `&str` doesn't implement `kani::Arbitrary`, which the contract of `modify` needs to havoc the return value
+= note: when a contract replaces its function, with `#[kani::stub_verified]` or `#[kani::recursion]`, Kani havocs the return value with `kani::any()`, which requires `kani::Arbitrary`

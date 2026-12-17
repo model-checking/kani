@@ -3,14 +3,13 @@
 //! This module contains code related to the MIR-to-MIR pass to enable contracts.
 use crate::args::{BackendOption, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
-use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
+use crate::kani_middle::codegen_units::{CodegenUnit, Stubs, args_satisfy_predicates};
 use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
-use cbmc::{InternString, InternedString};
 use rustc_middle::ty::TyCtxt;
 use rustc_public::CrateDef;
 use rustc_public::abi::ValueRepr;
@@ -21,8 +20,8 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
-    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Ty, TyKind, TypeAndMut,
-    UintTy,
+    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind,
+    TypeAndMut, UintTy,
 };
 use rustc_span::Symbol;
 use std::collections::HashSet;
@@ -35,6 +34,13 @@ use tracing::{debug, trace};
 /// or a nonempty tuple of thin raw pointers (CBMC backend only).
 /// `write_any` is replaced with `write_any_slim`, `write_any_slice`, or `write_any_str`
 /// according to the pointee type.
+///
+/// `any`, `write_any_slim` and `write_any_slice` require the havocked type to implement
+/// `kani::Arbitrary`. The contract macros cannot require it, since a contract that is only
+/// checked, never used to replace its function, does not need it. So the bound is checked here,
+/// before a call is replaced: a call whose replacement does not satisfy it is left as is, and an
+/// error is reported at the contract clause that havocs the value. Replacing it anyway would leave
+/// an unresolvable `Arbitrary::any` call for reachability analysis to fail on.
 #[derive(Debug, Clone)]
 pub struct AnyModifiesPass {
     kani_any: Option<FnDef>,
@@ -44,7 +50,6 @@ pub struct AnyModifiesPass {
     kani_write_any_slim: Option<FnDef>,
     kani_write_any_slice: Option<FnDef>,
     kani_write_any_str: Option<FnDef>,
-    target_fn: Option<InternedString>,
 }
 
 impl TransformPass for AnyModifiesPass {
@@ -68,12 +73,9 @@ impl TransformPass for AnyModifiesPass {
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "AnyModifiesPass::transform");
 
-        if instance.def.def_id() == self.kani_any.unwrap().def_id() {
-            // Ensure kani::any is valid.
-            self.any_body(tcx, body)
-        } else if instance.ty().kind().is_closure() {
+        if instance.ty().kind().is_closure() {
             // Replace any modifies occurrences. They should only happen in the contract closures.
-            self.replace_any_modifies(body)
+            self.replace_any_modifies(tcx, body, instance)
         } else {
             (false, body)
         }
@@ -82,7 +84,7 @@ impl TransformPass for AnyModifiesPass {
 
 impl AnyModifiesPass {
     /// Build the pass with non-extern function stubs.
-    pub fn new(tcx: TyCtxt, queries: &QueryDb, unit: &CodegenUnit) -> AnyModifiesPass {
+    pub fn new(queries: &QueryDb) -> AnyModifiesPass {
         let kani_fns = queries.kani_functions();
         let kani_any = kani_fns.get(&KaniModel::Any.into()).copied();
         let kani_any_modifies = kani_fns.get(&KaniIntrinsic::AnyModifies.into()).copied();
@@ -90,12 +92,6 @@ impl AnyModifiesPass {
         let kani_write_any_slim = kani_fns.get(&KaniModel::WriteAnySlim.into()).copied();
         let kani_write_any_slice = kani_fns.get(&KaniModel::WriteAnySlice.into()).copied();
         let kani_write_any_str = kani_fns.get(&KaniModel::WriteAnyStr.into()).copied();
-        let target_fn = if let Some(harness) = unit.harnesses.first() {
-            let attributes = KaniAttributes::for_instance(tcx, *harness);
-            attributes.proof_for_contract().map(|symbol| symbol.unwrap().as_str().intern())
-        } else {
-            None
-        };
         AnyModifiesPass {
             kani_any,
             kani_any_raw: contract_any_raw(queries),
@@ -104,13 +100,12 @@ impl AnyModifiesPass {
             kani_write_any_slim,
             kani_write_any_slice,
             kani_write_any_str,
-            target_fn,
         }
     }
 
     /// Replace calls to `any_modifies` by `any` (or `any_raw`, see above) and calls to
     /// `write_any` by the model for the pointee type.
-    fn replace_any_modifies(&self, mut body: Body) -> (bool, Body) {
+    fn replace_any_modifies(&self, tcx: TyCtxt, mut body: Body, closure: Instance) -> (bool, Body) {
         let mut changed = false;
         let mut raw_returns = Vec::new();
         let locals = body.locals().to_vec();
@@ -120,10 +115,13 @@ impl AnyModifiesPass {
             else {
                 continue;
             };
-            if let TyKind::RigidTy(RigidTy::FnDef(def, instance_args)) =
-                func.ty(&locals).unwrap().kind()
-                && Some(def) == self.kani_any_modifies
-            {
+            let span = bb.terminator.source_info.span;
+            let func_ty = func.ty(&locals).unwrap();
+            let TyKind::RigidTy(RigidTy::FnDef(def, instance_args)) = func_ty.kind() else {
+                continue;
+            };
+
+            let (model, model_args, havocked) = if Some(def) == self.kani_any_modifies {
                 let mut generator = self.kani_any.unwrap();
                 if let (Some(any_raw), Some(target)) = (self.kani_any_raw, *target) {
                     let ret_ty = *instance_args.0[0].expect_ty();
@@ -137,58 +135,48 @@ impl AnyModifiesPass {
                         continue;
                     }
                 }
-                let instance = Instance::resolve(generator, &instance_args).unwrap();
-                let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
-                let span = bb.terminator.source_info.span;
-                let new_func = ConstOperand { span, user_ty: None, const_: literal };
-                *func = Operand::Constant(new_func);
-                changed = true;
-            }
-
-            // if this is a valid kani::write_any function
-            if let TyKind::RigidTy(RigidTy::FnDef(def, instance_args)) =
-                func.ty(&locals).unwrap().kind()
-                && Some(def) == self.kani_write_any
+                (generator, instance_args, Havocked::ReturnValue)
+            } else if Some(def) == self.kani_write_any
                 && args.len() == 1
-                && let Some(fn_sig) = func.ty(&locals).unwrap().kind().fn_sig()
+                && let Some(fn_sig) = func_ty.kind().fn_sig()
                 && let Some(TypeAndMut { ty: internal_type, mutability: _ }) =
                     fn_sig.skip_binder().inputs()[0].kind().builtin_deref(true)
             {
                 // case on the type of the input
-                if let TyKind::RigidTy(RigidTy::Slice(elem_ty)) = internal_type.kind() {
-                    //if the input is a slice `[T]`, use write_any_slice. Note that
-                    //`write_any_slice<T>(slice: *mut [T])` is generic over the *element* type
-                    //`T`, whereas `instance_args` holds the pointee type `[T]`. Resolving with
-                    //`instance_args` here would incorrectly produce `write_any_slice<[T]>`
-                    //(i.e. a `*mut [[T]]`), so we resolve with the element type instead.
-                    let elem_args = GenericArgs(vec![GenericArgKind::Type(elem_ty)]);
-                    let instance =
-                        Instance::resolve(self.kani_write_any_slice.unwrap(), &elem_args).unwrap();
-                    let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
-                    let span = bb.terminator.source_info.span;
-                    let new_func = ConstOperand { span, user_ty: None, const_: literal };
-                    *func = Operand::Constant(new_func);
-                } else if let TyKind::RigidTy(RigidTy::Str) = internal_type.kind() {
-                    //if the input is a str, use write_any_str
-                    let instance =
-                        Instance::resolve(self.kani_write_any_str.unwrap(), &instance_args)
-                            .unwrap();
-                    let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
-                    let span = bb.terminator.source_info.span;
-                    let new_func = ConstOperand { span, user_ty: None, const_: literal };
-                    *func = Operand::Constant(new_func);
-                } else {
-                    //otherwise, use write_any_slim
-                    let instance =
-                        Instance::resolve(self.kani_write_any_slim.unwrap(), &instance_args)
-                            .unwrap();
-                    let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
-                    let span = bb.terminator.source_info.span;
-                    let new_func = ConstOperand { span, user_ty: None, const_: literal };
-                    *func = Operand::Constant(new_func);
-                }
-                changed = true;
+                let (model, model_args) =
+                    if let TyKind::RigidTy(RigidTy::Slice(elem_ty)) = internal_type.kind() {
+                        //if the input is a slice `[T]`, use write_any_slice. Note that
+                        //`write_any_slice<T>(slice: *mut [T])` is generic over the *element* type
+                        //`T`, whereas `instance_args` holds the pointee type `[T]`. Resolving with
+                        //`instance_args` here would incorrectly produce `write_any_slice<[T]>`
+                        //(i.e. a `*mut [[T]]`), so we resolve with the element type instead.
+                        let elem_args = GenericArgs(vec![GenericArgKind::Type(elem_ty)]);
+                        (self.kani_write_any_slice.unwrap(), elem_args)
+                    } else if let TyKind::RigidTy(RigidTy::Str) = internal_type.kind() {
+                        //if the input is a str, use write_any_str
+                        (self.kani_write_any_str.unwrap(), instance_args)
+                    } else {
+                        //otherwise, use write_any_slim
+                        (self.kani_write_any_slim.unwrap(), instance_args)
+                    };
+                (model, model_args, Havocked::ModifiesTarget)
+            } else {
+                continue;
+            };
+
+            // `any`, `write_any_slim` and `write_any_slice` require `T: kani::Arbitrary` of the
+            // havocked type `T`. The other models (`any_raw` of a thin raw pointer and
+            // `write_any_str`) have no bound that can fail here.
+            if !args_satisfy_predicates(tcx, model, &model_args) {
+                let havocked_ty = model_args.0[0].expect_ty();
+                report_missing_arbitrary(tcx, closure, span, havocked_ty, havocked);
+                continue;
             }
+            let instance = Instance::resolve(model, &model_args).unwrap();
+            let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
+            let new_func = ConstOperand { span, user_ty: None, const_: literal };
+            *func = Operand::Constant(new_func);
+            changed = true;
         }
 
         if raw_returns.is_empty() {
@@ -233,56 +221,44 @@ impl AnyModifiesPass {
         }
         (true, body.into())
     }
+}
 
-    /// Check if T::Arbitrary requirement for `kani::any()` is met after replacement.
-    ///
-    /// If it T does not implement arbitrary, generate error and delete body to interrupt analysis.
-    fn any_body(&self, tcx: TyCtxt, mut body: Body) -> (bool, Body) {
-        let mut valid = true;
-        let locals = body.locals().to_vec();
-        for bb in body.blocks.iter_mut() {
-            let TerminatorKind::Call { func, .. } = &mut bb.terminator.kind else {
-                continue;
-            };
-            if let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func.ty(&locals).unwrap().kind() {
-                match Instance::resolve(def, &args) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        valid = false;
-                        debug!(?e, "AnyModifiesPass::any_body failed");
-                        let receiver_ty = args.0[0].expect_ty();
-                        let msg = if let Some(target_fn) = self.target_fn {
-                            format!(
-                                "`{receiver_ty}` doesn't implement `kani::Arbitrary`.\
-                                        Please, check `{}` contract.",
-                                target_fn,
-                            )
-                        } else {
-                            format!("`{receiver_ty}` doesn't implement `kani::Arbitrary`.")
-                        };
-                        tcx.dcx()
-                            .struct_span_err(
-                                rustc_internal::internal(tcx, bb.terminator.source_info.span),
-                                msg,
-                            )
-                            .with_help(
-                                "All objects in the modifies clause must implement the Arbitrary. \
-                                 The return type must also implement the Arbitrary trait if you \
-                                 are checking recursion or using verified stub.",
-                            )
-                            .emit();
-                    }
-                }
-            }
-        }
-        if valid {
-            (true, body)
-        } else {
-            let mut new_body = MutableBody::from(body);
-            new_body.clear_body(TerminatorKind::Unreachable);
-            (true, new_body.into())
-        }
-    }
+/// A value that a contract replacement havocs.
+#[derive(Clone, Copy)]
+enum Havocked {
+    ModifiesTarget,
+    ReturnValue,
+}
+
+/// Report that the contract of the function that defines `closure` cannot havoc a value of type
+/// `ty`, because `ty` does not implement `kani::Arbitrary`.
+fn report_missing_arbitrary(
+    tcx: TyCtxt,
+    closure: Instance,
+    span: Span,
+    ty: &Ty,
+    havocked: Havocked,
+) {
+    let closure_def = rustc_internal::internal(tcx, closure.def.def_id());
+    let fn_name = tcx.def_path_str(tcx.typeck_root_def_id(closure_def));
+    let (this, every) = match havocked {
+        Havocked::ModifiesTarget => ("this `modifies` target", "each `modifies` target"),
+        Havocked::ReturnValue => ("the return value", "the return value"),
+    };
+    tcx.dcx()
+        .struct_span_err(
+            rustc_internal::internal(tcx, span),
+            format!(
+                "`{ty}` doesn't implement `kani::Arbitrary`, which the contract of `{fn_name}` \
+                 needs to havoc {this}"
+            ),
+        )
+        .with_note(format!(
+            "when a contract replaces its function, with `#[kani::stub_verified]` or \
+             `#[kani::recursion]`, Kani havocs {every} with `kani::any()`, which requires \
+             `kani::Arbitrary`"
+        ))
+        .emit();
 }
 
 fn contract_any_raw(queries: &QueryDb) -> Option<FnDef> {
@@ -701,7 +677,7 @@ impl FunctionWithContractPass {
         let ret_ty = fn_abi.ret.ty;
 
         // Resolve `kani::any::<Ret>`. This fails when `Ret` does not implement
-        // `Arbitrary`, which `AnyModifiesPass::any_body` already diagnoses.
+        // `Arbitrary`, which `AnyModifiesPass` reports at the contract.
         let any_args = GenericArgs(vec![GenericArgKind::Type(ret_ty)]);
         let Ok(any_instance) = Instance::resolve(kani_any, &any_args) else { return };
 

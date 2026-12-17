@@ -1,0 +1,6 @@
+error: `Countdown` doesn't implement `kani::Arbitrary`, which the contract of `run_down` needs to havoc this `modifies` target\
+recursion_target_not_arbitrary.rs:16:1\
+|\
+#[kani::modifies(c)]
+
+error: aborting due to 1 previous error

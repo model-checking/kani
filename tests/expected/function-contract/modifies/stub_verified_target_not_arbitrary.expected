@@ -1,0 +1,8 @@
+error: `Meter` doesn't implement `kani::Arbitrary`, which the contract of `bump` needs to havoc this `modifies` target\
+stub_verified_target_not_arbitrary.rs:14:1\
+|\
+#[kani::modifies(m)]
+
+= note: when a contract replaces its function, with `#[kani::stub_verified]` or `#[kani::recursion]`, Kani havocs each `modifies` target with `kani::any()`, which requires `kani::Arbitrary`
+
+error: aborting due to 1 previous error

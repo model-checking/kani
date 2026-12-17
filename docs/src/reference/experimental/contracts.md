@@ -64,7 +64,10 @@ By leveraging the stubbing feature, we can replace the (expensive) `gcd` call wi
 
 > **Note:** On the CBMC backend, a verified stub generates a nondeterministic
 > pointer for a thin raw pointer return and one per field for a tuple of thin raw
-> pointers. In other cases, the stub uses `kani::any()`.
+> pointers. In other cases, the stub uses `kani::any()`. It also havocs every
+> `modifies` target with `kani::any()`. A type havocked with `kani::any()` must
+> implement `kani::Arbitrary`; otherwise Kani reports a compile-time error at the
+> contract.
 >
 > A postcondition with only `kani::mem::can_dereference(*r)` or
 > `kani::mem::can_write(*r)` is insufficient because the generated pointer may
