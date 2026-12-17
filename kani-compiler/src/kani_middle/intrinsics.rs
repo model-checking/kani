@@ -33,7 +33,7 @@ impl<'tcx> ModelIntrinsics<'tcx> {
 
     pub fn transform(&self, body: &mut Body<'tcx>) {
         for block in body.basic_blocks.as_mut() {
-            let terminator = block.terminator_mut();
+            let terminator = &mut block.terminator;
             if let TerminatorKind::Call { func, args, .. } = &mut terminator.kind {
                 let func_ty = func.ty(&self.local_decls, self.tcx);
                 if let Some((intrinsic, generics)) = resolve_rust_intrinsic(self.tcx, func_ty) {

@@ -44,7 +44,7 @@ use rustc_public::ty::FnDef;
 use rustc_session::config::OutputFilenames;
 use rustc_session::output::OutputType;
 use rustc_session::output::out_filename;
-use rustc_session::{EarlySession, Session};
+use rustc_session::{CodegenBackendInit, EarlySession, Session};
 use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
@@ -295,12 +295,12 @@ impl CodegenBackend for GotocCodegenBackend {
         "kani-cprover"
     }
 
-    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
+    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
         let target_features = required_target_features(sess);
         let has_reliable_f128 = true;
         let has_reliable_f16 = true;
 
-        TargetConfig {
+        let target_config = TargetConfig {
             // As of nightly-2026-08-21 the separate stable/unstable `Vec<Symbol>` feature lists
             // are a single `UnordSet`, so there is no longer an unstable list to populate.
             internal_target_features: UnordSet::from_iter(target_features),
@@ -310,7 +310,8 @@ impl CodegenBackend for GotocCodegenBackend {
             has_reliable_f16b: false,
             has_reliable_f128,
             has_reliable_f128_math: has_reliable_f128,
-        }
+        };
+        (CodegenBackendInit::default(), target_config)
     }
 
     fn target_cpu(&self, sess: &Session) -> String {

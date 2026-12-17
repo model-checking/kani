@@ -201,7 +201,7 @@ fn tail_call_spans<'tcx>(
     tcx.instance_mir(def)
         .basic_blocks
         .iter()
-        .filter_map(|bb| match &bb.terminator().kind {
+        .filter_map(|bb| match &bb.terminator.kind {
             rustc_middle::mir::TerminatorKind::TailCall { fn_span, .. } => Some(*fn_span),
             _ => None,
         })

@@ -42,7 +42,7 @@ use rustc_public::{CrateDef, DefId};
 use rustc_session::config::OutputFilenames;
 use rustc_session::output::OutputType;
 use rustc_session::output::out_filename;
-use rustc_session::{EarlySession, Session};
+use rustc_session::{CodegenBackendInit, EarlySession, Session};
 use rustc_structures::CrateType;
 use std::any::Any;
 use std::fs::File;
@@ -166,8 +166,8 @@ impl LlbcCodegenBackend {
 }
 
 impl CodegenBackend for LlbcCodegenBackend {
-    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        TargetConfig {
+    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
+        let target_config = TargetConfig {
             internal_target_features: UnordSet::from_iter(required_target_features(sess)),
             // The remaining fields keep rustc's defaults.
             has_reliable_f16: true,
@@ -175,7 +175,8 @@ impl CodegenBackend for LlbcCodegenBackend {
             has_reliable_f16b: true,
             has_reliable_f128: true,
             has_reliable_f128_math: true,
-        }
+        };
+        (CodegenBackendInit::default(), target_config)
     }
 
     fn provide(&self, providers: &mut Providers) {
