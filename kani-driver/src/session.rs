@@ -471,6 +471,10 @@ pub fn setup_cargo_command_inner(profiling_out_path: Option<String>) -> Result<C
         }
     };
 
+    // Kani passes `-Z` options to cargo (e.g. `-Z build-std` for `verify-std`) and to
+    // kani-compiler. A stable cargo or rustc rejects them unless this is set. It has no effect on
+    // a nightly toolchain.
+    cmd.env("RUSTC_BOOTSTRAP", "1");
     drop_rustc_wrappers(&mut cmd);
 
     Ok(cmd)

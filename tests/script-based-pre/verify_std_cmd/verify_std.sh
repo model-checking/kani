@@ -9,6 +9,12 @@
 
 set +e
 
+# Run Kani as a user would, outside `cargo run`. Compiletest inherits
+# `RUSTC_BOOTSTRAP=1` from `.cargo/config.toml`, which would hide a missing
+# `RUSTC_BOOTSTRAP` in Kani's own cargo and kani-compiler calls on a stable
+# toolchain.
+unset RUSTC_BOOTSTRAP
+
 TMP_DIR="tmp_dir"
 
 rm -rf ${TMP_DIR}
