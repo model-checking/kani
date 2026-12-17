@@ -364,7 +364,9 @@ pub struct FunctionWithContractPass {
     /// Functions annotated with contract attributes will contain contract closures even if they
     /// are not to be used in this harness.
     /// In order to avoid bringing unnecessary logic, we clear their body.
-    unused_closures: HashSet<ClosureDef>,
+    /// Keyed by closure instance: instances of a generic function may use different closures
+    /// (for example, the replacement of a recursive instance but not of an acyclic one).
+    unused_closures: HashSet<Instance>,
     /// Cache KaniRunContract function used to implement contracts.
     run_contract_fn: Option<FnDef>,
     /// Cache of the InContractClauseModel function used to dispatch calls to
@@ -467,8 +469,8 @@ impl TransformPass for FunctionWithContractPass {
                     (false, body)
                 }
             }
-            RigidTy::Closure(def, _args) => {
-                if self.unused_closures.contains(def) {
+            RigidTy::Closure(..) => {
+                if self.unused_closures.contains(&instance) {
                     // Delete body and mark it as unreachable.
                     let mut new_body = MutableBody::from(body);
                     new_body.clear_body(TerminatorKind::Unreachable);
@@ -1015,7 +1017,10 @@ impl FunctionWithContractPass {
         let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
         let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
         let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
-        self.check_closures.insert(check_closure);
+        let TyKind::RigidTy(RigidTy::Closure(check_def, _)) = check_closure.ty().kind() else {
+            unreachable!("the check closure is a closure")
+        };
+        self.check_closures.insert(check_def);
         if reentry != ContractMode::Replace {
             self.unused_closures.insert(replace_closure);
         }
@@ -1117,29 +1122,16 @@ fn find_mode_call(tcx: TyCtxt, body: &MutableBody) -> (SourceInstruction, Place,
         .unwrap()
 }
 
-fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> ClosureDef {
-    body.var_debug_info
-        .iter()
-        .find_map(|var_info| {
-            if var_info.name.as_str() == name {
-                let ty = match &var_info.value {
-                    VarDebugInfoContents::Place(place) => place.ty(body.locals()).unwrap(),
-                    VarDebugInfoContents::Const(const_op) => const_op.ty(),
-                };
-                if let TyKind::RigidTy(RigidTy::Closure(def, _args)) = ty.kind() {
-                    return Some(def);
-                }
-            }
-            None
-        })
-        .unwrap_or_else(|| {
-            tcx.sess.dcx().err(format!(
-                "Failed to find contract closure `{name}` in function `{}`",
-                fn_def.name()
-            ));
-            tcx.sess.dcx().abort_if_errors();
-            unreachable!()
-        })
+/// The instance of the closure named `name` in `body`, the body of an instance of `fn_def`.
+fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> Instance {
+    closure_instance(body, name).unwrap_or_else(|| {
+        tcx.sess.dcx().err(format!(
+            "Failed to find contract closure `{name}` in function `{}`",
+            fn_def.name()
+        ));
+        tcx.sess.dcx().abort_if_errors();
+        unreachable!()
+    })
 }
 
 /// Search the call graph rooted at `from` for a path reaching `target`.
