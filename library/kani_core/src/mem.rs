@@ -19,6 +19,7 @@ macro_rules! kani_mem {
         kani_core::kani_mem!(@impl $core, PointeeSized);
     };
     (@impl $core:tt, $size_bound:ident) => {
+        #[cfg(not(feature = "concrete_playback"))]
         use super::kani_intrinsic;
         #[cfg(feature = "concrete_playback")]
         use $core::marker::MetaSized;
@@ -246,6 +247,16 @@ macro_rules! kani_mem {
             }
         }
 
+        /// Stop concrete playback at a hook that only the Kani compiler can evaluate. Without this,
+        /// the hook would run `kani_intrinsic`, whose body is an infinite loop.
+        #[cfg(feature = "concrete_playback")]
+        fn unsupported_in_playback(hook: &str) -> ! {
+            panic!(
+                "Kani memory predicates are not supported in concrete playback: `{hook}` has no \
+                 concrete implementation"
+            )
+        }
+
         /// Check if the pointer `_ptr` contains an allocated address of size equal or greater than `_size`.
         ///
         /// # Safety
@@ -258,7 +269,11 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "IsAllocatedHook"]
         #[inline(never)]
         pub(crate) unsafe fn is_allocated(_ptr: *const (), _size: usize) -> bool {
-            kani_intrinsic()
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            unsupported_in_playback("is_allocated")
         }
 
         /// Check if the value stored in the given location satisfies type `T` validity requirements.
@@ -269,14 +284,22 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "ValidValueIntrinsic"]
         #[inline(never)]
         unsafe fn has_valid_value<T: PointeeSized>(_ptr: *const T) -> bool {
-            kani_intrinsic()
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            unsupported_in_playback("has_valid_value")
         }
 
         /// Check whether `len * size_of::<T>()` bytes are initialized starting from `ptr`.
         #[kanitool::fn_marker = "IsInitializedIntrinsic"]
         #[inline(never)]
         pub(crate) fn is_initialized<T: PointeeSized>(_ptr: *const T) -> bool {
-            kani_intrinsic()
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            unsupported_in_playback("is_initialized")
         }
 
         /// A helper to assert `is_initialized` to use it as a part of other predicates.
@@ -309,7 +332,11 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "PointerObjectHook"]
         #[inline(never)]
         pub(crate) fn pointer_object<T: PointeeSized>(_ptr: *const T) -> usize {
-            kani_intrinsic()
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            unsupported_in_playback("pointer_object")
         }
 
         /// Get the object offset of the given pointer.
@@ -317,7 +344,11 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "PointerOffsetHook"]
         #[inline(never)]
         pub(crate) fn pointer_offset<T: PointeeSized>(_ptr: *const T) -> usize {
-            kani_intrinsic()
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            unsupported_in_playback("pointer_offset")
         }
     };
 }
