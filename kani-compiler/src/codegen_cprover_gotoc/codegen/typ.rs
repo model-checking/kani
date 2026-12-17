@@ -428,6 +428,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 let mut flds = self
                     .tcx
                     .vtable_entries(poly)
+                    .unwrap_or_else(|guar| guar.raise_fatal())
                     .iter()
                     .cloned()
                     .enumerate()

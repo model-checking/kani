@@ -237,7 +237,8 @@ impl MonoItemsFnCollector<'_, '_> {
             let trait_ref = self.tcx.instantiate_bound_regions_with_erased(trait_ref);
 
             // Walk all methods of the trait, including those of its supertraits
-            let entries = self.tcx.vtable_entries(trait_ref);
+            let entries =
+                self.tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal());
             let methods = entries.iter().filter_map(|entry| match entry {
                 VtblEntry::MetadataAlign
                 | VtblEntry::MetadataDropInPlace
