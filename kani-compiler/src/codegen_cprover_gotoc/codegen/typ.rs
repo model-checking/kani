@@ -1565,35 +1565,35 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             Primitive::Bool => self.tcx.types.u8,
             Primitive::Int(k, signed) => match k {
                 Integer::I8 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i8
                     } else {
                         self.tcx.types.u8
                     }
                 }
                 Integer::I16 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i16
                     } else {
                         self.tcx.types.u16
                     }
                 }
                 Integer::I32 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i32
                     } else {
                         self.tcx.types.u32
                     }
                 }
                 Integer::I64 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i64
                     } else {
                         self.tcx.types.u64
                     }
                 }
                 Integer::I128 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i128
                     } else {
                         self.tcx.types.u128
