@@ -72,49 +72,26 @@
 //! ## Inductive Verification
 //!
 //! To efficiently check recursive functions we verify them inductively. To
-//! be able to do this we need both the check and replace functions we have seen
+//! be able to do this we need both the check and replace closures we have seen
 //! before.
 //!
 //! Inductive verification is comprised of a hypothesis and an induction step.
-//! The hypothesis in this case is the replace function. It represents the
-//! assumption that the contracts holds if the preconditions are satisfied. The
-//! induction step is the check function, which ensures that the contract holds,
+//! The hypothesis in this case is the replace closure. It represents the
+//! assumption that the contract holds if the preconditions are satisfied. The
+//! induction step is the check closure, which ensures that the contract holds,
 //! assuming the preconditions hold.
 //!
-//! Since the induction revolves around the recursive call we can simply set it
-//! up upon entry into the body of the function under verification. We use a
-//! global variable that tracks whether we are re-entering the function
-//! recursively and starts off as `false`. On entry to the function we flip the
-//! variable to `true` and dispatch to the check (induction step). If the check
-//! recursively calls our function our re-entry tracker now reads `true` and we
-//! dispatch to the replacement (application of induction hypothesis). Because
-//! the replacement function only checks the conditions and does not perform
-//! other computation we will only ever go "one recursion level deep", making
-//! inductive verification very efficient. Once the check function returns we
-//! flip the tracker variable back to `false` in case the function is called
-//! more than once in its harness.
-//!
-//! To facilitate all this we generate a `__kani_recursion_check_<fn_name>`
-//! closure with the following shape:
-//!
-//! ```ignored
-//! let __kani_recursion_check_func = || {
-//!     static mut REENTRY: bool = false;
-//!
-//!     if unsafe { REENTRY } {
-//!         let __kani_replace_func = || { /* replace body */ }
-//!         __kani_replace_func()
-//!     } else {
-//!         unsafe { reentry = true };
-//!         let __kani_check_func = || { /* check body */ }
-//!         let result_kani_internal = __kani_check_func();
-//!         unsafe { reentry = false };
-//!         result_kani_internal
-//!     }
-//! };
-//! ```
-//!
-//! We register this closure as `#[kanitool::recursion_check = "__kani_recursion_..."]`.
+//! The macros cannot tell whether a function is recursive, so they only
+//! generate the closures. The Kani compiler replaces the mode selection of the
+//! function under contract verification with a call to
+//! `kani::internal::contract_check_mode`, which picks the mode of each call at
+//! run time: the first call runs the check closure (induction step), and a call
+//! that re-enters the same instance while the check runs uses the replace
+//! closure (application of the induction hypothesis) if the compiler found that
+//! the function may call itself, or the assert closure otherwise. Because the
+//! replacement only checks the conditions and does not perform other
+//! computation we will only ever go "one recursion level deep", making
+//! inductive verification very efficient.
 //!
 //! ## Assert closure
 //! By default, if we are not checking the function's contract or stubbing it,
@@ -150,7 +127,6 @@
 //!
 //! Turns into
 //! ```
-//! #[kanitool::recursion_check = "__kani_recursion_check_div"]
 //! #[kanitool::checked_with = "__kani_check_div"]
 //! #[kanitool::replaced_with = "__kani_replace_div"]
 //! #[kanitool::asserted_with = "__kani_assert_div"]
@@ -178,57 +154,6 @@
 //!     }
 //!     let kani_contract_mode = kani_contract_mode();
 //!     match kani_contract_mode {
-//!         kani::internal::RECURSION_CHECK => {
-//!             #[kanitool::is_contract_generated(recursion_check)]
-//!             #[allow(dead_code, unused_variables, unused_mut)]
-//!             let mut __kani_recursion_check_div = kani_force_fn_once(|| -> u32 {
-//!                 #[kanitool::recursion_tracker]
-//!                 static mut REENTRY: bool = false;
-//!                 if unsafe { REENTRY } {
-//!                     #[kanitool::is_contract_generated(replace)]
-//!                     #[allow(dead_code, unused_variables, unused_mut)]
-//!                     let mut __kani_replace_div = kani_force_fn_once(|| -> u32 {
-//!                         kani::assert(divisor != 0, stringify!(divisor != 0));
-//!                         let result_kani_internal: u32 = kani::any_modifies();
-//!                         let dividend = dividend;
-//!                         let divisor = divisor;
-//!                         kani::assume(kani::internal::apply_closure(
-//!                             |result: &u32| *result <= dividend,
-//!                             &result_kani_internal,
-//!                         ));
-//!                         result_kani_internal
-//!                     });
-//!                     __kani_replace_div()
-//!                 } else {
-//!                     unsafe { REENTRY = true };
-//!                     #[kanitool::is_contract_generated(check)]
-//!                     #[allow(dead_code, unused_variables, unused_mut)]
-//!                     let mut __kani_check_div = kani_force_fn_once(|| -> u32 {
-//!                         kani::assume(divisor != 0);
-//!                         let _wrapper_arg = ();
-//!                         #[kanitool::is_contract_generated(wrapper)]
-//!                         #[allow(dead_code, unused_variables, unused_mut)]
-//!                         let mut __kani_modifies_div =
-//!                             kani_force_fn_once_with_args(|_wrapper_arg: _| -> u32 {
-//!                                 dividend / divisor
-//!                             });
-//!                         let result_kani_internal: u32 = __kani_modifies_div(_wrapper_arg);
-//!                         kani::assert(
-//!                             kani::internal::apply_closure(
-//!                                 |result: &u32| *result <= dividend,
-//!                                 &result_kani_internal,
-//!                             ),
-//!                             stringify!(|result: &u32| *result <= dividend),
-//!                         );
-//!                         result_kani_internal
-//!                     });
-//!                     let result_kani_internal = __kani_check_div();
-//!                     unsafe { REENTRY = false };
-//!                     result_kani_internal
-//!                 }
-//!             });
-//!             kani_register_contract(__kani_recursion_check_div)
-//!         }
 //!         kani::internal::REPLACE => {
 //!             #[kanitool::is_contract_generated(replace)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
@@ -320,7 +245,6 @@
 //! This expands to
 //!
 //! ```
-//! #[kanitool::recursion_check = "__kani_recursion_check_modify"]
 //! #[kanitool::checked_with = "__kani_check_modify"]
 //! #[kanitool::replaced_with = "__kani_replace_modify"]
 //! #[kanitool::asserted_with = "__kani_assert_modify"]
@@ -348,76 +272,6 @@
 //!     }
 //!     let kani_contract_mode = kani_contract_mode();
 //!     match kani_contract_mode {
-//!         kani::internal::RECURSION_CHECK => {
-//!             #[kanitool::is_contract_generated(recursion_check)]
-//!             #[allow(dead_code, unused_variables, unused_mut)]
-//!             let mut __kani_recursion_check_modify = kani_force_fn_once(|| {
-//!                 #[kanitool::recursion_tracker]
-//!                 static mut REENTRY: bool = false;
-//!                 if unsafe { REENTRY } {
-//!                     #[kanitool::is_contract_generated(replace)]
-//!                     #[allow(dead_code, unused_variables, unused_mut)]
-//!                     let mut __kani_replace_modify = kani_force_fn_once(|| {
-//!                         kani::assert(*ptr < 100, stringify!(*ptr < 100));
-//!                         let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                         let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                         let result_kani_internal: () = kani::any_modifies();
-//!                         unsafe {
-//!                             kani::internal::write_any(kani::internal::Pointer::assignable(
-//!                                 kani::internal::untracked_deref(&ptr),
-//!                             ))
-//!                         };
-//!                         let ptr = ptr;
-//!                         kani::assume(kani::internal::apply_closure(
-//!                             |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,
-//!                             &result_kani_internal,
-//!                         ));
-//!                         kani::assume(kani::internal::apply_closure(
-//!                             |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,
-//!                             &result_kani_internal,
-//!                         ));
-//!                         result_kani_internal
-//!                     });
-//!                     __kani_replace_modify()
-//!                 } else {
-//!                     unsafe { REENTRY = true };
-//!                     #[kanitool::is_contract_generated(check)]
-//!                     #[allow(dead_code, unused_variables, unused_mut)]
-//!                     let mut __kani_check_modify = kani_force_fn_once(|| {
-//!                         kani::assume(*ptr < 100);
-//!                         let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                         let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                         let _wrapper_arg = (ptr as *const _,);
-//!                         #[kanitool::is_contract_generated(wrapper)]
-//!                         #[allow(dead_code, unused_variables, unused_mut)]
-//!                         let mut __kani_modifies_modify =
-//!                             kani_force_fn_once_with_args(|_wrapper_arg: _| {
-//!                                 *ptr += 1;
-//!                             });
-//!                         let result_kani_internal: () = __kani_modifies_modify(_wrapper_arg);
-//!                         kani::assert(
-//!                             kani::internal::apply_closure(
-//!                                 |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,
-//!                                 &result_kani_internal,
-//!                             ),
-//!                             stringify!(|result| old(*ptr + 1) == *ptr),
-//!                         );
-//!                         kani::assert(
-//!                             kani::internal::apply_closure(
-//!                                 |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,
-//!                                 &result_kani_internal,
-//!                             ),
-//!                             stringify!(|result| old(*ptr + 1) == *ptr),
-//!                         );
-//!                         result_kani_internal
-//!                     });
-//!                     let result_kani_internal = __kani_check_modify();
-//!                     unsafe { REENTRY = false };
-//!                     result_kani_internal
-//!                 }
-//!             });
-//!             kani_register_contract(__kani_recursion_check_modify)
-//!         }
 //!         kani::internal::REPLACE => {
 //!             #[kanitool::is_contract_generated(replace)]
 //!             #[allow(dead_code, unused_variables, unused_mut)]
@@ -619,8 +473,6 @@ struct ContractConditionsHandler<'a> {
     check_name: String,
     /// The name of the replace closure.
     replace_name: String,
-    /// The name of the recursion closure.
-    recursion_name: String,
     /// The name of the assertion closure.
     assert_name: String,
     /// The name of the modifies closure.

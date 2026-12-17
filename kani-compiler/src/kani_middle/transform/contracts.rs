@@ -306,7 +306,6 @@ fn is_thin_raw_pointer(ty: Ty) -> bool {
 /// Functions with contract will always follow the same structure:
 ///
 /// ```ignore
-/// #[kanitool::recursion_check = "__kani_recursion_check_modify"]
 /// #[kanitool::checked_with = "__kani_check_modify"]
 /// #[kanitool::replaced_with = "__kani_replace_modify"]
 /// #[kanitool::asserted_with = "__kani_assert_modify"]
@@ -318,11 +317,6 @@ fn is_thin_raw_pointer(ty: Ty) -> bool {
 ///     }
 ///     let kani_contract_mode = kani::internal::mode();
 ///     match kani_contract_mode {
-///         kani::internal::RECURSION_CHECK => {
-///             #[kanitool::is_contract_generated(recursion_check)]
-///             let mut __kani_recursion_check_name_fn = || { /* recursion check body */ };
-///             kani_register_contract(__kani_recursion_check_modify)
-///         }
 ///         kani::internal::REPLACE => {
 ///             #[kanitool::is_contract_generated(replace)]
 ///             let mut __kani_replace_name_fn = || { /* replace body */ };
@@ -547,12 +541,9 @@ impl FunctionWithContractPass {
     /// fn original([self], args*) {
     ///    let kani_contract_mode = kani::internal::mode(); // ** Replace this call
     ///    match kani_contract_mode {
-    ///        kani::internal::RECURSION_CHECK => {
+    ///        kani::internal::REPLACE => {
     ///            let closure = |/*args*/|{ /*body*/};
     ///            kani_register_contract(closure) // ** Replace this call
-    ///        }
-    ///        kani::internal::REPLACE => {
-    ///            // same as above
     ///        }
     ///        kani::internal::SIMPLE_CHECK => {
     ///            // same as above
@@ -845,30 +836,25 @@ impl FunctionWithContractPass {
     fn mark_unused(&mut self, tcx: TyCtxt, fn_def: FnDef, body: &Body, mode: ContractMode) {
         let contract =
             KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let recursion_closure = find_closure(tcx, fn_def, body, contract.recursion_check.as_str());
         let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
         let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
         let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
         match mode {
             ContractMode::Original => {
                 // No contract instrumentation needed. Add all closures to the list of unused.
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::SimpleCheck => {
                 self.unused_closures.insert(replace_closure);
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::Replace => {
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::Assert => {
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
             }
@@ -888,12 +874,10 @@ impl FunctionWithContractPass {
     ) {
         let contract =
             KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let recursion_closure = find_closure(tcx, fn_def, body, contract.recursion_check.as_str());
         let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
         let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
         let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
         self.check_closures.insert(check_closure);
-        self.unused_closures.insert(recursion_closure);
         if reentry != ContractMode::Replace {
             self.unused_closures.insert(replace_closure);
         }

@@ -126,9 +126,6 @@ enum KaniAttributeKind {
     /// name of the function which was generated as the sound stub from the
     /// contract of this function.
     ReplacedWith,
-    /// Attribute on a function with a contract that identifies the code
-    /// implementing the recursive check for the harness.
-    RecursionCheck,
     /// Attribute on a function that was auto-generated from expanding a
     /// function contract.
     IsContractGenerated,
@@ -141,8 +138,6 @@ enum KaniAttributeKind {
     /// Attribute used to mark contracts for functions with recursion.
     /// Kani then checks the contract by induction even if it does not detect the recursion.
     Recursion,
-    /// Attribute used to mark the static variable used for tracking recursion check.
-    RecursionTracker,
     /// Generic marker that can be used to mark functions so this list doesn't have to keep growing.
     /// This takes a key which is the marker.
     FnMarker,
@@ -167,9 +162,7 @@ impl KaniAttributeKind {
             | KaniAttributeKind::StubSet
             | KaniAttributeKind::FnMarker
             | KaniAttributeKind::Recursion
-            | KaniAttributeKind::RecursionTracker
             | KaniAttributeKind::ReplacedWith
-            | KaniAttributeKind::RecursionCheck
             | KaniAttributeKind::CheckedWith
             | KaniAttributeKind::ModifiesWrapper
             | KaniAttributeKind::AssertedWith
@@ -215,8 +208,6 @@ pub struct KaniAttributes<'tcx> {
 #[derive(Clone, Debug)]
 /// Bundle contract attributes for a function annotated with contracts.
 pub struct ContractAttributes {
-    /// The name of the contract recursion check.
-    pub recursion_check: Symbol,
     /// The name of the contract check.
     pub checked_with: Symbol,
     /// The name of the contract replacement.
@@ -329,28 +320,25 @@ impl<'tcx> KaniAttributes<'tcx> {
     /// `None` indicates this function does not use a contract, or an error was found.
     /// Note that the error will already be emitted, so we don't return an error.
     pub fn contract_attributes(&self) -> Option<ContractAttributes> {
-        let recursion_check = self.attribute_value(KaniAttributeKind::RecursionCheck);
         let checked_with = self.attribute_value(KaniAttributeKind::CheckedWith);
         let replace_with = self.attribute_value(KaniAttributeKind::ReplacedWith);
         let modifies_wrapper = self.attribute_value(KaniAttributeKind::ModifiesWrapper);
         let asserted_with = self.attribute_value(KaniAttributeKind::AssertedWith);
 
-        let total = recursion_check
+        let total = checked_with
             .iter()
-            .chain(&checked_with)
             .chain(&replace_with)
             .chain(&modifies_wrapper)
             .chain(&asserted_with)
             .count();
-        if total != 0 && total != 5 {
+        if total != 0 && total != 4 {
             self.tcx.sess.dcx().err(format!(
                 "Failed to parse contract instrumentation tags in function `{}`.\
-                Expected `5` attributes, but was only able to process `{total}`",
+                Expected `4` attributes, but was only able to process `{total}`",
                 self.tcx.def_path_str(self.item)
             ));
         }
         Some(ContractAttributes {
-            recursion_check: recursion_check?,
             checked_with: checked_with?,
             replaced_with: replace_with?,
             modifies_wrapper: modifies_wrapper?,
@@ -466,7 +454,6 @@ impl<'tcx> KaniAttributes<'tcx> {
                 KaniAttributeKind::FnMarker
                 | KaniAttributeKind::CheckedWith
                 | KaniAttributeKind::ModifiesWrapper
-                | KaniAttributeKind::RecursionCheck
                 | KaniAttributeKind::AssertedWith
                 | KaniAttributeKind::ReplacedWith => {
                     self.attribute_value(kind);
@@ -475,9 +462,6 @@ impl<'tcx> KaniAttributes<'tcx> {
                     // Ignored here because this is only used by the proc macros
                     // to communicate with one another. So by the time it gets
                     // here we don't care if it's valid or not.
-                }
-                KaniAttributeKind::RecursionTracker => {
-                    // Nothing to do here. This is used by contract instrumentation.
                 }
                 KaniAttributeKind::DisableChecks => {
                     // Ignored here, because it should be an internal attribute. Actual validation
@@ -652,8 +636,6 @@ impl<'tcx> KaniAttributes<'tcx> {
                 KaniAttributeKind::CheckedWith
                 | KaniAttributeKind::IsContractGenerated
                 | KaniAttributeKind::ModifiesWrapper
-                | KaniAttributeKind::RecursionCheck
-                | KaniAttributeKind::RecursionTracker
                 | KaniAttributeKind::AssertedWith
                 | KaniAttributeKind::ReplacedWith => {
                     self.tcx.dcx().span_err(self.tcx.def_span(self.item), format!("Contracts are not supported on harnesses. (Found the kani-internal contract attribute `{}`)", kind.as_ref()));
