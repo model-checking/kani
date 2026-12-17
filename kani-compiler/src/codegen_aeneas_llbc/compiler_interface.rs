@@ -289,9 +289,19 @@ impl CodegenBackend for LlbcCodegenBackend {
         ongoing_codegen: Box<dyn Any>,
         _sess: &Session,
         _incr_comp_session: Option<&mut IncrCompSession>,
+    ) -> Box<dyn Any> {
+        // Kani has no LTO to wait for: pass the modules on to `perform_lto`.
+        ongoing_codegen
+    }
+
+    fn perform_lto(
+        &self,
+        pending_lto: Box<dyn Any>,
+        _sess: &Session,
+        _incr_comp_session: Option<&mut IncrCompSession>,
         _crate_info: &CrateInfo,
     ) -> CompiledModules {
-        match ongoing_codegen.downcast::<CompiledModules>() {
+        match pending_lto.downcast::<CompiledModules>() {
             Ok(val) => *val,
             Err(val) => panic!("unexpected error: {:?}", (*val).type_id()),
         }
