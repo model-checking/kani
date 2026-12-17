@@ -69,3 +69,34 @@ fn loop_invariant_true_implication() {
     }
     assert!(a[0] && a[1]);
 }
+
+#[kani::proof]
+fn guarded_index_forall() {
+    let a = [0u8; 4];
+    assert!(kani::forall!(|i in (0, 8)| i >= 4 || a[i] == 0));
+}
+
+#[kani::proof]
+fn guarded_division_forall() {
+    assert!(kani::forall!(|i in (0, 4)| i == 0 || 10 / i >= 2));
+}
+
+#[kani::proof]
+fn match_four_arm_join_forall() {
+    assert!(kani::forall!(|i: u8 in (0, 4)| {
+        let y = match i {
+            0 => 1u8,
+            1 => 2,
+            2 => 3,
+            _ => 4,
+        };
+        y == i + 1
+    }));
+}
+
+#[kani::proof]
+fn assume_forall_consequence() {
+    let a: [bool; 4] = kani::any();
+    kani::assume(kani::forall!(|i in (0, 4)| a[i] || i > 100));
+    assert!(a[2]);
+}

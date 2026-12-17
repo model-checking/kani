@@ -8,4 +8,11 @@ Failed Checks: "false multi-arm match"
 - Description: "reachable after satisfiable assume"
 Failed Checks: "must fail after satisfiable assume"
 Failed Checks: Check invariant after step for loop loop_invariant_implication_fail.0
-Complete - 0 successfully verified harnesses, 8 failures, 8 total.
+Failed Checks: "false exists with checked add"
+Failed Checks: "false exists with guarded division"
+Failed Checks: "false exists with guarded remainder"
+Failed Checks: "false branch-free exists with division"
+Failed Checks: "false forall with reassigned parameter"
+Failed Checks: "false exists with function call"
+Failed Checks: "false branching exists with function call"
+Complete - 0 successfully verified harnesses, 15 failures, 15 total.
