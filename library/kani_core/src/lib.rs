@@ -881,8 +881,16 @@ macro_rules! kani_intrinsics {
             /// the check is in progress, a call to the same instance is a re-entry and uses
             /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or
             /// `UNDETECTED_RECURSION` if Kani did not detect the recursion at compile time), and
-            /// a call to another instance uses `nested`. Calls made while evaluating a contract clause
-            /// use the original body.
+            /// a call to another instance uses `nested`.
+            ///
+            /// Calls made while evaluating a contract clause use the original body, and do not
+            /// start a check. The exception is a re-entry that Kani did not detect at compile
+            /// time: like a re-entry from the body, it uses `UNDETECTED_RECURSION`, so that every
+            /// recursion that Kani misses fails verification.
+            ///
+            /// The first call also reaches a cover, which kani-driver recognizes by its
+            /// description (`kani_metadata::CONTRACT_VACUITY_COVER`): if no execution reaches it,
+            /// the harness checks nothing, and kani-driver reports it as vacuous.
             ///
             /// See [enter_contract_clause] regarding the symbol name.
             #[doc(hidden)]
@@ -892,9 +900,18 @@ macro_rules! kani_intrinsics {
             pub fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
                 unsafe {
                     if CONTRACT_CLAUSE_DEPTH > 0 {
-                        ORIGINAL
+                        if CONTRACT_CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION
+                        {
+                            UNDETECTED_RECURSION
+                        } else {
+                            ORIGINAL
+                        }
                     } else if CONTRACT_CHECKED_INSTANCE == 0 {
                         CONTRACT_CHECKED_INSTANCE = instance;
+                        super::cover(
+                            true,
+                            "proof_for_contract: an execution reaches the contract check",
+                        );
                         SIMPLE_CHECK
                     } else if CONTRACT_CHECKED_INSTANCE == instance {
                         reentry

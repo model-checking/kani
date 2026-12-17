@@ -498,14 +498,23 @@ call reaches is not reached.
 through `kani::internal::contract_check_mode(instance, reentry, nested)`, which
 the compiler inserts in place of the mode selection of the contract macros. The
 function keeps the state of the check in a verifier-internal variable, so it is
-not havocked by `--nondet-static`, and it is reset at harness entry:
+not havocked by `--nondet-static`. The variable is zero-initialized once, before
+the harness runs, and the harness does not reset it: a harness is also an
+ordinary function, which the code under verification may call while a check is
+in progress.
 
 ```rs
 fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
     if CONTRACT_CLAUSE_DEPTH > 0 {
-        ORIGINAL              // a call made while evaluating a contract clause
+        // a call made while evaluating a contract clause
+        if CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION {
+            UNDETECTED_RECURSION
+        } else {
+            ORIGINAL
+        }
     } else if CHECKED_INSTANCE == 0 {
         CHECKED_INSTANCE = instance;
+        kani::cover!(true, "...");  // the harness reaches the check
         SIMPLE_CHECK          // the first call: check the contract
     } else if CHECKED_INSTANCE == instance {
         reentry               // a recursive call
@@ -546,6 +555,21 @@ and compares instances, not definitions.
 
 The run-time check makes a miss of the compile-time search safe: a re-entry
 never reaches the check closure again, which would assume the precondition.
+
+**Calls made while evaluating a contract clause.** A clause may call the
+function under verification, directly or through other functions, for example
+the postcondition of a function that the body calls. Such a call runs the
+original body: it is not part of the behavior that the contract describes, so it
+neither starts a check nor uses the contract. Running the body is exact, so this
+is sound even for a re-entry of the instance under check. There is one
+exception: a re-entry of the instance under check that the compile-time search
+did not find uses `UNDETECTED_RECURSION`, as a re-entry from the body does, so
+that every recursion that Kani misses fails verification.
+
+**Vacuous harnesses.** A harness that never starts a check, for example because
+it only calls the function in a contract clause, checks nothing. The first call
+reaches a cover. If no execution reaches it, the driver reports the harness as
+vacuous and fails it. Otherwise the driver hides the cover, which is internal.
 
 **Known limitation.** The search follows a function pointer or a trait object
 from the code that creates it. A recursion through a function pointer or a trait

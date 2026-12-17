@@ -52,6 +52,12 @@ pub const AUTOHARNESS_BOUNDED_ARBITRARY_BOUND: u64 = 4;
 /// the function under test. kani-driver reports a harness whose cover no input reaches as vacuous.
 pub const AUTOHARNESS_VACUITY_COVER_PREFIX: &str = "autoharness: a generated input reaches ";
 
+/// The description of the cover that `kani::internal::contract_check_mode` reaches when a
+/// `proof_for_contract` harness starts the contract check. kani-driver reports a harness whose
+/// cover no execution reaches as vacuous, and hides the cover otherwise.
+pub const CONTRACT_VACUITY_COVER: &str =
+    "proof_for_contract: an execution reaches the contract check";
+
 /// The structure of `.kani-metadata.json` files, which are emitted for each crate
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KaniMetadata {

@@ -155,6 +155,7 @@ const UNWINDING_ASSERT_DESC: &str = "unwinding assertion loop";
 const UNWINDING_ASSERT_REC_DESC: &str = "recursion unwinding assertion";
 const UNDEFINED_FUNCTION_DESC: &str = "undefined function should be unreachable";
 const VACUITY_COVER_DESC: &str = kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX;
+const CONTRACT_VACUITY_COVER_DESC: &str = kani_metadata::CONTRACT_VACUITY_COVER;
 
 impl ParserItem {
     /// Determines if an item must be skipped or not.
@@ -569,22 +570,64 @@ pub fn postprocess_result(properties: Vec<Property>, extra_ptr_checks: bool) -> 
     let updated_properties =
         update_properties_with_reach_status(properties_filtered, has_fundamental_failures);
     let results_after_code_coverage = update_results_of_code_covererage_checks(updated_properties);
-    update_results_of_cover_checks(results_after_code_coverage)
+    let results_after_cover_checks = update_results_of_cover_checks(results_after_code_coverage);
+    filter_contract_vacuity_cover(results_after_cover_checks)
+}
+
+/// Remove the cover that a `proof_for_contract` harness reaches when it starts the contract
+/// check (see `kani::internal::contract_check_mode`), unless no execution reaches it, which makes
+/// the harness vacuous. It is an internal check, so it does not show up in the results or count
+/// as a cover property of the harness. An automatic harness has its own vacuity cover, so its
+/// contract cover is always removed.
+fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
+    let has_autoharness_cover = properties
+        .iter()
+        .any(|prop| prop.is_cover_property() && prop.description.starts_with(VACUITY_COVER_DESC));
+    properties
+        .into_iter()
+        .filter(|prop| {
+            !is_contract_vacuity_cover(prop)
+                || (!has_autoharness_cover
+                    && matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable))
+        })
+        .collect()
+}
+
+/// Whether `prop` is the cover of `kani::internal::contract_check_mode`.
+fn is_contract_vacuity_cover(prop: &Property) -> bool {
+    prop.is_cover_property() && prop.description == CONTRACT_VACUITY_COVER_DESC
 }
 
 /// Whether `prop` is a `cover_function_reached` cover (kani-compiler, `automatic.rs`) that no
-/// input can satisfy, which makes the harness vacuous.
+/// input can satisfy, or the cover of the contract check of a `proof_for_contract` harness
+/// (see [filter_contract_vacuity_cover]) that no execution reaches, which makes the harness
+/// vacuous.
 pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
     prop.is_cover_property()
-        && prop.description.starts_with(VACUITY_COVER_DESC)
+        && (prop.description.starts_with(VACUITY_COVER_DESC)
+            || prop.description == CONTRACT_VACUITY_COVER_DESC)
         && matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
 }
 
 /// The line reporting a vacuous harness, if `prop` is a cover that makes it vacuous.
 pub fn vacuity_message(prop: &Property) -> Option<String> {
-    let function = prop.description.strip_prefix(VACUITY_COVER_DESC)?;
-    is_vacuous_harness_cover(prop)
-        .then(|| format!("Vacuous harness: no generated input reaches {function}"))
+    if !is_vacuous_harness_cover(prop) {
+        return None;
+    }
+    match prop.description.strip_prefix(VACUITY_COVER_DESC) {
+        Some(function) => Some(format!("Vacuous harness: no generated input reaches {function}")),
+        None => Some(
+            "Vacuous harness: no execution reaches the contract check of the function under \
+             verification. A call made while Kani evaluates a contract clause does not check \
+             the contract."
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether `prop` reports a vacuous automatic harness, rather than a vacuous contract harness.
+pub fn is_vacuous_autoharness_cover(prop: &Property) -> bool {
+    is_vacuous_harness_cover(prop) && prop.description.starts_with(VACUITY_COVER_DESC)
 }
 
 /// Determines if there is property with status `FAILURE` and the given description

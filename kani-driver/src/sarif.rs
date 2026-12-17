@@ -3,7 +3,7 @@
 
 use crate::call_cbmc::ExitStatus;
 use crate::cbmc_output_parser::{CheckStatus, Property, SourceLocation, TraceItem};
-use crate::cbmc_property_renderer::vacuity_message;
+use crate::cbmc_property_renderer::{is_vacuous_autoharness_cover, vacuity_message};
 use crate::harness_runner::HarnessResult;
 use crate::session::KaniSession;
 use anyhow::{Context, Result};
@@ -182,9 +182,20 @@ impl SarifLog {
                             },
                         });
                     }
-                    for text in properties.iter().filter_map(vacuity_message) {
-                        let rule_id = "kani.autoharness.vacuous";
-                        let desc = "No generated input reaches the function under test";
+                    for prop in properties.iter() {
+                        let Some(text) = vacuity_message(prop) else { continue };
+                        let (rule_id, desc) = if is_vacuous_autoharness_cover(prop) {
+                            (
+                                "kani.autoharness.vacuous",
+                                "No generated input reaches the function under test",
+                            )
+                        } else {
+                            (
+                                "kani.contract.vacuous",
+                                "No execution reaches the contract check of the function under \
+                                 verification",
+                            )
+                        };
                         rules.entry(rule_id.to_string()).or_insert_with(|| ReportingDescriptor {
                             id: rule_id.to_string(),
                             short_description: Message { text: desc.to_string() },

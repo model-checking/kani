@@ -132,6 +132,10 @@ Keep in mind that:
 Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.
 If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani cannot check the contract by induction.
 Verification then fails with a check that says that Kani could not detect this recursion at compile time, which is not currently supported by Kani.
+This also holds for a re-entry while Kani evaluates a contract clause, such as the postcondition of a function that the body calls.
+
+A call to the function made while Kani evaluates a contract clause runs the body of the function: it does not check the contract.
+A `proof_for_contract` harness that never checks the contract, for example because it only calls the function in the contract clause of another function, fails as vacuous.
 
 The `#[kani::recursion]` attribute is deprecated.
 Kani used to require it on recursive functions with a contract, but it now detects recursion, so the attribute has no effect, and Kani warns when it is used.
