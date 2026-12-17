@@ -122,8 +122,9 @@ the pointer type's signature. If that signature differs from the function's in m
 lifetimes, `unsafe` and the kind of each pointer (a reference, raw pointer or `Box` may stand for
 another whose pointee has the same kind of metadata), as a transmuted function pointer's can, the
 callee's pointers get the unknown tag; so do those of a shim called through a function pointer,
-such as a closure coerced to one. The result of `black_box` is retagged like a copy with a retag,
-which is how Miri evaluates it.
+such as a closure coerced to one. A call of an intrinsic whose fallback body Kani compiles, such as
+the one behind `mem::swap`, passes the tags as a call of any other function does. The result of
+`black_box` is retagged like a copy with a retag, which is how Miri evaluates it.
 
 Calls to the C functions that CBMC models (`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
 `strlen`) are checked as the accesses they perform, and calls to Rust's allocator as allocations
@@ -154,9 +155,11 @@ checks cannot match with the destination's pointers.
 **Tags of pointers in memory** (*shadow tags*). When a pointer is stored in memory, its tag is
 stored in CBMC's shadow memory, and it is read back when the pointer is loaded. Other writes
 forget the tags in the words they overwrite, and the memory intrinsics, which copy bytes without
-their tags, forget the tags of the object they write. Writes the instrumentation can't see, by C
-functions and by a loop contract's havoc, advance a generation counter that invalidates every
-stored tag. A pointer loaded where no valid tag is stored gets the unknown tag.
+their tags, forget the tags of the object they write. A call of a C function, whose writes the
+instrumentation can't see, advances a generation counter that invalidates every stored tag, and
+the head of a loop with a contract, whose havoc it can't see either, forgets the tags of what the
+loop may write (see "Loop contracts"). A pointer loaded where no valid tag is stored gets the
+unknown tag.
 
 **The monitor** (`library/kani_core`: `aliasing_watched.rs` and the
 `kani_aliasing_watched_monitor_m!` macro). Tree Borrows decides each tag on its own: how a tag
@@ -198,7 +201,7 @@ shortcut is off where a panic need not be a failure, or where bodies are replace
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's functions are plain Rust in
 macros that a Verus crate (`library/kani_core/verus`) also expands, so the proof is about the code
-Kani compiles. Verus 0.2026.10.04 verifies 2742 obligations with no errors, and 2761 with
+Kani compiles. Verus 0.2026.10.04 verifies 3082 obligations with no errors, and 3101 with
 `--cfg watched_annot`, which adds the completeness theorems for the mask code's own runs; both
 counts include the stub soundness proof of footprint contracts (below), and nothing is assumed or
 admitted. The specification is Tree Borrows' semantics at one location, transcribed from Miri: the
@@ -241,18 +244,20 @@ and a scan of the functions it calls:
 - a slot that no write of the loop can be local to stays reserved if it was, or becomes disabled:
   only a local write makes a tag active.
 
-A tag counts only if its pointer may point into the tracked byte's allocation: when the checks
-know a pointer with that tag at the head and it points into another allocation, no access through
-the tag or its descendants reaches the byte.
+A root counts only where its pointer may reach the tracked byte: a reference's at the bytes of its
+pointee, a raw pointer's there too if every use of it in the loop is an exact access inside its
+pointee, and otherwise at every byte of its allocation, so a pointer into another allocation adds
+nothing. A tag that the loop loads from a local's own memory, which the loop does not write, is a
+root as well.
 
-The functions a loop calls access memory through the pointers the loop passes them, which count as
-written through, and through the globals they name, which are roots of their own. A pointer a call
-returns derives from these, unless the callee may reach memory the scan cannot name or loads a
-pointer from memory: such a callee makes the allocation's root tag, the parent of every tag, a root
-the loop may write through, so that the head keeps no slot valid. In a loop that calls a function
-or drops a value, the pointers the loop stores in memory count as written through too: the head
-forgets every tag stored in memory, so the code the loop runs can reach the tracked byte through a
-stored pointer only if the iteration stored it.
+The functions a loop calls access memory through the pointers the loop passes them and through the
+globals they name, which are roots of their own. A pointer a call returns derives from these,
+unless the callee may reach memory the scan cannot name or loads a pointer from memory: such a
+callee makes the allocation's root tag, the parent of every tag, a root too. These roots are
+written through only if some function the loop runs may write memory, or, for the root tag, if the
+loop writes through a pointer a call returned; a written root tag keeps no slot valid at the head.
+In a loop that calls a function or drops a value, the pointers the loop stores in memory count as
+written through too, since that code may load them and write through them.
 
 This refinement is what lets a loop write through a reborrow of `&mut x` and the code use `x`
 after the loop. The compiler's account is checked, not trusted: where each iteration ends, the
@@ -262,9 +267,13 @@ to the head without that check fails as unsupported too.
 
 Tags created by earlier iterations are not kept: a slot that an earlier iteration filled is free
 again at the head, the tag locals of pointers the loop assigns are set to the unknown tag there
-(and added to the loop's write set), and every tag stored in memory is forgotten, so a reference
-an earlier iteration created is inconclusive if used, never unchecked, as is one stored in memory
-before the loop and read back after its head. The invariant itself is evaluated in *spec mode*:
+(and added to the loop's write set), and the tags stored in the objects the loop may write are
+forgotten: the objects of its written roots and of its `loop_modifies` targets, the globals its
+callees may write, and the locals in memory it changes. Where the compiler cannot name these
+objects (a write through an unknown tag, calls that may allocate, or a harness that replaces
+function bodies), the head forgets every stored tag. So a reference an earlier iteration created is
+inconclusive if used, never unchecked, as is one stored before the loop in memory the loop may
+write. The invariant itself is evaluated in *spec mode*:
 monitor operations are no-ops while it runs, so reading through a reference in an invariant doesn't
 change the borrow state.
 
@@ -276,13 +285,14 @@ from an integer fail as unsupported.
 The Verus proof shows that when the check at the end of an iteration passes, the state there is
 one the head allows, and that Kani's check, as CBMC runs it, with each loop's first iteration
 before the arbitrary one, catches every violation of the program's unrolled run, for several and
-nested loops and any number of exposure slots, in runs without pointers created from integers. It
-holds for any roots: the checks where each iteration ends decide what the head assumes from them,
-so the compiler's roots are not trusted. The theorems take as given, unproved, that the havoc can
-give the arbitrary iteration the values the unrolled run has at the head it stands for, and that
-a loop's roots do not depend on the path: without exposure slots, that the arbitrary iteration's
-roots agree with the first one's at the slots filled before the loop, and with them, that each
-head computes the same roots on every path of the check.
+nested loops, any number of exposure slots, and pointers created from integers. It holds for any
+roots: the checks where each iteration ends decide what the head assumes from them, so the
+compiler's roots are not trusted. The theorems take as given, unproved, that the havoc can give
+the arbitrary iteration the values the unrolled run has at the head it stands for, that the head
+forgets the stored tags of every object the havoc may change, and that a loop's roots do not
+depend on the path: without exposure slots or with pointers created from integers, that the
+arbitrary iteration's roots agree with the first one's at the slots filled before the loop, and
+otherwise, that each head computes the same roots on every path of the check.
 
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
 harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
@@ -430,7 +440,7 @@ proof's arguments. Its theorems about the proof's own harness, the call of the f
 harness's code after it, back the verdicts of footprint proofs in this version. Scripts that the
 tests run check, on Kani's source, where the verified functions are called. With both cfgs
 (`--cfg watched_annot --cfg fp_annot`) and the crate's patch that annotates the footprint model's
-functions, Verus verifies 2904 obligations. The theorem is for footprints whose items are accesses
+functions, Verus verifies 3244 obligations. The theorem is for footprints whose items are accesses
 through arguments, and does not cover yet:
 - keeps: proved for one kept new borrow, with the code around the verified keep functions checked
   by review only, and not for several kept pointers below one reference or for `same` keeps;
@@ -459,24 +469,24 @@ bound of 10 and a timeout of 1,200 s.
 
 | Source | Programs | Agree with Miri | Cannot check | Other failure |
 |---|---|---|---|---|
-| Miri's test suite | 257 | 212 | 43 | 2 |
+| Miri's test suite | 257 | 215 | 40 | 2 |
 | MiniRust's Tree Borrows tests | 45 | 40 | 5 | 0 |
 | Small litmus programs | 8 | 8 | 0 | 0 |
 | Programs that earlier versions of the checks verified wrongly | 55 | 22 | 33 | 0 |
-| Total | 365 | 282 | 81 | 2 |
+| Total | 365 | 285 | 78 | 2 |
 
 - No false negatives: Kani verifies none of the 229 programs with undefined behavior.
 - No false positives: Kani reports an aliasing violation on none of the 136 programs without it.
-- Of the 282 programs that agree, 172 fail: 137 with an aliasing violation and 35 with another
+- Of the 285 programs that agree, 173 fail: 138 with an aliasing violation and 35 with another
   of Kani's checks (invalid, misaligned, dangling or out-of-bounds pointers, double frees,
-  overlapping copies). The other 110 verify. The 2 other failures are programs without undefined
+  overlapping copies). The other 112 verify. The 2 other failures are programs without undefined
   behavior that reach the unwinding bound.
 
-The gaps behind the 81 "cannot check" results, in user terms (a program can hit more than one):
+The gaps behind the 78 "cannot check" results, in user terms (a program can hit more than one):
 
 | Gap | Programs |
 |---|---|
-| Pointers of unknown origin: copied byte by byte or through integers, into a `static mut`, raw pointers to unsized values | 27 |
+| Pointers of unknown origin: copied byte by byte or through integers, into a `static mut`, raw pointers to unsized values | 24 |
 | `UnsafeCell` layout: a shared reference to an unsized value, to a single-variant enum that contains a cell, or with a cell past its first 64 bytes | 18 |
 | References or `Box`es that the checks cannot retag: nested too deeply in a value, after too many pointers, or in a slice or trait object passed by value | 14 |
 | Calls that a function contract replaces | 9 |
@@ -510,9 +520,8 @@ started. Since `c156d5422`, only Ch6 was rerun with these limits: with the chang
 unions and to the contract instrumentation, its two timeouts fail as "cannot check" in seconds (42
 verified, 54 cannot check). With the open goto-instrument fix
 [diffblue/cbmc#9141](https://github.com/diffblue/cbmc/pull/9141), Ch13's `check_to_str` gets
-through its contract instrumentation in 2.6 GB; CBMC then reports no aliasing violation and fails
-as "cannot check" after 20 minutes and 23 GB, beyond the limits above. Its three "cannot check"
-results are reads, after loops with contracts, of two references it stored in memory before them.
+through its contract instrumentation in 2.6 GB, and CBMC then verifies it in 18 minutes and 26 GB,
+beyond the limits above.
 
 ## Rationale and alternatives
 
@@ -595,7 +604,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 145,000 lines: 31,900 of code, 25,400 of tests and 88,100 of Verus proof.
+The branch adds about 160,000 lines: 32,500 of code, 26,500 of tests and 100,700 of Verus proof.
 It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -603,7 +612,7 @@ It would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (456 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (487 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -619,20 +628,20 @@ It would land as a series of PRs, each reviewable and testable on its own:
 ## Out of scope / Future Improvements
 
 - What fails closed today: the tags of pointers copied by memory intrinsics or atomic stores, or
-  transmuted inside values that hold several pointers; every tag stored in memory, at the head of a
-  loop with a contract and after a write of more than 64 bytes, or a copy, into a local whose first
-  byte is in a union or an enum with several variants of more than 1 KiB; the `UnsafeCell` layout
-  of unsized values; and pointers created from integers into an allocation with more exposed tags
-  than exposure slots, or with more than 13 trees. After the head of a loop with a contract, so do
-  an exposure the slots cannot follow, a protector end while a slot may hold a tag of a tree that
-  a pointer created from an integer started, and a retag into the tracked allocation through such
-  a pointer or tree, after which every access fails closed.
+  transmuted inside values that hold several pointers; the tags stored in the objects a loop with a
+  contract may write, at its head; every tag stored in memory after a write of more than 64 bytes,
+  or a copy, into a local whose first byte is in a union or an enum with several variants of more
+  than 1 KiB; the `UnsafeCell` layout of unsized values; and pointers created from integers into an
+  allocation with more exposed tags than exposure slots, or with more than 13 trees. After the head
+  of a loop with a contract, so do an exposure the slots cannot follow, a protector end while a slot
+  may hold a tag of a tree that a pointer created from an integer started, and a retag into the
+  tracked allocation through such a pointer or tree, or through the unknown tag while such a tree
+  exists, after which every access fails closed.
 - The next stage of footprint contracts: paths, `frees` of raw pointers, keeps of memory the
   function allocates (`new`), footprints that Kani computes (`auto`), and suggested footprints.
 - An opt-in mode that reports a harness relying on footprint stubs as verified where the stub
   soundness proof covers them, with that proof extended to keeps, `frees`, statics, recursion and
   loops.
-- The proof of loops with contracts for pointers created from integers.
 - Predicates of the borrow state in contracts, as `kani::alias` provides them for loop invariants.
 - Stacked Borrows as a second model, and running the checks on crates.io crates with
   `autoharness`.
