@@ -409,6 +409,10 @@ impl GotocCtx<'_, '_> {
                     )
                 }
             }
+            // `StorageAlloc` (rust-lang/rust#163335) gives a live but unallocated local its storage.
+            // Locals are only live but unallocated with `-Zmir-move-elimination`, which Kani does
+            // not use, so the local already has its storage.
+            StatementKind::StorageAlloc(_) => Stmt::skip(location),
             StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(
                 CopyNonOverlapping { src, dst, count },
             )) => {

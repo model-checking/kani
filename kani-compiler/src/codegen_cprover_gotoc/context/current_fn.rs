@@ -459,7 +459,7 @@ fn is_generated_contract_closure(tcx: TyCtxt, closure_def_id: rustc_span::def_id
         for arg in args.iter() {
             if let rustc_middle::ty::TyKind::Closure(arg_def, _) =
                 arg.node.ty(&parent_mir.local_decls, tcx).kind()
-                && *arg_def == closure_def_id
+                && arg_def == closure_def_id
             {
                 return true;
             }

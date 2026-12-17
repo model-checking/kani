@@ -1725,7 +1725,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     CharonVariantId::from_usize(variant_index.to_index()),
                 ))
             }
-            StatementKind::StorageLive(_) => None,
+            StatementKind::StorageLive(_) | StatementKind::StorageAlloc(_) => None,
             StatementKind::StorageDead(local) => {
                 Some(CharonRawStatement::StorageDead(CharonVarId::from_usize(*local)))
             }

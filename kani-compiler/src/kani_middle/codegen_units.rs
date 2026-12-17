@@ -624,13 +624,13 @@ impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for GenericCalleeCollector<'_
         const_op: &rustc_middle::mir::ConstOperand<'tcx>,
         _: rustc_middle::mir::Location,
     ) {
-        if let ty::FnDef(def_id, args) = *const_op.const_.ty().kind() {
+        if let ty::FnDef(def_id, args) = const_op.const_.ty().kind() {
             self.push(def_id, args.skip_binder());
         }
     }
 
     fn visit_ty(&mut self, ty: ty::Ty<'tcx>, _: rustc_middle::mir::visit::TyContext) {
-        match *ty.kind() {
+        match ty.kind() {
             ty::Closure(def_id, args)
             | ty::Coroutine(def_id, args)
             | ty::CoroutineClosure(def_id, args) => self.push(def_id, args),
@@ -730,7 +730,7 @@ fn select_nondet_model<'tcx>(
     input_tys: &[rustc_middle::ty::Ty<'tcx>],
 ) -> Option<(FnDef, Vec<rustc_middle::ty::Ty<'tcx>>)> {
     let peel = |t: rustc_middle::ty::Ty<'tcx>| match t.kind() {
-        rustc_middle::ty::TyKind::Ref(_, inner, rustc_middle::ty::Mutability::Not) => Some(*inner),
+        rustc_middle::ty::TyKind::Ref(_, inner, rustc_middle::ty::Mutability::Not) => Some(inner),
         _ => None,
     };
     let shape: Vec<Option<rustc_middle::ty::Ty>> = input_tys.iter().map(|t| peel(*t)).collect();
