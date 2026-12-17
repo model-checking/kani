@@ -1,0 +1,6 @@
+error: `Meter` doesn't implement `kani::Arbitrary`, which the contract of `reset_all` needs to havoc this `modifies` target\
+not_arbitrary_slice.rs:13:1\
+|\
+13 | #[kani::modifies(meters)]
+
+error: aborting due to 1 previous error

@@ -112,6 +112,7 @@ Keep in mind that:
   For such a call, only what the contract says about panics applies (see `panics_if` and `panics_only_if` above).
   For example, a `#[kani::should_panic]` harness fails if the function only panics in a recursive call and its contract does not allow that panic.
 - The contract replacement generates the return value and the `modifies` targets with `kani::any()`, so their types must implement `kani::Arbitrary` when the function is recursive.
+  Otherwise, Kani reports a compile-time error at the contract.
   Contracts of functions that are not recursive do not need it.
 
 Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.

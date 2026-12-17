@@ -3,7 +3,7 @@
 //! This module contains code related to the MIR-to-MIR pass to enable contracts.
 use crate::args::{BackendOption, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
-use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
+use crate::kani_middle::codegen_units::{CodegenUnit, Stubs, args_satisfy_predicates};
 use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
@@ -21,8 +21,8 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
-    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Ty, TyKind, TypeAndMut,
-    UintTy,
+    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind,
+    TypeAndMut, UintTy,
 };
 use rustc_span::Symbol;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -390,6 +390,12 @@ pub struct FunctionWithContractPass {
     /// The check that fails verification when the function under contract verification
     /// re-enters itself through a recursion that Kani did not detect at compile time.
     unsupported_check: Option<CheckType>,
+    /// Cache of the `any_modifies` and `write_any` intrinsics, which the contract replacement
+    /// uses to havoc the return value and the `modifies` targets.
+    kani_any_modifies: Option<FnDef>,
+    kani_write_any: Option<FnDef>,
+    /// Whether `AnyModifiesPass` generates thin raw pointers without `kani::Arbitrary`.
+    any_raw_available: bool,
 }
 
 impl TransformPass for FunctionWithContractPass {
@@ -425,7 +431,7 @@ impl TransformPass for FunctionWithContractPass {
             RigidTy::FnDef(def, args) => {
                 if let Some(mode) = self.contract_mode(tcx, *def) {
                     if mode == ContractMode::SimpleCheck {
-                        let (reentry, nested) = self.check_modes(tcx, *def, instance);
+                        let (reentry, nested) = self.check_modes(tcx, *def, instance, &body);
                         self.mark_unused_check(tcx, *def, &body, reentry, nested);
                         let new_body = self.set_check_mode(tcx, body, instance, reentry, nested);
                         return (true, new_body);
@@ -534,6 +540,15 @@ impl FunctionWithContractPass {
                 unsupported_check: Some(CheckType::new_unsupported_check_assert_assume_false(
                     queries,
                 )),
+                kani_any_modifies: queries
+                    .kani_functions()
+                    .get(&KaniIntrinsic::AnyModifies.into())
+                    .copied(),
+                kani_write_any: queries
+                    .kani_functions()
+                    .get(&KaniIntrinsic::WriteAny.into())
+                    .copied(),
+                any_raw_available: contract_any_raw(queries).is_some(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -706,20 +721,31 @@ impl FunctionWithContractPass {
     ///
     /// The replacement havocs the return value and the `modifies` targets, so it needs them
     /// to implement `kani::Arbitrary`. Kani only keeps it when it may be used, so contracts of
-    /// functions that are not recursive do not need `kani::Arbitrary`.
+    /// functions that are not recursive do not need `kani::Arbitrary`. If the function is
+    /// recursive and a havocked type does not implement `kani::Arbitrary`, Kani reports an error
+    /// (see [Self::report_missing_arbitrary]).
     fn check_modes(
         &self,
         tcx: TyCtxt,
         fn_def: FnDef,
         instance: Instance,
+        body: &Body,
     ) -> (ContractMode, ContractMode) {
         let nested =
             if self.assert_contracts { ContractMode::Assert } else { ContractMode::Original };
-        let reentry = if KaniAttributes::for_def_id(tcx, fn_def.def_id()).has_recursion() {
-            ContractMode::Replace
-        } else if let Some(path) = find_reentry_path(tcx, instance, &self.stubs) {
-            debug!(?path, "check_modes: recursive function under verification");
-            ContractMode::Replace
+        let recursive = KaniAttributes::for_def_id(tcx, fn_def.def_id()).has_recursion() || {
+            let path = find_reentry_path(tcx, instance, &self.stubs);
+            debug!(?path, "check_modes: call path back to the function under verification");
+            path.is_some()
+        };
+        let reentry = if recursive {
+            if self.report_missing_arbitrary(tcx, fn_def, body) {
+                // Compilation fails. Do not keep the replacement, so that `AnyModifiesPass`
+                // does not report the same types again.
+                nested
+            } else {
+                ContractMode::Replace
+            }
         } else {
             // TODO: detect a recursion through a function pointer or a trait object that is
             // created outside the code that `instance` reaches (#5335).
@@ -727,6 +753,64 @@ impl FunctionWithContractPass {
         };
         debug!(?instance, ?reentry, ?nested, "check_modes");
         (reentry, nested)
+    }
+
+    /// Report an error for each value that the contract replacement in `body` (the body of an
+    /// instance of `fn_def`) havocs with `kani::any()`, and whose type does not implement
+    /// `kani::Arbitrary`. Returns whether it reported an error.
+    ///
+    /// Mirrors the rewrites of `AnyModifiesPass`: `any_modifies::<T>` (the return value) and
+    /// `write_any::<T>` (a `modifies` target) need `T: Arbitrary`, or `E: Arbitrary` for a
+    /// slice `[E]`, except for thin raw pointers when Kani generates them with `any_raw`, and for
+    /// `str`. Each error points at the contract clause that havocs the value: the `modifies`
+    /// clause of a target, or the contract for the return value.
+    fn report_missing_arbitrary(&self, tcx: TyCtxt, fn_def: FnDef, body: &Body) -> bool {
+        let Some(kani_any) = self.kani_any else { return false };
+        let contract =
+            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
+        let Some(replace_body) = closure_instance(body, contract.replaced_with.as_str())
+            .and_then(|replace| crate::kani_middle::body_without_tail_calls(tcx, replace))
+        else {
+            return false;
+        };
+        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, fn_def.def_id()));
+        let mut reported = false;
+        for bb in &replace_body.blocks {
+            let TerminatorKind::Call { func, .. } = &bb.terminator.kind else { continue };
+            let Ok(func_ty) = func.ty(replace_body.locals()) else { continue };
+            let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func_ty.kind() else { continue };
+            let Some(ty) = args.0.first().and_then(|arg| arg.ty().copied()) else { continue };
+            let (havocked_ty, havocked) = if Some(def) == self.kani_any_modifies {
+                let raw = self.any_raw_available
+                    && (is_thin_raw_pointer(ty)
+                        || matches!(ty.kind(), TyKind::RigidTy(RigidTy::Tuple(fields))
+                            if !fields.is_empty() && fields.iter().copied().all(is_thin_raw_pointer)));
+                if raw {
+                    continue;
+                }
+                (ty, Havocked::ReturnValue)
+            } else if Some(def) == self.kani_write_any {
+                match ty.kind() {
+                    TyKind::RigidTy(RigidTy::Slice(elem)) => (elem, Havocked::ModifiesTarget),
+                    TyKind::RigidTy(RigidTy::Str) => continue,
+                    _ => (ty, Havocked::ModifiesTarget),
+                }
+            } else {
+                continue;
+            };
+            let any_args = GenericArgs(vec![GenericArgKind::Type(havocked_ty)]);
+            if !args_satisfy_predicates(tcx, kani_any, &any_args) {
+                report_recursive_missing_arbitrary(
+                    tcx,
+                    &fn_name,
+                    bb.terminator.source_info.span,
+                    havocked_ty,
+                    havocked,
+                );
+                reported = true;
+            }
+        }
+        reported
     }
 
     /// Set the mode of an instance of the function under contract verification.
@@ -958,6 +1042,58 @@ enum ContractMode {
     /// contract verification that Kani did not detect at compile time, which fails
     /// verification (see [FunctionWithContractPass::set_check_mode]).
     UndetectedRecursion = 5,
+}
+
+/// A value that a contract replacement havocs.
+#[derive(Clone, Copy)]
+enum Havocked {
+    ModifiesTarget,
+    ReturnValue,
+}
+
+/// Report that the contract of `fn_name`, a recursive function, cannot havoc a value of type
+/// `ty`, because `ty` does not implement `kani::Arbitrary`. `span` is the contract clause that
+/// havocs the value.
+fn report_recursive_missing_arbitrary(
+    tcx: TyCtxt,
+    fn_name: &str,
+    span: Span,
+    ty: Ty,
+    havocked: Havocked,
+) {
+    let (this, every) = match havocked {
+        Havocked::ModifiesTarget => ("this `modifies` target", "each `modifies` target"),
+        Havocked::ReturnValue => ("the return value", "the return value"),
+    };
+    tcx.dcx()
+        .struct_span_err(
+            rustc_internal::internal(tcx, span),
+            format!(
+                "`{ty}` doesn't implement `kani::Arbitrary`, which the contract of `{fn_name}` \
+                 needs to havoc {this}"
+            ),
+        )
+        .with_note(format!(
+            "`{fn_name}` is recursive: to check its contract by induction, Kani replaces the \
+             recursive calls with the contract, which havocs {every} with `kani::any()` and \
+             requires `kani::Arbitrary`"
+        ))
+        .emit();
+}
+
+/// The instance of the closure named `name` in `body`, if any.
+fn closure_instance(body: &Body, name: &str) -> Option<Instance> {
+    body.var_debug_info.iter().find_map(|var_info| {
+        if var_info.name.as_str() != name {
+            return None;
+        }
+        let ty = match &var_info.value {
+            VarDebugInfoContents::Place(place) => place.ty(body.locals()).ok()?,
+            VarDebugInfoContents::Const(const_op) => const_op.ty(),
+        };
+        let TyKind::RigidTy(RigidTy::Closure(def, args)) = ty.kind() else { return None };
+        Instance::resolve(FnDef(def.def_id()), &args).ok()
+    })
 }
 
 /// Find the call to `kani_contract_mode` in a function with contract. Returns the call, its

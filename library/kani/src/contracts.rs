@@ -275,8 +275,9 @@
 //! says about panics applies to that call.
 //!
 //! The replacement needs the return value and the `modifies` targets of a
-//! recursive function to implement `kani::Arbitrary`. Contracts of functions
-//! that are not recursive do not need it to be checked.
+//! recursive function to implement `kani::Arbitrary`, otherwise Kani reports a
+//! compile-time error. Contracts of functions that are not recursive do not
+//! need it to be checked.
 //!
 //! ## Write Sets
 //!
