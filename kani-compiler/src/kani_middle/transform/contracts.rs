@@ -8,6 +8,7 @@ use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
+use crate::kani_middle::transform::stubs::ExternFnStubPass;
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use cbmc::{InternString, InternedString};
@@ -1206,13 +1207,16 @@ fn find_call_path(
 /// vtables that a body creates. A function pointer or a trait object is followed from where it
 /// is created, so a recursion through one that is created by the harness, or by any other code
 /// that `instance` does not reach, is not found. Such a recursion fails verification when it
-/// happens (see [FunctionWithContractPass::check_modes]). The search follows ordinary stubs,
-/// and the original bodies of functions with contracts, whatever their mode in the harness.
+/// happens (see [FunctionWithContractPass::check_modes]). The search follows ordinary stubs and
+/// the stubs of extern functions, and the original bodies of functions with contracts, whatever
+/// their mode in the harness.
 ///
 /// Callees are compared with `instance` instance-precisely: a call to another
 /// monomorphization of the same generic function is not a re-entry (see #5017).
 fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<Vec<String>> {
     let root = MonoItem::Fn(instance);
+    // Redirect the calls to stubbed extern functions, as reachability analysis does.
+    let mut extern_stubs = ExternFnStubPass::new(stubs);
     // Breadth-first, so that the path we report is a shortest one.
     let mut parents: HashMap<MonoItem, MonoItem> = HashMap::new();
     let mut queue = VecDeque::from([root.clone()]);
@@ -1234,6 +1238,7 @@ fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<V
                 let Some(body) = crate::kani_middle::body_without_tail_calls(tcx, effective) else {
                     continue;
                 };
+                let (_, body) = extern_stubs.transform(tcx, body, effective);
                 crate::kani_middle::reachability::collect_body_items(tcx, &body)
             }
             MonoItem::Static(def) => {
