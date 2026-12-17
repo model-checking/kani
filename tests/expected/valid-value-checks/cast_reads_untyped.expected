@@ -1,0 +1,24 @@
+Checking harness cast_valid...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness cast_to_mut_bool_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `*mut dyn A`
+VERIFICATION:- FAILED
+
+Checking harness cast_to_mut_unit_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `*mut dyn A`
+VERIFICATION:- FAILED
+
+Checking harness cast_to_const_bool_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `*mut dyn A`
+VERIFICATION:- FAILED
+
+Checking harness cast_to_mut_u8_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `*mut dyn A`
+VERIFICATION:- FAILED
+
+Verification failed for - cast_to_mut_bool_should_fail
+Verification failed for - cast_to_mut_unit_should_fail
+Verification failed for - cast_to_const_bool_should_fail
+Verification failed for - cast_to_mut_u8_should_fail
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.
