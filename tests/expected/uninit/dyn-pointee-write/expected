@@ -1,1 +1,5 @@
-VERIFICATION:- SUCCESSFUL
+Status: FAILURE\
+- Description: "Kani does not support checking the initialization of a reference to a trait object created from a raw pointer."
+
+Verification failed for - check_reborrow_dyn_ptr
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
