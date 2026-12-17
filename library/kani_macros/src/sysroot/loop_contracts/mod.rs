@@ -775,38 +775,102 @@ impl syn::parse::Parse for LoopInput {
     }
 }
 
+/// Combine all call-site `loop_invariant` expressions into one closure predicate.
+///
+/// A single closure is kept as-is. Plain expressions are combined as before. When multiple
+/// invariants include closures, each closure is called from a combined closure with the same
+/// maximum arity so parameterized and plain invariants can be stacked together.
+fn callee_invariant_closure(inv_expr: Expr, other_invariants: Vec<Expr>) -> syn::Result<Expr> {
+    let mut invariants: Vec<Expr> = std::iter::once(inv_expr).chain(other_invariants).collect();
+    let mut max_arity = 0usize;
+    for expr in &mut invariants {
+        if let Expr::Closure(closure) = expr {
+            if closure.inputs.len() > 2 {
+                return Err(syn::Error::new(
+                    closure.span(),
+                    "call-site `#[kani::loop_invariant]` closure accepts at most 2 parameters \
+                     (`|acc|` or `|acc, iter|`)",
+                ));
+            }
+            if matches!(closure.output, syn::ReturnType::Default) {
+                closure.output = parse_quote!(-> bool);
+            }
+            max_arity = max_arity.max(closure.inputs.len());
+        }
+    }
+    if invariants.iter().all(|expr| !matches!(expr, Expr::Closure(_))) {
+        let mut combined = invariants.remove(0);
+        for other in invariants {
+            combined = parse_quote! { (#combined) && (#other) };
+        }
+        return Ok(parse_quote! { || -> bool { #combined } });
+    }
+    if invariants.len() == 1 {
+        return Ok(invariants.remove(0));
+    }
+
+    let mut outer_inputs: Vec<syn::Pat> = Vec::with_capacity(max_arity);
+    let mut arg_idents: Vec<Ident> = Vec::with_capacity(max_arity);
+    for idx in 0..max_arity {
+        let ident = format_ident!("__kani_callee_inv_arg{}", idx);
+        let ty = invariants.iter().find_map(|expr| {
+            let Expr::Closure(closure) = expr else { return None };
+            let syn::Pat::Type(pat_type) = closure.inputs.iter().nth(idx)? else { return None };
+            Some((*pat_type.ty).clone())
+        });
+        let base_pat: syn::Pat = syn::parse_quote!(#ident);
+        let pat: syn::Pat = match ty {
+            Some(ty) => syn::Pat::Type(syn::PatType {
+                attrs: Vec::new(),
+                pat: Box::new(base_pat),
+                colon_token: Default::default(),
+                ty: Box::new(ty),
+            }),
+            None => base_pat,
+        };
+        outer_inputs.push(pat);
+        arg_idents.push(ident);
+    }
+
+    let mut combined: Option<Expr> = None;
+    for expr in invariants {
+        let predicate: Expr = match expr {
+            Expr::Closure(closure) => {
+                let args = &arg_idents[..closure.inputs.len()];
+                parse_quote! { (#closure)(#(#args),*) }
+            }
+            other => other,
+        };
+        combined = Some(match combined {
+            Some(prev) => parse_quote! { (#prev) && (#predicate) },
+            None => predicate,
+        });
+    }
+    let body = combined.expect("at least one invariant");
+    Ok(parse_quote! { |#(#outer_inputs),*| -> bool { #body } })
+}
+
 fn expand_callee_loop_invariant(
     loop_stmt: Stmt,
-    mut inv_expr: Expr,
+    inv_expr: Expr,
     other_invariants: Vec<Expr>,
     modifies_targets: Option<Vec<Expr>>,
 ) -> TokenStream {
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     let original_span = inv_expr.span();
+    let call_span = match &loop_stmt {
+        Stmt::Expr(Expr::Call(call), _) => call.span(),
+        Stmt::Expr(Expr::MethodCall(call), _) => call.span(),
+        Stmt::Local(local) => local.init.as_ref().map_or(original_span, |i| i.expr.span()),
+        _ => original_span,
+    };
 
-    let inv_closure: Expr = match inv_expr {
-        Expr::Closure(mut closure) if other_invariants.is_empty() => {
-            if closure.inputs.len() > 2 {
-                return Diagnostic::spanned(
-                    closure.span(),
-                    Level::Error,
-                    "call-site `#[kani::loop_invariant]` closure accepts at most 2 parameters \
-                     (`|acc|` or `|acc, iter|`)"
-                        .to_string(),
-                )
+    let inv_closure: Expr = match callee_invariant_closure(inv_expr, other_invariants) {
+        Ok(expr) => expr,
+        Err(err) => {
+            return Diagnostic::spanned(err.span(), Level::Error, err.to_string())
                 .emit_as_item_tokens()
                 .into();
-            }
-            if matches!(closure.output, syn::ReturnType::Default) {
-                closure.output = parse_quote!(-> bool);
-            }
-            Expr::Closure(closure)
-        }
-        _ => {
-            for other in other_invariants {
-                inv_expr = parse_quote! { (#inv_expr) && (#other) };
-            }
-            parse_quote! { || -> bool { #inv_expr } }
         }
     };
 
@@ -817,6 +881,7 @@ fn expand_callee_loop_invariant(
     let onentry_decl_stms = replace_onentry.declarations_block.stmts;
 
     let register_ident = format_ident!("kani_register_callee_loop_contract{}", loop_id);
+    let boundary_ident = format_ident!("kani_callee_loop_call_boundary{}", loop_id);
     let inv_var = format_ident!("__kani_callee_loop_inv{}", loop_id);
 
     let (modifies_stmts, modifies_arg) = match modifies_targets {
@@ -838,6 +903,11 @@ fn expand_callee_loop_invariant(
     };
 
     let wrap_call = |call_expr: &Expr| {
+        // Give the marker call the annotated call expression's span so the compiler can
+        // distinguish the outer annotated call from calls in its arguments.
+        let marker_call = quote_spanned!(call_span =>
+            let _ = #register_ident(&#inv_var, &#modifies_arg);
+        );
         quote_spanned!(original_span =>
         {
             #(#onentry_decl_stms)*
@@ -846,10 +916,15 @@ fn expand_callee_loop_invariant(
             const fn #register_ident<F, M>(_f: &F, _m: &M) -> bool {
                 true
             }
+            #[inline(never)]
+            #[kanitool::fn_marker = "kani_callee_loop_call_boundary"]
+            fn #boundary_ident<T>(value: T) -> T {
+                value
+            }
             let #inv_var = #inv_closure;
             #(#modifies_stmts)*
-            let _ = #register_ident(&#inv_var, &#modifies_arg);
-            #call_expr
+            #marker_call
+            #boundary_ident(#call_expr)
         })
     };
 
@@ -861,7 +936,7 @@ fn expand_callee_loop_invariant(
         Stmt::Local(mut local) => {
             let init = local.init.as_mut().expect("callee loop local must have initializer");
             let wrapped = wrap_call(&init.expr);
-            init.expr = Box::new(syn::parse2(wrapped).expect("wrapped call expression"));
+            *init.expr = syn::parse2(wrapped).expect("wrapped call expression");
             quote_spanned!(original_span => #local).into()
         }
         _ => unreachable!(),

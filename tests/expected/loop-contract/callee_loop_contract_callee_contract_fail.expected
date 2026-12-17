@@ -1,0 +1,1 @@
+error: call-site `#[kani::loop_invariant]` does not support callees with function contracts or stubs

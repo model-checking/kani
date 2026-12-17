@@ -6,7 +6,7 @@
 
 use super::{TransformPass, instance_body};
 use crate::kani_middle::KaniAttributes;
-use crate::kani_middle::codegen_units::CodegenUnit;
+use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
 use crate::kani_middle::kani_functions::KaniModel;
 use crate::kani_middle::transform::TransformationType;
 use crate::kani_middle::transform::body::{
@@ -60,6 +60,9 @@ pub struct LoopContractPass {
     /// [BodyTransformation](super::BodyTransformation) after each transformation, which keys
     /// them by the instance of the body as well. See [LoopContractPass::find_loop_modifies_bindings].
     loop_modifies_bindings: Vec<(Local, Instance)>,
+    /// Stubs active in this codegen unit, so call-site loop-contract inlining does not bypass
+    /// stub replacements.
+    stubs: Stubs,
 }
 
 impl TransformPass for LoopContractPass {
@@ -221,6 +224,7 @@ impl LoopContractPass {
                 generated_loop_locals: HashMap::new(),
                 generated_loop_modifies: Vec::new(),
                 loop_modifies_bindings: Vec::new(),
+                stubs: unit.stubs.clone(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -2128,10 +2132,16 @@ fn remap_statement(stmt: &mut Statement, local_map: &[Local]) {
     }
 }
 
-fn remap_unwind(unwind: &mut UnwindAction, bb_map: &[BasicBlockIdx], caller_unwind: UnwindAction) {
+fn remap_unwind(
+    unwind: &mut UnwindAction,
+    bb_map: &[BasicBlockIdx],
+    continued_unwind: UnwindAction,
+) {
     match unwind {
+        // A cleanup block inside the callee runs first; its `Resume` is remapped to the caller's
+        // unwind continuation (possibly via the inlined frame cleanup block).
         UnwindAction::Cleanup(bb) => *bb = bb_map[*bb],
-        UnwindAction::Continue => *unwind = caller_unwind,
+        UnwindAction::Continue => *unwind = continued_unwind,
         UnwindAction::Unreachable | UnwindAction::Terminate => {}
     }
 }
@@ -2165,10 +2175,29 @@ fn redirect_edge(term: &mut Terminator, from_target: BasicBlockIdx, to_target: B
 
 /// Inlines the `TerminatorKind::Call` at `call_bb` into `body`, returning the newly added
 /// `(inlined_bbs, inlined_locals)` on success.
+fn call_uses_transformed_callee(
+    tcx: TyCtxt,
+    body: &MutableBody,
+    stubs: &Stubs,
+    call_bb: BasicBlockIdx,
+) -> bool {
+    let TerminatorKind::Call { func, .. } = &body.blocks()[call_bb].terminator.kind else {
+        return false;
+    };
+    let Ok(fn_ty) = func.ty(body.locals()) else {
+        return false;
+    };
+    let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind() else {
+        return false;
+    };
+    stubs.contains_key(&def) || KaniAttributes::for_def_id(tcx, def.def_id()).has_contract()
+}
+
 fn inline_call_in_body(
     tcx: TyCtxt,
     body: &mut MutableBody,
     call_bb: BasicBlockIdx,
+    stubs: &Stubs,
 ) -> Option<(Vec<BasicBlockIdx>, Vec<Local>)> {
     let call_term = body.blocks()[call_bb].terminator.clone();
     let TerminatorKind::Call {
@@ -2185,6 +2214,10 @@ fn inline_call_in_body(
     let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind() else {
         return None;
     };
+    // Inlining raw MIR would bypass the callee's stub or function-contract transformation.
+    if call_uses_transformed_callee(tcx, body, stubs, call_bb) {
+        return None;
+    }
     let callee = Instance::resolve(def, &fn_args).ok()?;
     let callee_body = instance_body(tcx, callee)?;
     if callee_body.spread_arg().is_some() || callee_body.blocks.is_empty() {
@@ -2200,10 +2233,23 @@ fn inline_call_in_body(
         let new_l = body.new_local(ldecl.ty, ldecl.span, ldecl.mutability);
         local_map.push(new_l);
     }
+    // The return place (`_0`) and parameters (`_1..=_expected_args`) rely on function
+    // entry/return to start and end their storage in the original body. Inline them as caller
+    // locals with explicit `StorageLive`/`StorageDead` markers so dangling references to inlined
+    // parameters are detected as dead after the call returns or unwinds.
+    let header_locals: Vec<Local> =
+        local_map.iter().take(expected_args.saturating_add(1)).copied().collect();
 
-    // Reserve indices for all callee basic blocks.
+    // Reserve indices for all callee basic blocks. If unwinding can continue in the caller, add a
+    // cleanup block for the inlined frame after the callee blocks.
     let base_bb = body.blocks().len();
-    let bb_map: Vec<BasicBlockIdx> = (0..callee_body.blocks.len()).map(|i| base_bb + i).collect();
+    let callee_bb_count = callee_body.blocks.len();
+    let bb_map: Vec<BasicBlockIdx> = (0..callee_bb_count).map(|i| base_bb + i).collect();
+    let frame_unwind_bb = base_bb + callee_bb_count;
+    let needs_frame_cleanup =
+        matches!(caller_unwind, UnwindAction::Cleanup(_) | UnwindAction::Continue);
+    let continued_unwind =
+        if needs_frame_cleanup { UnwindAction::Cleanup(frame_unwind_bb) } else { caller_unwind };
 
     // Push remapped callee basic blocks.
     for mut block in callee_body.blocks {
@@ -2224,7 +2270,7 @@ fn inline_call_in_body(
             TerminatorKind::Drop { place, target, unwind } => {
                 remap_place(place, &local_map);
                 *target = bb_map[*target];
-                remap_unwind(unwind, &bb_map, caller_unwind);
+                remap_unwind(unwind, &bb_map, continued_unwind);
             }
             TerminatorKind::Call { func, args, destination, target, unwind } => {
                 remap_operand(func, &local_map);
@@ -2235,12 +2281,12 @@ fn inline_call_in_body(
                 if let Some(t) = target {
                     *t = bb_map[*t];
                 }
-                remap_unwind(unwind, &bb_map, caller_unwind);
+                remap_unwind(unwind, &bb_map, continued_unwind);
             }
             TerminatorKind::Assert { cond, target, unwind, .. } => {
                 remap_operand(cond, &local_map);
                 *target = bb_map[*target];
-                remap_unwind(unwind, &bb_map, caller_unwind);
+                remap_unwind(unwind, &bb_map, continued_unwind);
             }
             TerminatorKind::Return => {
                 block.statements.push(Statement {
@@ -2250,14 +2296,22 @@ fn inline_call_in_body(
                     ),
                     source_info: synthetic_source_info(term_span),
                 });
+                if caller_target.is_some() {
+                    for &local in header_locals.iter().rev() {
+                        block.statements.push(Statement {
+                            kind: StatementKind::StorageDead(local),
+                            source_info: synthetic_source_info(term_span),
+                        });
+                    }
+                }
                 block.terminator.kind = match caller_target {
                     Some(t) => TerminatorKind::Goto { target: t },
                     None => TerminatorKind::Unreachable,
                 };
             }
             TerminatorKind::Resume => {
-                if let UnwindAction::Cleanup(cleanup_bb) = caller_unwind {
-                    block.terminator.kind = TerminatorKind::Goto { target: cleanup_bb };
+                if needs_frame_cleanup {
+                    block.terminator.kind = TerminatorKind::Goto { target: frame_unwind_bb };
                 }
             }
             TerminatorKind::Abort
@@ -2266,9 +2320,37 @@ fn inline_call_in_body(
         }
         body.push_raw_bb(block);
     }
+    if needs_frame_cleanup {
+        let unwind_stmts: Vec<Statement> = header_locals
+            .iter()
+            .rev()
+            .map(|&local| Statement {
+                kind: StatementKind::StorageDead(local),
+                source_info: synthetic_source_info(call_span),
+            })
+            .collect();
+        let cleanup_target = match caller_unwind {
+            UnwindAction::Cleanup(bb) => TerminatorKind::Goto { target: bb },
+            UnwindAction::Continue => TerminatorKind::Resume,
+            UnwindAction::Unreachable | UnwindAction::Terminate => unreachable!(),
+        };
+        body.push_raw_bb(BasicBlock {
+            statements: unwind_stmts,
+            terminator: Terminator {
+                kind: cleanup_target,
+                source_info: synthetic_source_info(call_span),
+            },
+        });
+    }
 
     // Bind call arguments into callee parameter locals at the end of `call_bb`, then jump to callee entry.
     let mut call_stmts = body.blocks()[call_bb].statements.clone();
+    for &local in &header_locals {
+        call_stmts.push(Statement {
+            kind: StatementKind::StorageLive(local),
+            source_info: synthetic_source_info(call_span),
+        });
+    }
     let is_closure_call =
         tcx.is_closure_like(rustc_internal::internal(tcx, callee.def.def_id())) && args.len() == 2;
     if is_closure_call
@@ -2460,17 +2542,33 @@ impl LoopContractPass {
     fn transform_callee_loop_contracts(&mut self, tcx: TyCtxt, body: &mut MutableBody) -> bool {
         const MAX_INLINE_DEPTH: usize = 10;
         let marker_sym = Symbol::intern("kani_register_callee_loop_contract");
+        let boundary_sym = Symbol::intern("kani_callee_loop_call_boundary");
 
-        // Collect all marker blocks up front.
+        // Collect all marker and call-boundary blocks up front.
         let mut markers = Vec::new();
+        let mut boundary_calls: HashMap<String, (BasicBlockIdx, BasicBlockIdx)> = HashMap::new();
         for (bb_idx, block) in body.blocks().iter().enumerate() {
-            if let TerminatorKind::Call { func, args, destination, target: Some(after_bb), .. } =
+            let TerminatorKind::Call { func, args, destination, target: Some(after_bb), .. } =
                 &block.terminator.kind
-                && let Ok(fn_ty) = func.ty(body.locals())
-                && let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind()
-                && KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker() == Some(marker_sym)
-                && args.len() == 2
-            {
+            else {
+                continue;
+            };
+            let Ok(fn_ty) = func.ty(body.locals()) else {
+                continue;
+            };
+            let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind() else {
+                continue;
+            };
+            let marker = KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker();
+            if marker == Some(marker_sym) && args.len() == 2 {
+                let full_name = def.name();
+                let Some(loop_id) = full_name
+                    .rsplit("::")
+                    .next()
+                    .and_then(|name| name.strip_prefix("kani_register_callee_loop_contract"))
+                else {
+                    continue;
+                };
                 markers.push((
                     bb_idx,
                     args[0].clone(),
@@ -2478,7 +2576,23 @@ impl LoopContractPass {
                     destination.clone(),
                     *after_bb,
                     block.terminator.source_info.span,
+                    loop_id.to_string(),
                 ));
+            } else if marker == Some(boundary_sym)
+                && args.len() == 1
+                && let full_name = def.name()
+                && let Some(loop_id) = full_name
+                    .rsplit("::")
+                    .next()
+                    .and_then(|name| name.strip_prefix("kani_callee_loop_call_boundary"))
+                && let Some(outer_bb) = body.blocks().iter().position(|outer| {
+                    matches!(
+                        &outer.terminator.kind,
+                        TerminatorKind::Call { target: Some(target), .. } if *target == bb_idx
+                    )
+                })
+            {
+                boundary_calls.insert(loop_id.to_string(), (outer_bb, bb_idx));
             }
         }
         if markers.is_empty() {
@@ -2486,7 +2600,7 @@ impl LoopContractPass {
         }
 
         let mut changed = false;
-        for (reg_bb, inv_ref_arg, modifies_arg, reg_dest, after_bb, reg_span) in markers {
+        for (reg_bb, inv_ref_arg, modifies_arg, reg_dest, after_bb, reg_span, loop_id) in markers {
             // Locate the invariant closure local from `inv_ref_arg` (`&__kani_callee_loop_inv...`).
             let Some(inv_ref_local) = (match &inv_ref_arg {
                 Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => Some(p.local),
@@ -2599,70 +2713,66 @@ impl LoopContractPass {
                 },
             );
 
-            // Walk straight-line setup blocks from `after_bb` to find the first call reaching a loop.
-            let mut cur_bb = after_bb;
-            let mut target_call_bb = None;
-            let mut seen_walk = HashSet::new();
-            for _ in 0..32 {
-                if !seen_walk.insert(cur_bb) {
-                    break;
-                }
-                match &body.blocks()[cur_bb].terminator.kind {
-                    TerminatorKind::Call { func, target, .. } => {
-                        let reaches = func
-                            .ty(body.locals())
-                            .ok()
-                            .and_then(|ty| match ty.kind() {
-                                TyKind::RigidTy(RigidTy::FnDef(def, args)) => {
-                                    Instance::resolve(def, &args).ok()
-                                }
-                                _ => None,
-                            })
-                            .is_some_and(|inst| {
-                                callee_reaches_loop(
-                                    tcx,
-                                    inst,
-                                    MAX_INLINE_DEPTH,
-                                    &mut HashSet::new(),
-                                )
-                            });
-                        if reaches {
-                            target_call_bb = Some(cur_bb);
-                            break;
-                        }
-                        if let Some(next) = target {
-                            cur_bb = *next;
-                        } else {
-                            break;
-                        }
-                    }
-                    TerminatorKind::Goto { target }
-                    | TerminatorKind::Drop { target, .. }
-                    | TerminatorKind::Assert { target, .. } => {
-                        cur_bb = *target;
-                    }
-                    _ => break,
-                }
-            }
-
-            let Some(first_call_bb) = target_call_bb else {
+            // The macro wraps the annotated call in an identity boundary function whose name
+            // carries this marker's loop id. Its argument temp is the destination of the
+            // annotated outer call, so argument computations with loops cannot be mistaken for
+            // the annotated call.
+            let Some(&(first_call_bb, boundary_bb)) = boundary_calls.get(&loop_id) else {
                 tcx.dcx().span_err(
                     rustc_internal::internal(tcx, reg_span),
-                    "call-site `#[kani::loop_invariant]` could not find a loop inside the called \
-                     function",
+                    "call-site `#[kani::loop_invariant]` could not find the annotated call",
                 );
                 continue;
             };
+            let boundary_term = body.blocks()[boundary_bb].terminator.clone();
+            if let TerminatorKind::Call { args, destination, target: Some(target), .. } =
+                boundary_term.kind
+                && let Some(arg) = args.into_iter().next()
+            {
+                body.assign_to(
+                    destination,
+                    Rvalue::Use(arg, WithRetag::No),
+                    &mut SourceInstruction::Terminator { bb: boundary_bb },
+                    InsertPosition::Before,
+                );
+                body.replace_terminator(
+                    &SourceInstruction::Terminator { bb: boundary_bb },
+                    Terminator {
+                        kind: TerminatorKind::Goto { target },
+                        source_info: boundary_term.source_info,
+                    },
+                );
+            }
+
+            if call_uses_transformed_callee(tcx, body, &self.stubs, first_call_bb) {
+                tcx.dcx().span_err(
+                    rustc_internal::internal(tcx, reg_span),
+                    "call-site `#[kani::loop_invariant]` does not support callees with function \
+                     contracts or stubs",
+                );
+                continue;
+            }
 
             // Iteratively inline the loop-reaching call chain until a natural loop is exposed.
             let mut inlined_bbs: HashSet<BasicBlockIdx> = HashSet::new();
             let mut inlined_locals: Vec<Local> = Vec::new();
             let mut call_to_inline = Some(first_call_bb);
             let mut found_loop: Option<NaturalLoop> = None;
+            let mut unsupported_callee = false;
 
             for step in 0..MAX_INLINE_DEPTH {
                 let Some(cbb) = call_to_inline else { break };
-                let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, cbb) else {
+                if call_uses_transformed_callee(tcx, body, &self.stubs, cbb) {
+                    tcx.dcx().span_err(
+                        rustc_internal::internal(tcx, reg_span),
+                        "call-site `#[kani::loop_invariant]` does not support callees with \
+                         function contracts or stubs",
+                    );
+                    unsupported_callee = true;
+                    break;
+                }
+                let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, cbb, &self.stubs)
+                else {
                     break;
                 };
                 inlined_bbs.extend(new_bbs.iter().copied());
@@ -2693,6 +2803,9 @@ impl LoopContractPass {
                 });
             }
 
+            if unsupported_callee {
+                continue;
+            }
             let Some((loop_head, mut loop_blocks, mut latches)) = found_loop else {
                 tcx.dcx().span_err(
                     rustc_internal::internal(tcx, reg_span),
@@ -2712,6 +2825,32 @@ impl LoopContractPass {
                 .filter(|&l| closure_captures_are_immutable(tcx, body.locals()[l].ty, 0))
                 .collect();
             if !immut_closures.is_empty() {
+                // Only rewrite borrows that are immediately passed as the closure receiver of an
+                // invocation (`&mut f` for `FnMut::call_mut`). Other mutable borrows, such as
+                // `&mut f` passed to `mem::swap`, must keep referring to the original closure.
+                let mut closure_call_args: HashSet<Local> = HashSet::new();
+                for &bb in &loop_blocks {
+                    if let TerminatorKind::Call { func, args, .. } =
+                        &body.blocks()[bb].terminator.kind
+                        && let Ok(fn_ty) = func.ty(body.locals())
+                        && let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind()
+                        && let Ok(inst) = Instance::resolve(def, &fn_args)
+                        && tcx.is_closure_like(rustc_internal::internal(tcx, inst.def.def_id()))
+                        && args.len() == 2
+                        && let Some(Operand::Copy(p) | Operand::Move(p)) = args.first()
+                        && p.projection.is_empty()
+                    {
+                        closure_call_args.insert(p.local);
+                    }
+                }
+                let mut loop_assign_count: HashMap<Local, usize> = HashMap::new();
+                for &bb in &loop_blocks {
+                    for stmt in &body.blocks()[bb].statements {
+                        if let StatementKind::Assign(lhs, _) = &stmt.kind {
+                            *loop_assign_count.entry(lhs.local).or_insert(0) += 1;
+                        }
+                    }
+                }
                 for &bb in &loop_blocks {
                     let orig_stmts = body.blocks()[bb].statements.clone();
                     let mut rewritten = Vec::with_capacity(orig_stmts.len());
@@ -2721,6 +2860,9 @@ impl LoopContractPass {
                             ref lhs,
                             Rvalue::Ref(ref rgn, bk @ BorrowKind::Mut { .. }, ref rhs),
                         ) = stmt.kind
+                            && lhs.projection.is_empty()
+                            && closure_call_args.contains(&lhs.local)
+                            && loop_assign_count.get(&lhs.local).copied().unwrap_or(0) == 1
                             && rhs.projection.is_empty()
                             && immut_closures.contains(&rhs.local)
                         {
@@ -2796,7 +2938,9 @@ impl LoopContractPass {
                 }
                 let mut did_inline_closure = false;
                 for cbb in closure_call_bbs {
-                    if let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, cbb) {
+                    if let Some((new_bbs, new_locals)) =
+                        inline_call_in_body(tcx, body, cbb, &self.stubs)
+                    {
                         inlined_bbs.extend(new_bbs.iter().copied());
                         inlined_locals.extend(new_locals.iter().copied());
                         did_inline_closure = true;
@@ -2852,7 +2996,9 @@ impl LoopContractPass {
                     })
                     .collect();
                 for fbb in factory_call_bbs {
-                    if let Some((new_bbs, new_locals)) = inline_call_in_body(tcx, body, fbb) {
+                    if let Some((new_bbs, new_locals)) =
+                        inline_call_in_body(tcx, body, fbb, &self.stubs)
+                    {
                         inlined_bbs.extend(new_bbs.iter().copied());
                         inlined_locals.extend(new_locals.iter().copied());
                     }
@@ -2989,7 +3135,9 @@ impl LoopContractPass {
                                         rewritten_ref_targets.insert(lhs.local, root_p.clone());
                                     }
                                     did_edit = true;
-                                } else if lhs_ty == Some(body.locals()[orig_l].ty) {
+                                } else if assign_count.get(&orig_l).copied().unwrap_or(0) <= 1
+                                    && lhs_ty == Some(body.locals()[orig_l].ty)
+                                {
                                     *rv = Rvalue::Use(
                                         Operand::Copy(Place::from(orig_l)),
                                         WithRetag::No,
@@ -3100,8 +3248,7 @@ impl LoopContractPass {
             let rustc_middle::ty::TyKind::Tuple(param_tuple) = sig.inputs()[0].kind() else {
                 continue;
             };
-            let param_tys: Vec<Ty> =
-                param_tuple.iter().map(|t| rustc_internal::stable(t)).collect();
+            let param_tys: Vec<Ty> = param_tuple.iter().map(rustc_internal::stable).collect();
 
             // Helper: map any `&mut T` / `*mut T` local initialized outside the loop via
             // `p = &mut orig` (or `p = Copy/Move(q)`) back to its root local `orig`, so mutating
@@ -3476,31 +3623,27 @@ impl LoopContractPass {
                         continue;
                     }
                     for stmt in &block.statements {
-                        match &stmt.kind {
-                            StatementKind::Assign(p, rv) => {
-                                used_outside.insert(p.local);
-                                if let Rvalue::Ref(_, _, rhs)
-                                | Rvalue::Reborrow(_, _, rhs)
-                                | Rvalue::AddressOf(_, rhs)
-                                | Rvalue::CopyForDeref(rhs)
-                                | Rvalue::Discriminant(rhs)
-                                | Rvalue::Len(rhs) = rv
-                                {
-                                    used_outside.insert(rhs.local);
-                                }
-                                if let Rvalue::Use(Operand::Copy(rhs) | Operand::Move(rhs), _) = rv
-                                {
-                                    used_outside.insert(rhs.local);
-                                }
-                                if let Rvalue::Aggregate(_, ops) = rv {
-                                    for op in ops {
-                                        if let Operand::Copy(p) | Operand::Move(p) = op {
-                                            used_outside.insert(p.local);
-                                        }
+                        if let StatementKind::Assign(p, rv) = &stmt.kind {
+                            used_outside.insert(p.local);
+                            if let Rvalue::Ref(_, _, rhs)
+                            | Rvalue::Reborrow(_, _, rhs)
+                            | Rvalue::AddressOf(_, rhs)
+                            | Rvalue::CopyForDeref(rhs)
+                            | Rvalue::Discriminant(rhs)
+                            | Rvalue::Len(rhs) = rv
+                            {
+                                used_outside.insert(rhs.local);
+                            }
+                            if let Rvalue::Use(Operand::Copy(rhs) | Operand::Move(rhs), _) = rv {
+                                used_outside.insert(rhs.local);
+                            }
+                            if let Rvalue::Aggregate(_, ops) = rv {
+                                for op in ops {
+                                    if let Operand::Copy(p) | Operand::Move(p) = op {
+                                        used_outside.insert(p.local);
                                     }
                                 }
                             }
-                            _ => {}
                         }
                     }
                     match &block.terminator.kind {
@@ -3522,16 +3665,27 @@ impl LoopContractPass {
                         _ => {}
                     }
                 }
+                // Caller-visible variables are part of the user's frame and must be listed in an
+                // explicit `loop_modifies` clause; only hidden temporaries and callee-internal
+                // state are added automatically.
+                let user_named_locals: HashSet<Local> = body
+                    .var_debug_info()
+                    .iter()
+                    .filter_map(|info| match &info.value {
+                        VarDebugInfoContents::Place(p) if p.projection.is_empty() => Some(p.local),
+                        _ => None,
+                    })
+                    .collect();
                 let mut candidates: Vec<Local> = inlined_locals.clone();
-                // Also include root locals of `&mut` references passed into the inlined chain
-                // (e.g., `&mut (0..n)` in `try_for_each`).
+                // Also include hidden root locals of `&mut` references passed into the inlined
+                // chain (e.g., the temporary `&mut (0..n)` in `try_for_each`).
                 for &l in &inlined_locals {
                     if matches!(
                         body.locals()[l].ty.kind(),
                         TyKind::RigidTy(RigidTy::Ref(_, _, Mutability::Mut))
                     ) {
                         let orig = resolve_origin(l);
-                        if !inlined_set.contains(&orig) {
+                        if !inlined_set.contains(&orig) && !user_named_locals.contains(&orig) {
                             candidates.push(orig);
                         }
                     }
