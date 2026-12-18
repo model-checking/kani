@@ -504,7 +504,7 @@ ordinary function, which the code under verification may call while a check is
 in progress.
 
 ```rs
-fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
+fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode, enforced: bool) -> Mode {
     if CONTRACT_CLAUSE_DEPTH > 0 {
         // a call made while evaluating a contract clause
         if CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION {
@@ -519,7 +519,11 @@ fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
         } else {
             CHECK_STARTED = true;
             kani::cover!(true, "...");  // the harness reaches the check
-            SIMPLE_CHECK      // the first call: check the contract
+            if enforced {
+                SIMPLE_CHECK  // the first call: check the contract
+            } else {
+                UNENFORCED_CHECK  // a frame that CBMC does not check: fail, then check
+            }
         }
     } else if CHECKED_INSTANCE == instance {
         reentry               // a recursive call
@@ -530,8 +534,8 @@ fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
 ```
 
 The check closure resets `CHECKED_INSTANCE` when it returns, but not
-`CHECK_STARTED`, so a harness checks the contract of one call (see
-"Polymorphism during contract checking"). `instance`
+`CHECK_STARTED`, so a harness checks the contract of one call, to the instance
+whose frame CBMC checks (see "Polymorphism during contract checking"). `instance`
 identifies the monomorphized instance: a call from `f::<u8>` to `f::<u16>` is
 not a recursive call, so its contract is not assumed. It is asserted around its
 body (`nested` is `ASSERT`), as for any other function with a contract that the
@@ -792,12 +796,18 @@ The call graph misses some of these instances. It has the edge to a function
 pointer or a trait object where the pointer or object is created. If the
 checked instance creates and returns a pointer to code that calls another
 instance, the harness can call it after the first check ended, and start a
-second check of an instance whose frame CBMC does not check. So Kani also
-checks this at run time: `kani::internal::contract_check_mode` records that a
-check started, and a call that would start a second check, whatever its
-instance, fails an assertion. Then it checks the contract as the first call
-does. This is what CBMC already does for a second top-level call to the checked
-instance itself.
+second check of an instance whose frame CBMC does not check. The call graph
+also does not link an `extern` declaration to the `#[no_mangle]` Rust function
+that defines it, so the harness can call another instance through the
+declaration, before any check, while the call graph only reaches it through the
+checked instance. So Kani also checks this at run time. The compiler passes
+`enforced` from the body of every instance: it is the result of a hook that
+codegen resolves once it picked the enforced instance. `contract_check_mode`
+records that a check started. A call outside a contract clause that would start a second
+check, whatever its instance, and a first check of an instance that is not
+enforced, fail an assertion. Then the call checks the contract as the first
+call does. This is what CBMC already does for a second top-level call to the
+checked instance itself.
 
 ### User supplied harnesses
 

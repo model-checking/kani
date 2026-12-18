@@ -617,6 +617,23 @@ macro_rules! kani_intrinsics {
             assert!(cond, "Safety check failed: {msg}");
         }
 
+        /// Whether the function that calls this is the instance of the function under contract
+        /// verification whose `modifies` clause the contract instrumentation enforces in this
+        /// harness. Kani picks that instance on the call graph of the harness, after it
+        /// transforms the bodies, so it generates the result when it generates the code of the
+        /// caller (see `internal::contract_check_mode`).
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "IsEnforcedContractInstanceHook"]
+        #[inline(never)]
+        pub(crate) fn is_enforced_contract_instance() -> bool {
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            true
+        }
+
         /// This should indicate that Kani does not support a certain operation.
         #[doc(hidden)]
         #[allow(dead_code)]
@@ -868,6 +885,13 @@ macro_rules! kani_intrinsics {
             /// [contract_check_mode]; the compiler checks for this value after the call.
             pub const SECOND_CHECK: Mode = 6;
 
+            /// Fail verification, and then check the contract as for `SIMPLE_CHECK`: the first
+            /// check of the harness starts on an instance of the function under contract
+            /// verification whose `modifies` clause the contract instrumentation does not
+            /// enforce. Only returned by [contract_check_mode]; the compiler checks for this
+            /// value after the call.
+            pub const UNENFORCED_CHECK: Mode = 7;
+
             /// Identifies the instance of the function under contract verification whose
             /// check is in progress, or `0` if none is. Set by [contract_check_mode] when the
             /// harness calls the function, and cleared by [end_contract_check] when the check
@@ -907,6 +931,12 @@ macro_rules! kani_intrinsics {
             /// start a second check, and fails verification (`SECOND_CHECK`, see
             /// `CONTRACT_CHECK_STARTED`).
             ///
+            /// `enforced` says whether `instance` is the instance whose `modifies` clause the
+            /// contract instrumentation enforces. Kani picks it on the call graph of the harness,
+            /// which can miss a call, for example through an `extern` declaration of a Rust
+            /// function. A first check that starts on another instance would not have its frame
+            /// checked, so it fails verification (`UNENFORCED_CHECK`).
+            ///
             /// Calls made while evaluating a contract clause use the original body, and do not
             /// start a check. The exception is a re-entry that Kani did not detect at compile
             /// time: like a re-entry from the body, it uses `UNDETECTED_RECURSION`, so that every
@@ -921,7 +951,12 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "ContractCheckModeModel"]
             #[unsafe(export_name = "__VERIFIER_kani_contract_check_mode")]
-            pub fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
+            pub fn contract_check_mode(
+                instance: usize,
+                reentry: Mode,
+                nested: Mode,
+                enforced: bool,
+            ) -> Mode {
                 unsafe {
                     if CONTRACT_CLAUSE_DEPTH > 0 {
                         if CONTRACT_CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION
@@ -940,7 +975,7 @@ macro_rules! kani_intrinsics {
                                 true,
                                 "proof_for_contract: an execution reaches the contract check",
                             );
-                            SIMPLE_CHECK
+                            if enforced { SIMPLE_CHECK } else { UNENFORCED_CHECK }
                         }
                     } else if CONTRACT_CHECKED_INSTANCE == instance {
                         reentry

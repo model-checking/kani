@@ -394,8 +394,12 @@ pub struct FunctionWithContractPass {
     /// re-enters itself through a recursion that Kani did not detect at compile time.
     unsupported_check: Option<CheckType>,
     /// The check that fails verification when the harness starts a second check of the
-    /// function under contract verification.
+    /// function under contract verification, or a check that the instrumentation does not
+    /// enforce.
     second_check: Option<CheckType>,
+    /// Cache of the IsEnforcedContractInstanceHook function, which tells whether its caller is
+    /// the instance whose frame the instrumentation enforces.
+    is_enforced_fn: Option<FnDef>,
     /// Cache of the `any_modifies` and `write_any` intrinsics, which the contract replacement
     /// uses to havoc the return value and the `modifies` targets.
     kani_any_modifies: Option<FnDef>,
@@ -547,6 +551,10 @@ impl FunctionWithContractPass {
                     queries,
                 )),
                 second_check: Some(CheckType::new_safety_check_assert_no_assume(queries)),
+                is_enforced_fn: queries
+                    .kani_functions()
+                    .get(&KaniHook::IsEnforcedContractInstance.into())
+                    .copied(),
                 kani_any_modifies: queries
                     .kani_functions()
                     .get(&KaniIntrinsic::AnyModifies.into())
@@ -821,22 +829,27 @@ impl FunctionWithContractPass {
     /// Set the mode of an instance of the function under contract verification.
     ///
     /// Replace the call to `kani_contract_mode` by a call to
-    /// `kani::internal::contract_check_mode(id, reentry, nested)`, which returns
+    /// `kani::internal::contract_check_mode(id, reentry, nested, enforced)`, which returns
     /// `SIMPLE_CHECK` for the call that starts the check, `reentry` for a re-entry, `nested`
     /// for a call to another instance, and `ORIGINAL` while evaluating a contract clause.
     ///
+    /// The instrumentation enforces the frame of one instance per harness, which codegen picks
+    /// on the call graph of the harness (`check_contract_instance`), after this pass. Codegen
+    /// rejects a harness that may check more than one instance, but the call graph misses some
+    /// calls: through a function pointer or a trait object that the first check returns, or
+    /// through an `extern` declaration of a Rust function. So `enforced` tells whether this
+    /// instance is the enforced one, and the hook that computes it is only resolved by codegen.
     /// A call that would start a second check, after the first one ended, returns
-    /// [ContractMode::SecondCheck]. The instrumentation enforces the frame of one instance per
-    /// harness. Codegen rejects a harness that may check more than one instance
-    /// (`check_contract_instance`), but only on the static call graph: a harness can still reach
-    /// another instance through a function pointer or a trait object that the first check
-    /// returns, and the frame of that instance would not be checked. So such a call fails a
-    /// check, and then checks the contract like the first call, as the instrumentation does for
-    /// a second call to the checked instance:
+    /// [ContractMode::SecondCheck], and a first check of an instance that is not enforced
+    /// returns [ContractMode::UnenforcedCheck]. Such a call fails a check, and then checks the
+    /// contract like the first call, as the instrumentation does for a second call to the
+    /// checked instance:
     ///
     /// ```ignore
-    ///    let kani_contract_mode = kani::internal::contract_check_mode(id, reentry, nested);
-    ///    if kani_contract_mode == SECOND_CHECK {
+    ///    let enforced = kani::is_enforced_contract_instance();
+    ///    let kani_contract_mode =
+    ///        kani::internal::contract_check_mode(id, reentry, nested, enforced);
+    ///    if kani_contract_mode == SECOND_CHECK || kani_contract_mode == UNENFORCED_CHECK {
     ///        kani_contract_mode = SIMPLE_CHECK;
     ///        kani::assert(false, "...");
     ///    }
@@ -864,10 +877,23 @@ impl FunctionWithContractPass {
         let mut new_body = MutableBody::from(body);
         let (mut mode_call, ret, target) = find_mode_call(tcx, &new_body);
         let span = mode_call.span(new_body.blocks());
+        // Whether this is the instance whose frame the instrumentation enforces, which Kani only
+        // knows when it generates the code.
+        let enforced = new_body.new_local(Ty::bool_ty(), span, Mutability::Not);
+        let is_enforced =
+            Instance::resolve(self.is_enforced_fn.unwrap(), &GenericArgs(vec![])).unwrap();
+        new_body.insert_call(
+            &is_enforced,
+            &mut mode_call,
+            InsertPosition::Before,
+            vec![],
+            Place::from(enforced),
+        );
         let args = vec![
             new_body.new_uint_operand(id as _, UintTy::Usize, span),
             new_body.new_uint_operand(reentry as _, UintTy::U8, span),
             new_body.new_uint_operand(nested as _, UintTy::U8, span),
+            Operand::Move(Place::from(enforced)),
         ];
         let check_mode =
             Instance::resolve(self.contract_check_mode_fn.unwrap(), &GenericArgs(vec![])).unwrap();
@@ -889,42 +915,63 @@ impl FunctionWithContractPass {
             })
         };
 
-        let second_bb = goto_target(&mut new_body);
-        let mut second = SourceInstruction::Terminator { bb: second_bb };
-        let simple_check =
-            new_body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
-        new_body.assign_to(
-            ret.clone(),
-            Rvalue::Use(simple_check, WithRetag::No),
-            &mut second,
-            InsertPosition::Before,
-        );
-        let fail = new_body.insert_assignment(
-            Rvalue::Use(
-                Operand::Constant(ConstOperand {
-                    span,
-                    user_ty: None,
-                    const_: MirConst::from_bool(false),
-                }),
-                WithRetag::No,
+        // A check that the instrumentation does not enforce fails, and then runs as a check.
+        let failing_check = |new_body: &mut MutableBody, mode: ContractMode, msg: &str| {
+            let failing_bb = goto_target(new_body);
+            let mut failing = SourceInstruction::Terminator { bb: failing_bb };
+            let simple_check =
+                new_body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
+            new_body.assign_to(
+                ret.clone(),
+                Rvalue::Use(simple_check, WithRetag::No),
+                &mut failing,
+                InsertPosition::Before,
+            );
+            let fail = new_body.insert_assignment(
+                Rvalue::Use(
+                    Operand::Constant(ConstOperand {
+                        span,
+                        user_ty: None,
+                        const_: MirConst::from_bool(false),
+                    }),
+                    WithRetag::No,
+                ),
+                &mut failing,
+                InsertPosition::Before,
+            );
+            new_body.insert_check(
+                self.second_check.as_ref().unwrap(),
+                &mut failing,
+                InsertPosition::Before,
+                Some(fail),
+                msg,
+            );
+            (mode as u128, failing_bb)
+        };
+        let instance_name = instance.trimmed_name();
+        let mut branches = vec![
+            failing_check(
+                &mut new_body,
+                ContractMode::SecondCheck,
+                &format!(
+                    "The harness calls `{fn_name}` again after the contract check of an earlier \
+                     call ended, directly or through a function pointer or a trait object. Kani \
+                     checks the contract of only one call to `{fn_name}` per harness, and it may \
+                     not check the `modifies` clause of another call"
+                ),
             ),
-            &mut second,
-            InsertPosition::Before,
-        );
-        let msg = format!(
-            "The harness calls `{fn_name}` again after the contract check of an earlier call \
-             ended, directly or through a function pointer or a trait object. Kani checks the \
-             contract of only one call to `{fn_name}` per harness, and it may not check the \
-             `modifies` clause of another call"
-        );
-        new_body.insert_check(
-            self.second_check.as_ref().unwrap(),
-            &mut second,
-            InsertPosition::Before,
-            Some(fail),
-            &msg,
-        );
-        let mut branches = vec![(ContractMode::SecondCheck as u128, second_bb)];
+            failing_check(
+                &mut new_body,
+                ContractMode::UnenforcedCheck,
+                &format!(
+                    "The harness starts the contract check of `{instance_name}`, but Kani \
+                     enforces the `modifies` clause of another instance of `{fn_name}` in this \
+                     harness, which it found on the call graph of the harness. The call graph \
+                     misses some calls, for example through an `extern` declaration of a Rust \
+                     function. Check `{instance_name}` in a harness that calls it directly"
+                ),
+            ),
+        ];
 
         if reentry == ContractMode::UndetectedRecursion {
             let undetected_bb = goto_target(&mut new_body);
@@ -1053,7 +1100,9 @@ impl FunctionWithContractPass {
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
             }
-            ContractMode::UndetectedRecursion | ContractMode::SecondCheck => {
+            ContractMode::UndetectedRecursion
+            | ContractMode::SecondCheck
+            | ContractMode::UnenforcedCheck => {
                 unreachable!("only a call to the function under verification has this mode")
             }
         }
@@ -1108,6 +1157,11 @@ enum ContractMode {
     /// fails verification, and then checks the contract (see
     /// [FunctionWithContractPass::set_check_mode]).
     SecondCheck = 6,
+    /// Not a mode of the contract macros: the mode of a call to an instance of the function
+    /// under contract verification that starts the first check of the harness, but whose
+    /// `modifies` clause the instrumentation does not enforce. It fails verification, and then
+    /// checks the contract (see [FunctionWithContractPass::set_check_mode]).
+    UnenforcedCheck = 7,
 }
 
 /// A value that a contract replacement havocs.

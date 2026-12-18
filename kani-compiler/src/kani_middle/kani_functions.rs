@@ -254,6 +254,8 @@ pub enum KaniHook {
     InitContracts,
     #[strum(serialize = "IsAllocatedHook")]
     IsAllocated,
+    #[strum(serialize = "IsEnforcedContractInstanceHook")]
+    IsEnforcedContractInstance,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]

@@ -108,6 +108,9 @@ pub struct GotocCtx<'tcx, 'r> {
     pub quantifier_spans: HashMap<InternedString, Span>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
+    /// The instance of the function under contract verification whose `modifies` clause the
+    /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
+    pub enforced_contract_instance: Option<Instance>,
 }
 
 /// Constructor
@@ -142,6 +145,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
+            enforced_contract_instance: None,
         }
     }
 

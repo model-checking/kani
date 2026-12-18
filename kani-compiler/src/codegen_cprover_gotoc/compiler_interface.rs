@@ -141,6 +141,7 @@ impl GotocCodegenBackend {
         // https://rustc-dev-guide.rust-lang.org/conventions.html#naming-conventions
         let mut gcx =
             QUERY_DB.with(|db| GotocCtx::new(tcx, db.borrow().clone(), machine_model, transformer));
+        gcx.enforced_contract_instance = checked_instance;
         check_reachable_items(gcx.tcx, &gcx.queries, &items);
 
         let contract_info = with_timer(
@@ -608,8 +609,11 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 ///
 /// The call graph has the edge to a function pointer or a trait object where it is created, so
 /// this misses an instance that the harness reaches through a pointer or an object that the
-/// checked instance returns, and calls after the first check ended. `contract_check_mode` fails
-/// verification for such a second check at run time.
+/// checked instance returns, and calls after the first check ended. It also does not link an
+/// `extern` declaration to the Rust function that defines it, so the first check at run time
+/// can be of another instance. Codegen passes the result to `contract_check_mode` (see
+/// `GotocCtx::enforced_contract_instance`), which fails verification for a second check, and
+/// for a check of another instance, at run time.
 ///
 /// Returns `None` if the harness does not reach the function, which `check_reachable_items`
 /// reports.

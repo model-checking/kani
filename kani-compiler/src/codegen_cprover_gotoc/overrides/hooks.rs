@@ -530,6 +530,51 @@ impl GotocHook for IsAllocated {
     }
 }
 
+/// Whether the caller is the instance of the function under contract verification whose
+/// `modifies` clause the contract instrumentation enforces (see
+/// `GotocCtx::enforced_contract_instance`). The contract pass inserts the call in the body of
+/// every instance of that function, before Kani picks the enforced instance, so the result is
+/// only known here.
+struct IsEnforcedContractInstance;
+impl GotocHook for IsEnforcedContractInstance {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert!(fargs.is_empty());
+        let enforced = gcx.enforced_contract_instance == Some(gcx.current_fn().instance_stable());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(Expr::bool_constant(enforced).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
 /// This is the hook for the `kani::float::float_to_int_in_range` intrinsic
 /// TODO: This should be replaced by a Rust function instead so that it's
 /// independent of the backend
@@ -1718,6 +1763,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
+        (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),

@@ -1,0 +1,20 @@
+h::<B>::{closure#1}.assertion\
+- Status: FAILURE\
+- Description: "|_| *p == 1"
+
+h::<B>.safety_check\
+- Status: FAILURE\
+- Description: "The harness starts the contract check of `h::<B>`, but Kani enforces the `modifies` clause of another instance of `h` in this harness, which it found on the call graph of the harness. The call graph misses some calls, for example through an `extern` declaration of a Rust function. Check `h::<B>` in a harness that calls it directly"
+
+f::<B>.safety_check\
+- Status: FAILURE\
+- Description: "The harness starts the contract check of `f::<B>`, but Kani enforces the `modifies` clause of another instance of `f` in this harness, which it found on the call graph of the harness. The call graph misses some calls, for example through an `extern` declaration of a Rust function. Check `f::<B>` in a harness that calls it directly"
+
+f::<B>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE\
+- Description: "Check that *var_7 is assignable"
+
+Verification failed for - extern_post
+Verification failed for - extern_alias
+Verification failed for - only_b
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

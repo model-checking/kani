@@ -101,8 +101,10 @@ A harness can check the contract of only one instance of a generic function.
 Kani reports a compile-time error if a harness may check two instances, for example if it calls both `f::<u8>` and `f::<u16>`.
 The error stops the compilation of the whole crate, so Kani verifies none of its harnesses, not even the ones that check one instance.
 Check each instance in its own harness.
-Kani finds these instances on the call graph of the harness, so it can miss an instance that the harness calls through a function pointer or a trait object that the first call returned.
-A harness checks the contract of only one call, so any call to the function after the first check ended fails verification, whatever its instance.
+Kani finds these instances on the call graph of the harness, and enforces the `modifies` clause of the one it finds.
+The call graph can miss a call, for example through a function pointer or a trait object that the first call returned, or through an `extern` declaration of a Rust function.
+So Kani also checks at run time that a harness checks the contract of one call, to the instance whose `modifies` clause it enforces.
+A call outside a contract clause that would start a second check fails verification, whatever its instance, and so does a first check of another instance.
 
 Keep in mind that:
 

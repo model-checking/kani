@@ -194,9 +194,13 @@
 //! crate, so none of its harnesses are verified. A call from the checked
 //! instance to another instance is allowed: Kani asserts the contract
 //! of that instance and checks its writes against the `modifies` clause of the
-//! checked instance. The harness checks the contract of one call: a call to
-//! `foo` after that check ended fails verification, whatever its instance, for
-//! example a call through a function pointer that the first call returned.
+//! checked instance. The harness checks the contract of one call, to the
+//! instance whose `modifies` clause Kani enforces, which it finds on the call
+//! graph of the harness. A call outside a contract clause that would start a
+//! second check fails verification, whatever its instance, for example a call
+//! through a function pointer that the first call returned. So does a first
+//! check of another instance, which the call graph missed, for example a call
+//! through an `extern` declaration of a Rust function.
 //!
 //! If any inputs have special invariants you *can* use `kani::assume` to
 //! enforce them but this may introduce unsoundness. In general all restrictions
