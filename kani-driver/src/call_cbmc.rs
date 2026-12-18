@@ -392,15 +392,53 @@ impl KaniSession {
     ) -> Result<()> {
         let solver = self.resolved_solver(harness_solver);
 
-        // Check if the specified binary exists in path
-        if let CbmcSolver::Binary(solver_binary) = solver
-            && which::which(solver_binary).is_err()
+        if let Some(program) =
+            missing_solver_program(solver, &self.args.cbmc_args, |p| which::which(p).is_ok())
         {
-            bail!("the specified solver \"{solver_binary}\" was not found in path")
+            bail!("the specified solver \"{program}\" was not found in path")
         }
         args.extend(solver_flags(solver));
         Ok(())
     }
+}
+
+/// The program that `solver` needs, if `found` says it is missing. CBMC runs SMT solvers and
+/// external SAT solvers as separate programs, found in PATH; when one is missing, CBMC reports
+/// every property as an error and gives no reason. An `--external-smt2-solver` argument for CBMC
+/// names the program it runs for an SMT solver instead.
+fn missing_solver_program<'a>(
+    solver: &'a CbmcSolver,
+    cbmc_args: &[OsString],
+    found: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let names_smt2_solver = cbmc_args.iter().any(|arg| {
+        arg.to_str().is_some_and(|arg| {
+            arg == "--external-smt2-solver" || arg.starts_with("--external-smt2-solver=")
+        })
+    });
+    let program = solver_program(solver)?;
+    if (names_smt2_solver && is_smt_solver(solver)) || found(program) {
+        None
+    } else {
+        Some(program)
+    }
+}
+
+/// The program that CBMC runs for `solver`, or `None` for the SAT solvers built into CBMC.
+fn solver_program(solver: &CbmcSolver) -> Option<&str> {
+    match solver {
+        CbmcSolver::Bitwuzla => Some("bitwuzla"),
+        CbmcSolver::Cvc5 => Some("cvc5"),
+        CbmcSolver::Kissat => Some("kissat"),
+        CbmcSolver::Z3 => Some("z3"),
+        CbmcSolver::Binary(solver_binary) => Some(solver_binary),
+        CbmcSolver::Cadical | CbmcSolver::Minisat => None,
+    }
+}
+
+/// Whether CBMC runs `solver` through its SMT-LIB back end.
+fn is_smt_solver(solver: &CbmcSolver) -> bool {
+    matches!(solver, CbmcSolver::Bitwuzla | CbmcSolver::Cvc5 | CbmcSolver::Z3)
 }
 
 /// The CBMC flags that select `solver`.
@@ -1108,6 +1146,39 @@ pub(crate) mod tests {
             assert_eq!(truncated, 5);
             assert_eq!(warnings[0].message, "warning 0");
         });
+    }
+
+    #[test]
+    fn solver_program_per_solver() {
+        assert_eq!(solver_program(&CbmcSolver::Bitwuzla), Some("bitwuzla"));
+        assert_eq!(solver_program(&CbmcSolver::Cvc5), Some("cvc5"));
+        assert_eq!(solver_program(&CbmcSolver::Kissat), Some("kissat"));
+        assert_eq!(solver_program(&CbmcSolver::Z3), Some("z3"));
+        assert_eq!(solver_program(&CbmcSolver::Binary("my-solver".to_string())), Some("my-solver"));
+        assert_eq!(solver_program(&CbmcSolver::Cadical), None);
+        assert_eq!(solver_program(&CbmcSolver::Minisat), None);
+    }
+
+    #[test]
+    fn missing_solver_program_reported() {
+        let none: [OsString; 0] = [];
+        let missing = |solver: &CbmcSolver, args: &[OsString]| {
+            missing_solver_program(solver, args, |_| false).map(str::to_string)
+        };
+        assert_eq!(missing(&CbmcSolver::Z3, &none), Some("z3".to_string()));
+        assert_eq!(missing(&CbmcSolver::Cvc5, &none), Some("cvc5".to_string()));
+        assert_eq!(missing(&CbmcSolver::Bitwuzla, &none), Some("bitwuzla".to_string()));
+        assert_eq!(missing(&CbmcSolver::Kissat, &none), Some("kissat".to_string()));
+        assert_eq!(missing(&CbmcSolver::Cadical, &none), None);
+        assert_eq!(missing(&CbmcSolver::Minisat, &none), None);
+        // A program found in PATH is not reported.
+        assert_eq!(missing_solver_program(&CbmcSolver::Z3, &none, |p| p == "z3"), None);
+        // `--external-smt2-solver` names the SMT solver CBMC runs, but not an external SAT solver.
+        let smt2 = ["--external-smt2-solver".into(), "/opt/z3/bin/z3".into()];
+        assert_eq!(missing(&CbmcSolver::Z3, &smt2), None);
+        assert_eq!(missing(&CbmcSolver::Kissat, &smt2), Some("kissat".to_string()));
+        let smt2_eq = ["--external-smt2-solver=/opt/cvc5".into()];
+        assert_eq!(missing(&CbmcSolver::Cvc5, &smt2_eq), None);
     }
 
     #[test]
