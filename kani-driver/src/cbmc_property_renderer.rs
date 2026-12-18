@@ -618,9 +618,10 @@ pub fn postprocess_result(properties: Vec<Property>, extra_ptr_checks: bool) -> 
 /// one of them, which makes the harness vacuous. They are internal checks, so they do not show up
 /// in the results or count as cover properties of the harness. Only the first cover that no
 /// execution reaches is kept: if no execution reaches the check, none satisfies the precondition
-/// either. An automatic harness has its own vacuity cover, which comes before the contract check,
-/// so its cover of the contract check is always removed. Only an automatic harness has that
-/// cover (see [is_autoharness_cover]).
+/// either. An automatic harness run with `--constructor-args` has its own vacuity cover, which
+/// comes before the contract check, so its cover of the contract check is always removed. Only
+/// such a harness has that cover (see [is_autoharness_cover]); other automatic harnesses use the
+/// covers of the contract check, as `proof_for_contract` harnesses do.
 fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
     let has_autoharness_cover = properties.iter().any(is_autoharness_cover);
     let check_unreached =

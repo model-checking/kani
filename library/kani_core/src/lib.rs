@@ -962,9 +962,10 @@ macro_rules! kani_intrinsics {
             /// time: like a re-entry from the body, it uses `UNDETECTED_RECURSION`, so that every
             /// recursion that Kani misses fails verification.
             ///
-            /// The first call also reaches a cover, which kani-driver recognizes by its
-            /// description (`kani_metadata::CONTRACT_VACUITY_COVER`): if no execution reaches it,
-            /// the harness checks nothing, and kani-driver reports it as vacuous.
+            /// The first call also reaches an internal cover (see `internal_cover`),
+            /// which kani-driver recognizes by its location without a file, its description
+            /// (`kani_metadata::CONTRACT_VACUITY_COVER`) and this function: if no execution
+            /// reaches it, the harness checks nothing, and kani-driver reports it as vacuous.
             ///
             /// See [enter_contract_clause] regarding the symbol name.
             #[doc(hidden)]
@@ -1009,10 +1010,12 @@ macro_rules! kani_intrinsics {
             /// precondition, and is about to run the body. The check closure calls this function
             /// right before it calls the body.
             ///
-            /// It reaches a cover, which kani-driver recognizes by its description
-            /// (`kani_metadata::CONTRACT_PRECONDITION_COVER`): if an execution reaches the check
-            /// but none reaches this cover, no input of the harness satisfies the precondition,
-            /// so the check checks nothing, and kani-driver reports the harness as vacuous.
+            /// It reaches an internal cover (see `internal_cover`), which kani-driver
+            /// recognizes by its location without a file, its description
+            /// (`kani_metadata::CONTRACT_PRECONDITION_COVER`) and this function: if an execution
+            /// reaches the check but none reaches this cover, no input of the harness satisfies
+            /// the precondition, so the check checks nothing, and kani-driver reports the harness
+            /// as vacuous.
             #[doc(hidden)]
             #[inline(never)]
             pub fn contract_precondition_holds() {
