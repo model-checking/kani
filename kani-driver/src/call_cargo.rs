@@ -281,6 +281,10 @@ crate-type = ["lib"]
         // Use Kani's toolchain when running `cargo metadata`
         let cargo_path = get_cargo_path().unwrap();
         cmd.cargo_path(cargo_path);
+        // `cargo metadata` doesn't go through `setup_cargo_command_inner`. On beta and stable, cargo
+        // rejects a manifest that uses an unstable cargo feature (`cargo-features = [...]`) unless
+        // `RUSTC_BOOTSTRAP=1` is set. The other cargo commands get it in `setup_cargo_command_inner`.
+        cmd.env("RUSTC_BOOTSTRAP", "1");
 
         // restrict metadata command to host platform. References:
         // https://github.com/rust-lang/rust-analyzer/issues/6908
