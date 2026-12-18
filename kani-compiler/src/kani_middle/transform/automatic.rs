@@ -2295,7 +2295,7 @@ pub struct AutomaticHarnessPass {
     check_fmt_models: FxHashMap<FmtTrait, FnDef>,
     init_contracts_hook: Instance,
     kani_autoharness_intrinsic: FnDef,
-    /// The FnDef of KaniHook::Cover, c.f. `cover_function_reached`.
+    /// The FnDef of KaniHook::InternalCover, c.f. `cover_function_reached`.
     kani_cover: FnDef,
     /// Whether --check-invariants is enabled: check values returned by verified functions
     /// against the type's mined invariant conjuncts.
@@ -2313,7 +2313,7 @@ impl AutomaticHarnessPass {
         let init_contracts_hook = *kani_fns.get(&KaniHook::InitContracts.into()).unwrap();
         let init_contracts_hook =
             Instance::resolve(init_contracts_hook, &GenericArgs(vec![])).unwrap();
-        let kani_cover = *kani_fns.get(&KaniHook::Cover.into()).unwrap();
+        let kani_cover = *kani_fns.get(&KaniHook::InternalCover.into()).unwrap();
         let check_invariants = query_db.args().autoharness_check_invariants;
         Self {
             models: AnyModels::new(query_db),
@@ -2348,7 +2348,8 @@ impl AutomaticHarnessPass {
             user_ty: None,
             const_: MirConst::from_bool(true),
         });
-        // kani-driver recognizes this cover by the start of its description.
+        // kani-driver recognizes this cover by the start of its description, and by the
+        // location without a file of an internal cover (see `KaniHook::InternalCover`).
         let msg =
             format!("{}`{}`", kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX, function.name());
         let msg_op = body.new_str_operand(&msg, span);

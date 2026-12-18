@@ -252,6 +252,8 @@ pub enum KaniHook {
     FloatToIntInRange,
     #[strum(serialize = "InitContractsHook")]
     InitContracts,
+    #[strum(serialize = "InternalCoverHook")]
+    InternalCover,
     #[strum(serialize = "IsAllocatedHook")]
     IsAllocated,
     #[strum(serialize = "IsEnforcedContractInstanceHook")]

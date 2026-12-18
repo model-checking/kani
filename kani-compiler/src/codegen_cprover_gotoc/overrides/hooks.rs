@@ -128,6 +128,59 @@ impl GotocHook for Cover {
     }
 }
 
+/// A cover of one of Kani's own vacuity checks (`kani::internal_cover`). Kani generates it like
+/// a user cover, but its location has no file, unlike the location of every user cover:
+/// kani-driver recognizes these covers by that (see `is_internal_cover` in kani-driver), so that
+/// a user cover with the same text cannot pass for one.
+struct InternalCover;
+impl GotocHook for InternalCover {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 2);
+        let cond = fargs.remove(0).cast_to(Type::bool());
+        let msg = fargs.remove(0);
+        let msg = extract_msg_or_err(gcx, &msg, span, "internal_cover");
+        let target = target.unwrap();
+        let caller_loc = gcx.codegen_caller_span_stable(span);
+
+        let (msg, reach_stmt) = gcx.codegen_reachability_check(msg, span);
+        // The location of the cover keeps its function, which names the property, but has an
+        // empty file name, which no source file has.
+        let line = match &caller_loc {
+            Location::Loc { start_line, .. } => *start_line,
+            _ => 0,
+        };
+        let function = gcx.current_fn().readable_name().to_string();
+        let cover_loc = Location::new(String::new(), Some(function), line, None, line, None, &[]);
+
+        Stmt::block(
+            vec![
+                reach_stmt,
+                gcx.codegen_assert(cond.not(), PropertyClass::Cover, &msg, cover_loc),
+                Stmt::goto(bb_label(target), caller_loc),
+            ],
+            caller_loc,
+        )
+    }
+}
+
 struct Assume;
 impl GotocHook for Assume {
     fn hook_applies(
@@ -1759,6 +1812,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::PanicAssert, Rc::new(PanicAssert)),
         (KaniHook::Check, Rc::new(Check)),
         (KaniHook::Cover, Rc::new(Cover)),
+        (KaniHook::InternalCover, Rc::new(InternalCover)),
         (KaniHook::AnyRaw, Rc::new(Nondet)),
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),

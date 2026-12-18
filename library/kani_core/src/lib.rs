@@ -292,6 +292,19 @@ macro_rules! kani_intrinsics {
         #[kanitool::fn_marker = "CoverHook"]
         pub const fn cover(_cond: bool, _msg: &'static str) {}
 
+        /// A cover of one of Kani's own vacuity checks: the cover that an automatic harness
+        /// reaches before it calls the function under test, and the two covers of a contract
+        /// check (see `internal::contract_check_mode` and
+        /// `internal::contract_precondition_holds`).
+        ///
+        /// Kani generates it like [`cover`], but with a location that has no file. The location
+        /// of every user cover has one, so kani-driver can tell these covers from a user cover
+        /// with the same text. User code cannot call this function.
+        #[inline(never)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "InternalCoverHook"]
+        pub(crate) const fn internal_cover(_cond: bool, _msg: &'static str) {}
+
         /// This creates an symbolic *valid* value of type `T`. You can assign the return value of this
         /// function to a variable that you want to make symbolic.
         ///
@@ -971,7 +984,7 @@ macro_rules! kani_intrinsics {
                             SECOND_CHECK
                         } else {
                             CONTRACT_CHECK_STARTED = true;
-                            super::cover(
+                            super::internal_cover(
                                 true,
                                 "proof_for_contract: an execution reaches the contract check",
                             );
@@ -996,7 +1009,7 @@ macro_rules! kani_intrinsics {
             #[doc(hidden)]
             #[inline(never)]
             pub fn contract_precondition_holds() {
-                super::cover(
+                super::internal_cover(
                     true,
                     "proof_for_contract: an execution satisfies the precondition of the contract",
                 );
