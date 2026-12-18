@@ -159,8 +159,9 @@ const CONTRACT_VACUITY_COVER_DESC: &str = kani_metadata::CONTRACT_VACUITY_COVER;
 const CONTRACT_PRECONDITION_COVER_DESC: &str = kani_metadata::CONTRACT_PRECONDITION_COVER;
 
 /// An internal cover of a contract check: its description, and the function of
-/// `kani::internal` that reaches it. A cover is internal only if both match, so that a user
-/// cover with the same description is still a user cover.
+/// `kani::internal` that reaches it. A cover is this cover only if it is internal (see
+/// [is_internal_cover]) and both match, so that a user cover with the same description is
+/// still a user cover.
 struct ContractCover {
     description: &'static str,
     function: &'static str,
@@ -644,11 +645,13 @@ pub fn is_internal_contract_cover(prop: &Property) -> bool {
     is_contract_cover(prop, &CHECK_COVER) || is_contract_cover(prop, &PRECONDITION_COVER)
 }
 
-/// Whether `prop` is the internal contract cover `cover`: a cover with its description, in its
-/// function of `kani::internal` (`core::kani::internal` when Kani verifies the standard
-/// library).
+/// Whether `prop` is the internal contract cover `cover`: an internal cover (see
+/// [is_internal_cover]) with its description, in its function of `kani::internal`
+/// (`core::kani::internal` when Kani verifies the standard library). The function alone is not
+/// enough: an item of the local crate prints without the crate name, so a user module
+/// `crate::kani::internal` has the same path.
 fn is_contract_cover(prop: &Property, cover: &ContractCover) -> bool {
-    prop.is_cover_property()
+    is_internal_cover(prop)
         && prop.description == cover.description
         && prop.property_id.fn_name.as_deref().is_some_and(|name| {
             ["kani::internal::", "core::kani::internal::"]
@@ -1060,6 +1063,16 @@ mod tests {
             assert!(vacuity_message(&user).is_none());
             let other = cover("my::kani::internal::contract_check_mode", description, unsat);
             assert!(!is_internal_contract_cover(&other));
+            // A user module `crate::kani::internal` prints like the real one, but its cover has
+            // a file.
+            let local = cover_in(
+                Some("src/lib.rs"),
+                &format!("kani::internal::{function}"),
+                description,
+                unsat,
+            );
+            assert!(!is_internal_contract_cover(&local));
+            assert!(!is_vacuous_harness_cover(&local));
         }
         let user = cover("my_harness", CONTRACT_VACUITY_COVER_DESC, CheckStatus::Satisfied);
         assert_eq!(filter_contract_vacuity_cover(vec![user.clone()]), vec![user.clone()]);
