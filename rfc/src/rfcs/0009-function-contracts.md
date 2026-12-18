@@ -795,26 +795,35 @@ between runs. If the whole call graph reaches more than one, Kani warns. The
 call to the target in the harness itself is usually the nearest. The call graph
 counts every edge of reachability analysis: calls, and the function pointers,
 trait objects, statics and drop glue that the code refers to, also in code that
-does not run. For the pick, Kani leaves out the direct calls that the functions
-that the harness replaces with `stub_verified` make in their contract clauses
-and in their original body, which never runs, and what those calls reach through
-direct calls: none of them can start a check. It still follows what the
-replacement runs outside its clauses: the `kani::Arbitrary` implementations that
-generate the return value and the `modifies` targets, the drop glue of the
-arguments, and every function pointer or trait object, wherever it is created,
-since it can be called later. Kani used to report a compile error instead, which
-stopped the whole crate, also for a harness that reaches another instance only
-in a contract clause. A call from the checked instance to another instance runs
-inside the check, so CBMC checks its writes against the frame of the checked
-instance, and Kani asserts the contract of the other instance (see "Recursion").
+does not run. For the pick, Kani leaves out most of the code of the functions
+that the harness replaces with `stub_verified`, whose original body never runs
+and whose clauses cannot start a check. The rule is approximate, since the call
+graph does not say where a call is in a body. The code of such a function is the
+function and every item defined inside it, including closures, functions and
+types that the user writes in a clause. From that code, Kani follows the direct
+calls to Kani functions (such as the `kani::any` of the return value and the
+`write_any` of the `modifies` targets), to shims (such as drop glue) and to the
+function's own items, wherever they are, also in a clause or in the original
+body. It leaves out its other direct calls, and what those reach through direct
+calls. It follows every function pointer or trait object, wherever it is
+created, but the same rule applies to the calls of an item defined inside the
+verified stub, even when the harness reaches it through a pointer. Kani used to
+report a compile error instead, which stopped the whole crate, also for a
+harness that reaches another instance only in a contract clause. A call from the
+checked instance to another instance runs inside the check, so CBMC checks its
+writes against the frame of the checked instance, and Kani asserts the contract
+of the other instance (see "Recursion").
 
-The pick is static, so it can be wrong: code that does not run, such as a branch
-that the harness rules out or an unused table of function pointers, can name
-another instance that is nearer, or ties and comes first by name. The harness
-then fails at run time (see below), even if the instance that it checks respects
-its frame. This is a false failure, never a false pass. Running one verification
-per candidate instance, and passing if any run passes, would remove it, and is
-future work ([#5350](https://github.com/model-checking/kani/issues/5350)).
+The pick is static, so it can be wrong. Code that does not run, such as a branch
+that the harness rules out, an unused table of function pointers, or a
+`kani::any` or a drop in the original body of a verified stub, can name another
+instance that is nearer, or ties and comes first by name. And code that runs can
+be left out, such as a closure written in a clause of a verified stub that the
+harness calls later. The harness then fails at run time (see below), even if the
+instance that it checks respects its frame. This is a false failure, never a
+false pass. Running one verification per candidate instance, and passing if any
+run passes, would remove it, and is future work
+([#5350](https://github.com/model-checking/kani/issues/5350)).
 
 A check of an instance that is not enforced must still fail, and the call graph
 also misses some instances. It has the edge to a function pointer or a trait

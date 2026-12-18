@@ -193,8 +193,9 @@
 //! Kani enforces. Kani picks it on the call graph of the harness: the nearest
 //! one (the first by name if there is a tie), and warns if there is more than
 //! one. The call graph counts every call or reference, also in code that does
-//! not run, but not the calls that the functions that the harness replaces with
-//! `stub_verified` make in their contract clauses and in their original body.
+//! not run, but not most of the code of the functions that the harness
+//! replaces with `stub_verified` (an approximation, which can cause false
+//! failures but no false passes).
 //! If the harness checks another instance than the one that Kani picked,
 //! verification fails, even if that instance respects its frame (see
 //! <https://github.com/model-checking/kani/issues/5350>), so check each

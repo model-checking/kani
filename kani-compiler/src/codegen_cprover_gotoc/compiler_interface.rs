@@ -610,15 +610,19 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 ///
 /// Kani picks the instance on the call graph of the harness, before it knows which instance the
 /// harness checks at run time. It enforces the instance that the harness reaches by the fewest
-/// edges, then the first by name (see `CallGraph::first_reached`), so that the choice is the
-/// same on every run. The graph counts code that does not run, such as a branch that the harness
-/// rules out or a function pointer that it never calls. It leaves out the direct calls that the
-/// functions that the harness replaces with `stub_verified` make in their contract clauses and in
-/// their original body, which never runs, and everything that those calls reach directly: such a
-/// call cannot start a check. It still counts what such a function runs outside its clauses:
-/// the `kani::Arbitrary` implementations of its return value and of its `modifies` targets, the
-/// drop of its arguments, and the function pointers and trait objects that its clauses create,
-/// which the harness may call later. If that leaves no instance, it uses all of them.
+/// edges, then the first by name (see `CallGraph::first_reached`), so that the choice is the same
+/// on every run. The graph counts code that does not run, such as a branch that the harness rules
+/// out or a function pointer that it never calls. It leaves out most of the code of the functions
+/// that the harness replaces with `stub_verified`: their original body never runs, and a call in
+/// their clauses cannot start a check. The call graph has no positions, so the rule is approximate.
+/// The code of such a function is the function and every item defined inside it, including the
+/// closures, functions and types that the user writes in a clause. From that code, the search
+/// follows the direct calls to Kani functions (such as `kani::any` and `write_any`), to shims (such
+/// as drop glue) and to its own items, wherever they are, also in a clause or in the original body.
+/// It does not follow its other direct calls, or what they reach through direct calls. It follows
+/// every function pointer and trait object, but the same rule applies to the calls of an item
+/// defined inside the verified stub. Both approximations can only make the pick wrong: a false
+/// failure, never a false pass (#5350). If no instance is left, it uses all of them.
 ///
 /// Codegen passes the result to `contract_check_mode` (see
 /// `GotocCtx::enforced_contract_instance`), which fails verification at run time when a check
@@ -715,10 +719,10 @@ fn check_contract_instance(
         .with_note(format!(
             "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
              in a harness: `{}`, the nearest one on the call graph of the harness. The call graph \
-             counts every call or reference, also in code that does not run, except the calls \
-             that the functions replaced with `stub_verified` make in their contract clauses and \
-             in their original body. If the harness checks another instance, verification fails, \
-             even if that instance respects its frame.",
+             counts every call or reference, also in code that does not run, except most of the \
+             code of the functions replaced with `stub_verified`. If the harness checks another \
+             instance, verification fails, even if that instance respects its frame (see \
+             https://github.com/model-checking/kani/issues/5350).",
             enforced.trimmed_name()
         ))
         .with_help(format!(

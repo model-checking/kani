@@ -3,8 +3,9 @@
 // kani-flags: -Zfunction-contracts -Zstubbing
 
 //! Kani picks the instance of the function under verification whose frame it enforces on the
-//! call graph of the harness. It leaves out the calls that a verified stub makes in its contract
-//! clauses and in its original body, which never runs, since none of them can start a check.
+//! call graph of the harness. It leaves out most of the calls that a verified stub makes in its
+//! contract clauses and in its original body, which never runs, since none of them can start a
+//! check (the rule is approximate, see #5350).
 //! But the replacement of a verified stub also runs code outside its clauses: the
 //! `Arbitrary::any` of its return value and of its `modifies` targets, and the drop of the
 //! arguments that it takes by value. A function pointer that a clause creates can also be

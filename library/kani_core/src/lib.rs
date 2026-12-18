@@ -305,9 +305,11 @@ macro_rules! kani_intrinsics {
         ///
         /// This is not a defense against deliberate misuse. A dependency compiled with
         /// `--remap-path-prefix` that maps its source file to an empty path has covers without a
-        /// file, and a harness that calls the `#[doc(hidden)]` functions
+        /// file. A harness that calls the `#[doc(hidden)]` functions
         /// `internal::contract_check_mode` or `internal::contract_precondition_holds` itself
-        /// reaches their covers. Either can defeat the vacuity check of a harness.
+        /// reaches their covers. And when Kani verifies the standard library, this function is in
+        /// `core`, so a harness in `core` can call it. Each of these can defeat the vacuity check
+        /// of a harness.
         #[inline(never)]
         #[allow(dead_code)]
         #[kanitool::fn_marker = "InternalCoverHook"]
