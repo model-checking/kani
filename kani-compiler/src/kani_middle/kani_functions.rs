@@ -21,6 +21,7 @@
 //! they fit in.
 
 use crate::kani_middle::attributes;
+use rustc_public::Crate;
 use rustc_public::mir::mono::Instance;
 use rustc_public::ty::FnDef;
 use std::collections::HashMap;
@@ -388,27 +389,35 @@ impl TryFrom<Instance> for KaniFunction {
 /// Note that users could have other `kani` crates, so we look in all the ones we find, and use
 /// the first one that has Kani functions.
 fn kani_function_definitions() -> Vec<(KaniFunction, FnDef)> {
+    kani_crate_definitions(kani_crate_candidates()).map(|(_, defs)| defs).unwrap_or_default()
+}
+
+/// The crates that may hold the Kani library: the `kani` crates, or `core` if there is none.
+fn kani_crate_candidates() -> Vec<Crate> {
     let mut kani = rustc_public::find_crates("kani");
     if kani.is_empty() {
         // In case we are using `kani_core`.
         kani.extend(rustc_public::find_crates("core"));
     }
     debug!(?kani, "find_kani_functions");
-    kani.into_iter()
-        .map(|krate| {
-            krate
-                .fn_defs()
-                .into_iter()
-                .filter_map(|fn_def| {
-                    KaniFunction::try_from(fn_def).ok().map(|kani_function| {
-                        debug!(?kani_function, ?fn_def, "Found kani function");
-                        (kani_function, fn_def)
-                    })
+    kani
+}
+
+/// The first of `candidates` that has Kani functions, with its Kani functions.
+fn kani_crate_definitions(candidates: Vec<Crate>) -> Option<(Crate, Vec<(KaniFunction, FnDef)>)> {
+    candidates.into_iter().find_map(|krate| {
+        let kani_funcs: Vec<_> = krate
+            .fn_defs()
+            .into_iter()
+            .filter_map(|fn_def| {
+                KaniFunction::try_from(fn_def).ok().map(|kani_function| {
+                    debug!(?kani_function, ?fn_def, "Found kani function");
+                    (kani_function, fn_def)
                 })
-                .collect::<Vec<_>>()
-        })
-        .find(|kani_funcs| !kani_funcs.is_empty())
-        .unwrap_or_default()
+            })
+            .collect();
+        (!kani_funcs.is_empty()).then_some((krate, kani_funcs))
+    })
 }
 
 /// Find all Kani functions.
@@ -433,9 +442,21 @@ pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
 /// the marker would take it from the function of the Kani library, or lose it. In a normal build
 /// the Kani library is its own crate, but when Kani verifies the standard library, `core` holds
 /// both the Kani library (`kani_core::kani_lib!(core)`) and the code under verification.
+///
+/// Only the crate being compiled is checked: the Kani library was checked when Kani compiled it,
+/// so a dependency needs no scan. That crate is the Kani library itself, or `core` when Kani
+/// verifies the standard library.
 pub fn duplicate_kani_functions() -> Vec<(FnDef, FnDef)> {
+    let candidates = kani_crate_candidates();
+    if !candidates.iter().any(|krate| krate.is_local) {
+        return vec![];
+    }
+    let Some((krate, definitions)) = kani_crate_definitions(candidates) else { return vec![] };
+    if !krate.is_local {
+        return vec![];
+    }
     let mut first: HashMap<KaniFunction, FnDef> = HashMap::new();
-    kani_function_definitions()
+    definitions
         .into_iter()
         .filter_map(|(kani_function, fn_def)| match first.entry(kani_function) {
             Entry::Occupied(earlier) => Some((*earlier.get(), fn_def)),
