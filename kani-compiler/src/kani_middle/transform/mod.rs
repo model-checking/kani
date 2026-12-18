@@ -34,12 +34,16 @@ use rustc_middle::ty::{EarlyBinder, TyCtxt, TypingEnv};
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
+use rustc_public::ty::Span;
 use rustc_span::def_id::DefId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
 pub use internal_mir::RustcInternalMir;
+
+// A call's span and destination local survive block splitting.
+type FnPtrCallSite = (Span, Local);
 
 pub(super) fn is_adt_constructor(tcx: TyCtxt, def_id: DefId) -> bool {
     matches!(tcx.def_kind(def_id), DefKind::Ctor(..))
@@ -107,6 +111,7 @@ pub struct BodyTransformation {
     inst_passes: Vec<Box<dyn ClonableTransformPass>>,
     /// Cache transformation results.
     cache: HashMap<Instance, TransformationResult>,
+    uninit_fn_ptr_calls: HashMap<Instance, HashSet<FnPtrCallSite>>,
     /// The locals to add to the loop modifies clause of a loop, by the instance of the body that
     /// contains the loop and the instance of the register function that the loop latch calls, as
     /// recorded by the passes (see [TransformPass::take_generated_loop_modifies]).
@@ -123,6 +128,7 @@ impl BodyTransformation {
             stub_passes: vec![],
             inst_passes: vec![],
             cache: Default::default(),
+            uninit_fn_ptr_calls: Default::default(),
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
         };
@@ -157,6 +163,8 @@ impl BodyTransformation {
                 safety_check_type: CheckType::new_safety_check_assert_no_assume(queries),
                 unsupported_check_type: unsupported_check_type.clone(),
                 mem_init_fn_cache: queries.kani_functions().clone(),
+                has_stubs: !unit.stubs.is_empty(),
+                fn_ptr_calls: Default::default(),
             },
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
@@ -186,6 +194,10 @@ impl BodyTransformation {
                     }
                     modified |= result.0;
                     body = result.1;
+                    let calls = pass.take_uninit_fn_ptr_calls();
+                    if !calls.is_empty() {
+                        self.uninit_fn_ptr_calls.insert(instance, calls);
+                    }
                     self.generated_loop_modifies.extend(
                         pass.take_generated_loop_modifies()
                             .into_iter()
@@ -268,6 +280,10 @@ pub(crate) trait TransformPass: Debug {
     /// Take the source instance of a successfully replaced body.
     fn take_body_source(&mut self) -> Option<Instance> {
         None
+    }
+
+    fn take_uninit_fn_ptr_calls(&mut self) -> HashSet<FnPtrCallSite> {
+        HashSet::new()
     }
 
     /// Take the locals that codegen must add to the loop modifies clause of the loops of the body

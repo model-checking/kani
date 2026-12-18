@@ -8,7 +8,7 @@ use crate::args::ExtraChecks;
 use crate::kani_middle::attributes::attrs_by_path;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::{
-    TransformPass, TransformationType,
+    FnPtrCallSite, TransformPass, TransformationType,
     body::{CheckType, InsertPosition, MutableBody, SourceInstruction},
     check_uninit::{UninitInstrumenter, get_mem_init_fn_def},
 };
@@ -20,7 +20,7 @@ use rustc_public::{
     mir::{Body, Mutability, Place, mono::Instance},
     ty::{FnDef, GenericArgs, Ty},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use tracing::trace;
 use uninit_visitor::CheckUninitVisitor;
@@ -34,6 +34,9 @@ pub struct UninitPass {
     pub safety_check_type: CheckType,
     pub unsupported_check_type: CheckType,
     pub mem_init_fn_cache: HashMap<KaniFunction, FnDef>,
+    /// Whether this codegen unit has explicit stubs.
+    pub has_stubs: bool,
+    pub fn_ptr_calls: HashSet<FnPtrCallSite>,
 }
 
 impl TransformPass for UninitPass {
@@ -71,10 +74,14 @@ impl TransformPass for UninitPass {
             self.safety_check_type.clone(),
             self.unsupported_check_type.clone(),
             &mut self.mem_init_fn_cache,
-            CheckUninitVisitor::new(tcx, instance),
+            CheckUninitVisitor::new(tcx, instance, self.has_stubs, &mut self.fn_ptr_calls),
         );
 
         (changed || instrumentation_added, body)
+    }
+
+    fn take_uninit_fn_ptr_calls(&mut self) -> HashSet<FnPtrCallSite> {
+        std::mem::take(&mut self.fn_ptr_calls)
     }
 }
 

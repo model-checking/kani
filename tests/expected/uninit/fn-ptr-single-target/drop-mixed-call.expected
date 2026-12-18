@@ -1,0 +1,7 @@
+invoke.unsupported_construct.\
+ - Status: FAILURE\
+ - Description: "Kani does not support memory initialization checks across calls through function pointers
+invoke_vtable.unsupported_construct.\
+ - Status: FAILURE\
+ - Description: "Kani does not support memory initialization checks across calls through function pointers
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

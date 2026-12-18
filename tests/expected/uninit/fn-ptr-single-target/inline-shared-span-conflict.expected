@@ -1,0 +1,7 @@
+conflicting_targets.unsupported_construct.\
+	 - Status: FAILURE\
+	 - Description: "Kani does not support memory initialization checks across calls through function pointers. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+** 2 of
+
+Verification failed for - conflicting_targets
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

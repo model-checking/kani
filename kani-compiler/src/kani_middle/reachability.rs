@@ -557,6 +557,10 @@ struct Node(pub MonoItem);
 struct CollectedNode(pub CollectedItem);
 
 impl CallGraph {
+    pub(crate) fn successors(&self, item: &MonoItem) -> impl Iterator<Item = &MonoItem> {
+        self.edges.get(&Node(item.clone())).into_iter().flatten().map(|edge| &edge.0.item)
+    }
+
     /// Add a new node into a graph.
     fn add_node(&mut self, item: MonoItem) {
         let node = Node(item);
