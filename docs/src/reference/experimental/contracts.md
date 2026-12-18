@@ -97,17 +97,17 @@ This proves the contract for all the inputs that the harness covers, without unw
 Kani detects the recursion itself, including recursion through other functions (mutual recursion), closures, function pointers and trait objects.
 A call to another instance of a generic function, such as `f::<u16>` from `f::<u8>`, is not a recursive call:
 Kani asserts its contract around its body, as for a call to any other function with a contract, and checks its writes against the `modifies` clause of `f::<u8>`.
-A harness can check the contract of only one instance of a generic function.
-Kani reports a compile-time error if a harness may check two instances, for example if it calls both `f::<u8>` and `f::<u16>`.
-The error stops the compilation of the whole crate, so Kani verifies none of its harnesses, not even the ones that check one instance.
+A harness can check the contract of only one instance of a generic function: Kani enforces the `modifies` clause of one instance per harness.
+Kani finds the instances that a harness may check on its call graph.
+If there is more than one, for example if the harness calls both `f::<u8>` and `f::<u16>`, Kani warns, and enforces the `modifies` clause of the instance that the harness reaches by the fewest calls (the first by name if there is a tie).
 Check each instance in its own harness.
-To verify the other harnesses of the crate until then, select them with `--harness`: Kani only reports the error for the harnesses that it compiles.
-Kani finds these instances on the call graph of the harness, and enforces the `modifies` clause of the one it finds.
-The call graph can miss a call, for example through a function pointer or a trait object that the first call returned, or through an `extern` declaration of a Rust function.
-So Kani also checks at run time that a harness checks the contract of one call, to the instance whose `modifies` clause it enforces.
+The call graph can also miss a call, for example through a function pointer or a trait object that the first call returned, or through an `extern` declaration of a Rust function.
+So Kani checks at run time that a harness checks the contract of one call, to the instance whose `modifies` clause it enforces.
 A call outside a contract clause that would start a second check fails verification, whatever its instance, and so does a first check of another instance.
 This includes a call from the `Drop` implementation of an argument that the function takes by value but does not consume.
 The check ends before the function drops such an argument, so Kani reports the call as a second check, although in the program it is a recursive call.
+A call made while Kani evaluates a contract clause does not start a check.
+So a harness that only reaches another instance in a contract clause, for example in the precondition of a verified stub, gets the warning, but verifies.
 
 Keep in mind that:
 

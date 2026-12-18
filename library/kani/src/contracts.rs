@@ -187,20 +187,20 @@
 //! The checking harness is expected to set up the arguments that `foo` should
 //! be called with and initialized any `static mut` globals that are reachable.
 //! All of these should be initialized to as general value as possible, usually
-//! achieved using `kani::any`. The harness must call e.g. `foo` at least once
-//! and if `foo` has type parameters, only one instantiation of those parameters
-//! is admissible. Violating either results in a compile error. The error for a
-//! harness that may check two instances stops the compilation of the whole
-//! crate, so none of its harnesses are verified. A call from the checked
-//! instance to another instance is allowed: Kani asserts the contract
-//! of that instance and checks its writes against the `modifies` clause of the
-//! checked instance. The harness checks the contract of one call, to the
-//! instance whose `modifies` clause Kani enforces, which it finds on the call
-//! graph of the harness. A call outside a contract clause that would start a
-//! second check fails verification, whatever its instance, for example a call
-//! through a function pointer that the first call returned. So does a first
-//! check of another instance, which the call graph missed, for example a call
-//! through an `extern` declaration of a Rust function.
+//! achieved using `kani::any`. The harness must call e.g. `foo` at least once,
+//! or Kani reports a compile error. If `foo` has type parameters, a harness
+//! checks only one instantiation of those parameters, whose `modifies` clause
+//! Kani enforces. Kani finds it on the call graph of the harness. If the
+//! harness may check more than one, Kani warns, and enforces the one that the
+//! harness reaches by the fewest calls (the first by name if there is a tie).
+//! A call from the checked instance to another instance is allowed: Kani
+//! asserts the contract of that instance and checks its writes against the
+//! `modifies` clause of the checked instance. The harness checks the contract
+//! of one call, to the enforced instance. A call outside a contract clause that
+//! would start a second check fails verification, whatever its instance, for
+//! example a call through a function pointer that the first call returned. So
+//! does a first check of another instance, for example one that the call graph
+//! missed, such as a call through an `extern` declaration of a Rust function.
 //!
 //! If any inputs have special invariants you *can* use `kani::assume` to
 //! enforce them but this may introduce unsoundness. In general all restrictions

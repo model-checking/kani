@@ -34,7 +34,7 @@ use rustc_public::ty::{Allocation, ClosureKind, ConstantKind, RigidTy, Ty, TyKin
 use rustc_public::{CrateDef, ItemKind};
 #[cfg(debug_assertions)]
 use rustc_session::config::OutputType;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 #[cfg(debug_assertions)]
 use std::fs::File;
@@ -579,29 +579,44 @@ struct CollectedNode(pub CollectedItem);
 impl CallGraph {
     /// The items that satisfy `stop` and that are reachable from `roots` along a path whose
     /// other items do not satisfy `stop`, i.e., the first items on each path that satisfy it.
-    /// The result is sorted by name.
+    ///
+    /// The result is sorted by the length of the shortest such path (the number of calls from
+    /// `roots`), then by name, then by mangled name, so that the order does not depend on
+    /// hashing or on the order of the edges.
     pub fn first_reached(
         &self,
         roots: &[MonoItem],
         stop: impl Fn(&MonoItem) -> bool,
     ) -> Vec<MonoItem> {
+        // A breadth-first search finds each item at its shortest distance.
         let mut visited: HashSet<MonoItem> = HashSet::new();
-        let mut stack: Vec<MonoItem> = roots.to_vec();
+        let mut queue: VecDeque<(MonoItem, usize)> =
+            roots.iter().map(|item| (item.clone(), 0)).collect();
         let mut reached = vec![];
-        while let Some(item) = stack.pop() {
+        while let Some((item, distance)) = queue.pop_front() {
             if !visited.insert(item.clone()) {
                 continue;
             }
             if stop(&item) {
-                reached.push(item);
+                reached.push((item, distance));
                 continue;
             }
             if let Some(edges) = self.edges.get(&Node(item)) {
-                stack.extend(edges.iter().map(|CollectedNode(collected)| collected.item.clone()));
+                queue.extend(
+                    edges
+                        .iter()
+                        .map(|CollectedNode(collected)| (collected.item.clone(), distance + 1)),
+                );
             }
         }
-        reached.sort_by_cached_key(|item| Node(item.clone()).to_string());
-        reached
+        reached.sort_by_cached_key(|(item, distance)| {
+            let mangled = match item {
+                MonoItem::Fn(instance) => instance.mangled_name(),
+                _ => String::new(),
+            };
+            (*distance, Node(item.clone()).to_string(), mangled)
+        });
+        reached.into_iter().map(|(item, _)| item).collect()
     }
 
     /// Add a new node into a graph.

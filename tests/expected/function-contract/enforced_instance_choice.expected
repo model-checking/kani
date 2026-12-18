@@ -1,0 +1,23 @@
+warning: the harness `nearest` may check the contract of more than one instance of `f`: `f::<B>`, `f::<A>`
+= note: Kani checks the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<B>`, the one that the harness reaches by the fewest calls. A check of another instance fails verification. A call made while Kani evaluates a contract clause does not start a check.
+warning: the harness `either` may check the contract of more than one instance of `f`: `f::<A>`, `f::<B>`
+= note: Kani checks the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<A>`, the one that the harness reaches by the fewest calls. A check of another instance fails verification. A call made while Kani evaluates a contract clause does not start a check.
+warning: the harness `clause_around` may check the contract of more than one instance of `set`: `set::<A>`, `set::<B>`
+= note: Kani checks the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<A>`, the one that the harness reaches by the fewest calls. A check of another instance fails verification. A call made while Kani evaluates a contract clause does not start a check.
+
+f::<A>.safety_check\
+- Status: FAILURE\
+- Description: "The harness starts the contract check of `f::<A>`, but Kani enforces the `modifies` clause of another instance of `f` in this harness. Kani picks that instance on the call graph of the harness: the one that the harness reaches by the fewest calls. The call graph misses some calls, for example through an `extern` declaration of a Rust function. Check `f::<A>` in its own harness, which calls it directly"
+
+f::<B>.safety_check\
+- Status: FAILURE\
+- Description: "The harness starts the contract check of `f::<B>`, but Kani enforces the `modifies` clause of another instance of `f` in this harness. Kani picks that instance on the call graph of the harness: the one that the harness reaches by the fewest calls. The call graph misses some calls, for example through an `extern` declaration of a Rust function. Check `f::<B>` in its own harness, which calls it directly"
+
+f::<B>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE\
+- Description: "Check that *var_5 is assignable"
+
+Verification failed for - nearest
+Verification failed for - either
+Verification failed for - check_b
+Complete - 3 successfully verified harnesses, 3 failures, 6 total.

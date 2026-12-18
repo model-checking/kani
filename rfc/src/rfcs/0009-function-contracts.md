@@ -789,36 +789,36 @@ allows checking one function contract at a time, hence this restriction.
 The check starts at the first call to an instance of the target, so the
 instances whose contract a harness may check are the ones that the harness
 reaches without going through an instance of the target. Kani computes them on
-the call graph of the harness and enforces the `modifies` contract of that
-instance. If there is more than one, Kani reports a compile error: CBMC would
-not check the frame of the others. The error stops the compilation of the whole
-crate, so no harness of the crate is verified. Reporting it for that harness
-only, and verifying the others, is possible future work. A call from the checked
+the call graph of the harness and enforces the `modifies` contract of one of
+them. If there is more than one, Kani warns, and enforces the one that the
+harness reaches by the fewest calls, then the first by name, so that the choice
+does not change between runs. The call to the target in the harness itself is
+usually the nearest. Kani used to report a compile error instead, which stopped
+the whole crate, also for a harness that reaches another instance only in a
+contract clause, where a call does not start a check. A call from the checked
 instance to another instance runs inside the check, so CBMC checks its writes
 against the frame of the checked instance, and Kani asserts the contract of the
 other instance (see "Recursion").
 
-The call graph misses some of these instances. It has the edge to a function
-pointer or a trait object where the pointer or object is created. If the
-checked instance creates and returns a pointer to code that calls another
-instance, the harness can call it after the first check ended, and start a
-second check of an instance whose frame CBMC does not check. The call graph
-also does not link an `extern` declaration to the `#[no_mangle]` Rust function
-that defines it, so the harness can call another instance through the
-declaration, before any check, while the call graph only reaches it through the
-checked instance. So Kani also checks this at run time. The compiler passes
-`enforced` from the body of every instance: it is the result of a hook that
-codegen resolves once it picked the enforced instance. `contract_check_mode`
-records that a check started. A call outside a contract clause that would start a second
-check, whatever its instance, and a first check of an instance that is not
-enforced, fail an assertion. Then the call checks the contract as the first
-call does. This is what CBMC already does for a second top-level call to the
-checked instance itself. The check ends when the check closure returns, before
-the function drops the arguments that the body does not consume. So a call from
-the `Drop` of such an argument, which is a recursive call in the program, is
-reported as a second check. The two-instance compile error only applies to the
-harnesses that Kani compiles, so `--harness` selects the other harnesses of a
-crate that has such a harness.
+A check of an instance that is not enforced must still fail, and the call graph
+also misses some instances. It has the edge to a function pointer or a trait
+object where the pointer or object is created. If the checked instance creates
+and returns a pointer to code that calls another instance, the harness can call
+it after the first check ended, and start a second check of an instance whose
+frame CBMC does not check. The call graph also does not link an `extern`
+declaration to the `#[no_mangle]` Rust function that defines it, so the harness
+can call another instance through the declaration, before any check, while the
+call graph only reaches it through the checked instance. So Kani checks this at
+run time. The compiler passes `enforced` from the body of every instance: it is
+the result of a hook that codegen resolves once it picked the enforced instance.
+`contract_check_mode` records that a check started. A call outside a contract
+clause that would start a second check, whatever its instance, and a first check
+of an instance that is not enforced, fail an assertion. Then the call checks the
+contract as the first call does. This is what CBMC already does for a second
+top-level call to the checked instance itself. The check ends when the check
+closure returns, before the function drops the arguments that the body does not
+consume. So a call from the `Drop` of such an argument, which is a recursive
+call in the program, is reported as a second check.
 
 ### User supplied harnesses
 

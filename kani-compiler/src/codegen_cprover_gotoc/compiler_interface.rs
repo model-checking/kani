@@ -603,17 +603,22 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 /// during the check run inside it, where the instrumentation checks their writes against the
 /// frame of the checked instance. So the instances whose check a harness may run are the ones it
 /// reaches without going through an instance of the function. The instrumentation enforces the
-/// frame of one function per harness, so Kani rejects a harness that may check more than one
-/// instance: the frame of the others would not be checked. The error aborts the compilation of
-/// the crate, so none of its harnesses are verified (documented in the contracts reference).
+/// frame of one function per harness.
 ///
-/// The call graph has the edge to a function pointer or a trait object where it is created, so
-/// this misses an instance that the harness reaches through a pointer or an object that the
-/// checked instance returns, and calls after the first check ended. It also does not link an
-/// `extern` declaration to the Rust function that defines it, so the first check at run time
-/// can be of another instance. Codegen passes the result to `contract_check_mode` (see
-/// `GotocCtx::enforced_contract_instance`), which fails verification for a second check, and
-/// for a check of another instance, at run time.
+/// If the harness reaches more than one such instance, Kani warns, and enforces the one that the
+/// harness reaches by the fewest calls, then the first by name (see `CallGraph::first_reached`),
+/// so that the choice is the same on every run. Codegen passes the result to
+/// `contract_check_mode` (see `GotocCtx::enforced_contract_instance`), which fails verification
+/// at run time when a check starts on another instance, or when a second check starts. So a
+/// harness that checks another instance fails, and one that only reaches it in a contract
+/// clause, where a call does not start a check, still verifies. The first call to the function
+/// is often the one in the harness itself, which is why the nearest instance is enforced.
+///
+/// The run-time check also covers the calls that the call graph misses. The call graph has the
+/// edge to a function pointer or a trait object where it is created, so it misses an instance
+/// that the harness reaches through a pointer or an object that the checked instance returns,
+/// and calls after the first check ended. It also does not link an `extern` declaration to the
+/// Rust function that defines it, so the first check at run time can be of another instance.
 ///
 /// Returns `None` if the harness does not reach the function, which `check_reachable_items`
 /// reports.
@@ -632,10 +637,9 @@ fn check_contract_instance(
         .into_iter()
         .filter_map(|item| if let MonoItem::Fn(instance) = item { Some(instance) } else { None })
         .collect();
-    match checked.as_slice() {
-        [] => return None,
-        [instance] => return Some(*instance),
-        _ => {}
+    let (enforced, others) = checked.split_first()?;
+    if others.is_empty() {
+        return Some(*enforced);
     }
     let harness = starting_items
         .iter()
@@ -645,7 +649,7 @@ fn check_contract_instance(
     let instances =
         checked.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
     tcx.dcx()
-        .struct_span_err(
+        .struct_span_warn(
             rustc_internal::internal(tcx, harness.def.span()),
             format!(
                 "the harness `{}` may check the contract of more than one instance of \
@@ -656,13 +660,14 @@ fn check_contract_instance(
         )
         .with_note(format!(
             "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
-             in a harness. A call from that instance to another instance is checked against the \
-             frame of the first one."
+             in a harness: `{}`, the one that the harness reaches by the fewest calls. A check of \
+             another instance fails verification. A call made while Kani evaluates a contract \
+             clause does not start a check.",
+            enforced.trimmed_name()
         ))
         .with_help(format!("check each instance of `{fn_name}` in its own harness"))
         .emit();
-    tcx.dcx().abort_if_errors();
-    unreachable!()
+    Some(*enforced)
 }
 
 fn check_target(session: &Session) {

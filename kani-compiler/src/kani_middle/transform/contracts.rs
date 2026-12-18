@@ -835,7 +835,7 @@ impl FunctionWithContractPass {
     ///
     /// The instrumentation enforces the frame of one instance per harness, which codegen picks
     /// on the call graph of the harness (`check_contract_instance`), after this pass. Codegen
-    /// rejects a harness that may check more than one instance, but the call graph misses some
+    /// warns if the harness may check more than one instance, and the call graph misses some
     /// calls: through a function pointer or a trait object that the first check returns, or
     /// through an `extern` declaration of a Rust function. So `enforced` tells whether this
     /// instance is the enforced one, and the hook that computes it is only resolved by codegen.
@@ -964,11 +964,12 @@ impl FunctionWithContractPass {
                 &mut new_body,
                 ContractMode::UnenforcedCheck,
                 &format!(
-                    "The harness starts the contract check of `{instance_name}`, but Kani \
-                     enforces the `modifies` clause of another instance of `{fn_name}` in this \
-                     harness, which it found on the call graph of the harness. The call graph \
-                     misses some calls, for example through an `extern` declaration of a Rust \
-                     function. Check `{instance_name}` in a harness that calls it directly"
+                    "The harness starts the contract check of `{instance_name}`, but Kani enforces the \
+                     `modifies` clause of another instance of `{fn_name}` in this harness. Kani \
+                     picks that instance on the call graph of the harness: the one that the \
+                     harness reaches by the fewest calls. The call graph misses some calls, for \
+                     example through an `extern` declaration of a Rust function. Check \
+                     `{instance_name}` in its own harness, which calls it directly"
                 ),
             ),
         ];
