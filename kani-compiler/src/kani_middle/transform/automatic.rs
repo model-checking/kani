@@ -2295,7 +2295,7 @@ pub struct AutomaticHarnessPass {
     check_fmt_models: FxHashMap<FmtTrait, FnDef>,
     init_contracts_hook: Instance,
     kani_autoharness_intrinsic: FnDef,
-    /// The FnDef of KaniHook::InternalCover, c.f. `cover_function_reached`.
+    /// The `FnDef` of `KaniHook::InternalCover`, c.f. `cover_function_reached`.
     kani_cover: FnDef,
     /// Whether --check-invariants is enabled: check values returned by verified functions
     /// against the type's mined invariant conjuncts.

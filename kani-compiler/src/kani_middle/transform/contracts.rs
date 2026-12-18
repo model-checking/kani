@@ -301,7 +301,7 @@ fn is_thin_raw_pointer(ty: Ty) -> bool {
         && ty.layout().is_ok_and(|layout| matches!(layout.shape().value_repr, ValueRepr::Scalar(_)))
 }
 
-/// How [AnyModifiesPass] generates a value of a type for `any_modifies`, when `any_raw` is
+/// How [`AnyModifiesPass`] generates a value of a type for `any_modifies`, when `any_raw` is
 /// available. The missing-`Arbitrary` check of recursive contracts uses the same rule, so that it
 /// only reports the types that need `kani::Arbitrary`.
 enum AnyModifiesGenerator {
@@ -376,7 +376,7 @@ fn any_modifies_generator(ty: Ty) -> AnyModifiesGenerator {
 /// `kani::internal::contract_check_mode`: the first call checks the contract, and a call that
 /// re-enters the same instance while the check is in progress uses the contract replacement
 /// (induction) if the compiler found a call path back to the instance. Otherwise the re-entry
-/// fails verification as an unsupported construct. See [Self::check_modes].
+/// fails verification as an unsupported construct. See [`Self::check_modes`].
 #[derive(Debug, Default, Clone)]
 pub struct FunctionWithContractPass {
     /// Function that is being checked, if any.
@@ -405,10 +405,10 @@ pub struct FunctionWithContractPass {
     /// once each. Keyed by monomorphized instance so that distinct
     /// instantiations of a generic target are each checked.
     arbitrary_cycle_checked: HashSet<Instance>,
-    /// Cache of the ContractCheckModeModel function that picks the mode of a call to the
+    /// Cache of the `ContractCheckModeModel` function that picks the mode of a call to the
     /// function under contract verification.
     contract_check_mode_fn: Option<FnDef>,
-    /// Cache of the RunContractCheckModel function used to run the check closure.
+    /// Cache of the `RunContractCheckModel` function used to run the check closure.
     run_contract_check_fn: Option<FnDef>,
     /// The identifier of each instance of the function under contract verification, used by
     /// `contract_check_mode` to tell a re-entry from a call to another instance.
@@ -422,7 +422,7 @@ pub struct FunctionWithContractPass {
     /// function under contract verification, or a check that the instrumentation does not
     /// enforce.
     contract_instance_check: Option<CheckType>,
-    /// Cache of the IsEnforcedContractInstanceHook function, which tells whether its caller is
+    /// Cache of the `IsEnforcedContractInstanceHook` function, which tells whether its caller is
     /// the instance whose frame the instrumentation enforces.
     is_enforced_fn: Option<FnDef>,
     /// Cache of the `any_modifies` and `write_any` intrinsics, which the contract replacement
@@ -725,7 +725,7 @@ impl FunctionWithContractPass {
     /// This precedence ensures that a given `target` of a proof_for_contract(target) or stub_verified(target)
     /// use their Check or Replace closures, respectively, rather than the Assert closure.
     ///
-    /// The function under contract verification gets `SimpleCheck`, and [Self::check_modes]
+    /// The function under contract verification gets `SimpleCheck`, and [`Self::check_modes`]
     /// picks the modes of its re-entries and of its nested calls.
     fn contract_mode(&self, tcx: TyCtxt, fn_def: FnDef) -> Option<ContractMode> {
         let kani_attributes = KaniAttributes::for_def_id(tcx, fn_def.def_id());
@@ -756,10 +756,10 @@ impl FunctionWithContractPass {
     /// A re-entry uses the contract replacement, so that the contract is verified by
     /// induction (the rule for recursive procedures): the check of the body may assume that
     /// recursive calls satisfy the contract. Kani compiles the replacement if
-    /// [find_reentry_path] finds a call path from `instance` back to itself. Otherwise, a
+    /// [`find_reentry_path`] finds a call path from `instance` back to itself. Otherwise, a
     /// re-entry is a recursion that the call-graph search does not see, such as a call through
     /// a function pointer created by the harness, and it fails verification as an unsupported
-    /// construct (see [Self::set_check_mode]). It must not reach the check closure, which would
+    /// construct (see [`Self::set_check_mode`]). It must not reach the check closure, which would
     /// assume the contract's precondition (see #5016). The deprecated `#[kani::recursion]`
     /// attribute has no effect.
     ///
@@ -767,7 +767,7 @@ impl FunctionWithContractPass {
     /// to implement `kani::Arbitrary`. Kani only keeps it when it may be used, so contracts of
     /// functions that are not recursive do not need `kani::Arbitrary`. If the function is
     /// recursive and a havocked type does not implement `kani::Arbitrary`, Kani reports an error
-    /// (see [Self::report_missing_arbitrary]).
+    /// (see [`Self::report_missing_arbitrary`]).
     fn check_modes(
         &self,
         tcx: TyCtxt,
@@ -858,8 +858,8 @@ impl FunctionWithContractPass {
     /// Codegen picks the instance whose frame the instrumentation enforces after this pass (see
     /// `check_contract_instance`), so `enforced` is the result of a hook that codegen resolves.
     /// A call that would start a second check, after the first one ended, returns
-    /// [ContractMode::SecondCheck], and a first check of an instance that is not enforced
-    /// returns [ContractMode::UnenforcedCheck]. Such a call fails a check, and then checks the
+    /// [`ContractMode::SecondCheck`], and a first check of an instance that is not enforced
+    /// returns [`ContractMode::UnenforcedCheck`]. Such a call fails a check, and then checks the
     /// contract like the first call, as the instrumentation does for a second call to the
     /// checked instance:
     ///
@@ -873,7 +873,7 @@ impl FunctionWithContractPass {
     ///    }
     /// ```
     ///
-    /// If `reentry` is [ContractMode::UndetectedRecursion], Kani did not compile the contract
+    /// If `reentry` is [`ContractMode::UndetectedRecursion`], Kani did not compile the contract
     /// replacement, so a re-entry fails verification with an unsupported-construct check:
     ///
     /// ```ignore
@@ -1143,7 +1143,7 @@ impl FunctionWithContractPass {
     }
 
     /// Select the unused closures of the function under contract verification, given the
-    /// modes of its re-entries and nested calls (see [Self::check_modes]), and record its check
+    /// modes of its re-entries and nested calls (see [`Self::check_modes`]), and record its check
     /// closure.
     fn mark_unused_check(
         &mut self,
@@ -1181,7 +1181,7 @@ fn goto_block(body: &mut MutableBody, target: BasicBlockIdx, span: Span) -> Basi
 }
 
 /// The message of the check that fails when the harness starts a second contract check of
-/// `fn_name` ([ContractMode::SecondCheck]).
+/// `fn_name` ([`ContractMode::SecondCheck`]).
 fn second_check_msg(fn_name: &str) -> String {
     format!(
         "The harness calls `{fn_name}` again after the contract check of an earlier call ended, \
@@ -1193,7 +1193,7 @@ fn second_check_msg(fn_name: &str) -> String {
 
 /// The message of the check that fails when the first contract check of the harness starts on
 /// `instance`, which is not the instance of `fn_name` whose frame Kani enforces
-/// ([ContractMode::UnenforcedCheck]).
+/// ([`ContractMode::UnenforcedCheck`]).
 fn unenforced_check_msg(instance: &str, fn_name: &str) -> String {
     format!(
         "`{instance}` is not the instance of `{fn_name}` whose `modifies` clause Kani enforces in \
@@ -1203,7 +1203,7 @@ fn unenforced_check_msg(instance: &str, fn_name: &str) -> String {
 
 /// The message of the unsupported-construct check that fails when `fn_name` re-enters itself
 /// through a recursion that Kani did not detect at compile time
-/// ([ContractMode::UndetectedRecursion]).
+/// ([`ContractMode::UndetectedRecursion`]).
 fn undetected_recursion_msg(fn_name: &str) -> String {
     format!(
         "Kani could not detect at compile time that `{fn_name}` is recursive, so it cannot check \
@@ -1215,7 +1215,7 @@ fn undetected_recursion_msg(fn_name: &str) -> String {
 
 /// Enumeration that store the value of which implementation should be selected.
 ///
-/// Keep the discriminant values in sync with [kani::internal::mode]. The value 1 (the removed
+/// Keep the discriminant values in sync with [`kani::internal::mode`]. The value 1 (the removed
 /// `RECURSION_CHECK`) is unused: re-entries of the function under contract verification are
 /// dispatched by `kani::internal::contract_check_mode`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1226,17 +1226,17 @@ enum ContractMode {
     Assert = 4,
     /// Not a mode of the contract macros: the mode of a re-entry of the function under
     /// contract verification that Kani did not detect at compile time, which fails
-    /// verification (see [FunctionWithContractPass::set_check_mode]).
+    /// verification (see [`FunctionWithContractPass::set_check_mode`]).
     UndetectedRecursion = 5,
     /// Not a mode of the contract macros: the mode of a call to the function under contract
     /// verification that would start a second contract check, after the first one ended. It
     /// fails verification, and then checks the contract (see
-    /// [FunctionWithContractPass::set_check_mode]).
+    /// [`FunctionWithContractPass::set_check_mode`]).
     SecondCheck = 6,
     /// Not a mode of the contract macros: the mode of a call to an instance of the function
     /// under contract verification that starts the first check of the harness, but whose
     /// `modifies` clause the instrumentation does not enforce. It fails verification, and then
-    /// checks the contract (see [FunctionWithContractPass::set_check_mode]).
+    /// checks the contract (see [`FunctionWithContractPass::set_check_mode`]).
     UnenforcedCheck = 7,
 }
 
@@ -1414,12 +1414,12 @@ fn find_call_path(
 /// Returns the functions on the path, starting with `instance`, for debugging.
 ///
 /// The search follows the edges of reachability analysis (see
-/// [crate::kani_middle::reachability::collect_body_items]): direct calls, including calls to
+/// [`crate::kani_middle::reachability::collect_body_items`]): direct calls, including calls to
 /// closures; functions and closures that become function pointers; and the methods of the
 /// vtables that a body creates. A function pointer or a trait object is followed from where it
 /// is created, so a recursion through one that is created by the harness, or by any other code
 /// that `instance` does not reach, is not found. Such a recursion fails verification when it
-/// happens (see [FunctionWithContractPass::check_modes]). The search follows ordinary stubs and
+/// happens (see [`FunctionWithContractPass::check_modes`]). The search follows ordinary stubs and
 /// the stubs of extern functions, and the original bodies of functions with contracts, whatever
 /// their mode in the harness.
 ///

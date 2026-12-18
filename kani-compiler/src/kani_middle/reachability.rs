@@ -78,7 +78,7 @@ pub fn collect_reachable_items(
 /// does: direct calls, drop glue, functions and closures that become function pointers, the
 /// methods of the vtables the body creates, and the items in its constants.
 ///
-/// Unlike [collect_reachable_items], this does not follow the collected items.
+/// Unlike [`collect_reachable_items`], this does not follow the collected items.
 pub fn collect_body_items(tcx: TyCtxt, body: &Body) -> Vec<MonoItem> {
     let mut collector = MonoItemsFnCollector { tcx, collected: FxHashSet::default(), body };
     collector.visit_body(body);
@@ -568,7 +568,7 @@ pub struct CallGraph {
     back_edges: HashMap<Node, Vec<CollectedNode>>,
 }
 
-/// How [CallGraph::first_reached] reaches an item: in code that may start a contract check
+/// How [`CallGraph::first_reached`] reaches an item: in code that may start a contract check
 /// (`Live`), or only in code that runs while Kani evaluates a contract clause, or that never
 /// runs (`ClauseOnly`). A call made there cannot start a check, but a function pointer or a
 /// trait object created there can be called later, in live code.
@@ -589,7 +589,7 @@ struct CollectedNode(pub CollectedItem);
 impl CallGraph {
     /// The items that satisfy `stop` and that are reachable from `roots` along a path whose
     /// other items do not satisfy `stop`, i.e., the first items on each path that satisfy it,
-    /// and that the search reaches in [Reach::Live] code.
+    /// and that the search reaches in [`Reach::Live`] code.
     ///
     /// The search starts at `roots` in live code. For each edge, `reach` says how the search
     /// reaches the destination, given the source, how the search reached it, the destination,

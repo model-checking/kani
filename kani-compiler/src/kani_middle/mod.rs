@@ -140,7 +140,7 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
 }
 
 /// Report the functions of the Kani library that have the same `kanitool::fn_marker` as another
-/// one (see [kani_functions::duplicate_kani_functions]). It runs for every crate that Kani
+/// one (see [`kani_functions::duplicate_kani_functions`]). It runs for every crate that Kani
 /// compiles, and checks the crate when it holds the Kani library: the Kani library itself, or
 /// `core` when Kani verifies the standard library.
 fn report_duplicate_kani_functions(tcx: TyCtxt) {

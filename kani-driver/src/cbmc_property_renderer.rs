@@ -160,7 +160,7 @@ const CONTRACT_PRECONDITION_COVER_DESC: &str = kani_metadata::CONTRACT_PRECONDIT
 
 /// An internal cover of a contract check: its description, and the function of
 /// `kani::internal` that reaches it. A cover is this cover only if it is internal (see
-/// [is_internal_cover]) and both match, so that a user cover with the same description is
+/// [`is_internal_cover`]) and both match, so that a user cover with the same description is
 /// still a user cover.
 struct ContractCover {
     description: &'static str,
@@ -613,7 +613,7 @@ pub fn postprocess_result(properties: Vec<Property>, extra_ptr_checks: bool) -> 
 /// execution reaches is kept: if no execution reaches the check, none satisfies the precondition
 /// either. An automatic harness run with `--constructor-args` has its own vacuity cover, which
 /// comes before the contract check, so its cover of the contract check is always removed. Only
-/// such a harness has that cover (see [is_autoharness_cover]); other automatic harnesses use the
+/// such a harness has that cover (see [`is_autoharness_cover`]); other automatic harnesses use the
 /// covers of the contract check, as `proof_for_contract` harnesses do.
 fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
     let has_autoharness_cover = properties.iter().any(is_autoharness_cover);
@@ -634,13 +634,13 @@ fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
 }
 
 /// Whether `prop` is one of the internal covers of a contract check (see
-/// [filter_contract_vacuity_cover]), which are not user cover properties.
+/// [`filter_contract_vacuity_cover`]), which are not user cover properties.
 pub fn is_internal_contract_cover(prop: &Property) -> bool {
     is_contract_cover(prop, &CHECK_COVER) || is_contract_cover(prop, &PRECONDITION_COVER)
 }
 
 /// Whether `prop` is the internal contract cover `cover`: an internal cover (see
-/// [is_internal_cover]) with its description, in its function of `kani::internal`
+/// [`is_internal_cover`]) with its description, in its function of `kani::internal`
 /// (`core::kani::internal` when Kani verifies the standard library). The function alone is not
 /// enough: an item of the local crate prints without the crate name, so a user module
 /// `crate::kani::internal` has the same path.

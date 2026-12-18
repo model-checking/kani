@@ -381,7 +381,7 @@ impl TryFrom<Instance> for KaniFunction {
     }
 }
 
-/// The functions of the Kani library, with the [KaniFunction] that the marker of each one names,
+/// The functions of the Kani library, with the [`KaniFunction`] that the marker of each one names,
 /// in the order of the crate's definitions.
 ///
 /// First try to find `kani` crate. If that exists, look for the items there.
@@ -423,7 +423,7 @@ fn kani_crate_definitions(candidates: Vec<Crate>) -> Option<(Crate, Vec<(KaniFun
 /// Find all Kani functions.
 ///
 /// Each marker names one function. If two functions have the same marker, which
-/// [duplicate_kani_functions] reports as a compile error, this keeps the first one.
+/// [`duplicate_kani_functions`] reports as a compile error, this keeps the first one.
 pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
     let mut fns = HashMap::new();
     for (kani_function, fn_def) in kani_function_definitions() {
