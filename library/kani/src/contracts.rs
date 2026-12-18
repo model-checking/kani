@@ -190,9 +190,13 @@
 //! achieved using `kani::any`. The harness must call e.g. `foo` at least once,
 //! or Kani reports a compile error. If `foo` has type parameters, a harness
 //! checks only one instantiation of those parameters, whose `modifies` clause
-//! Kani enforces. Kani finds it on the call graph of the harness. If the
-//! harness may check more than one, Kani warns, and enforces the one that the
-//! harness reaches by the fewest calls (the first by name if there is a tie).
+//! Kani enforces. Kani picks it on the call graph of the harness: the nearest
+//! one (the first by name if there is a tie), and warns if there is more than
+//! one. The call graph counts every call or reference, also in code that does
+//! not run, but not the functions that the harness replaces with
+//! `stub_verified`. If the harness checks another instance than the one that
+//! Kani picked, verification fails, even if that instance respects its frame,
+//! so check each instance in a harness that does not mention the others.
 //! A call from the checked instance to another instance is allowed: Kani
 //! asserts the contract of that instance and checks its writes against the
 //! `modifies` clause of the checked instance. The harness checks the contract

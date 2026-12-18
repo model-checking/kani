@@ -605,14 +605,20 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 /// reaches without going through an instance of the function. The instrumentation enforces the
 /// frame of one function per harness.
 ///
-/// If the harness reaches more than one such instance, Kani warns, and enforces the one that the
-/// harness reaches by the fewest calls, then the first by name (see `CallGraph::first_reached`),
-/// so that the choice is the same on every run. Codegen passes the result to
-/// `contract_check_mode` (see `GotocCtx::enforced_contract_instance`), which fails verification
-/// at run time when a check starts on another instance, or when a second check starts. So a
-/// harness that checks another instance fails, and one that only reaches it in a contract
-/// clause, where a call does not start a check, still verifies. The first call to the function
-/// is often the one in the harness itself, which is why the nearest instance is enforced.
+/// Kani picks the instance on the call graph of the harness, before it knows which instance the
+/// harness checks at run time. It enforces the instance that the harness reaches by the fewest
+/// edges, then the first by name (see `CallGraph::first_reached`), so that the choice is the
+/// same on every run. The call graph counts code that does not start a check: code that does
+/// not run, such as a branch that the harness rules out or a function pointer that it never
+/// calls, and calls in contract clauses. Kani leaves out the functions that the harness replaces
+/// with their contract (`stub_verified`): their body never runs, and their contract only
+/// evaluates clauses and generates values. If that leaves no instance, it uses all of them.
+///
+/// Codegen passes the result to `contract_check_mode` (see
+/// `GotocCtx::enforced_contract_instance`), which fails verification at run time when a check
+/// starts on another instance, or when a second check starts. So the pick never makes a harness
+/// pass. But if it is not the instance that the harness checks, the harness fails, even if that
+/// instance respects its frame. Kani warns if the harness may check more than one instance.
 ///
 /// The run-time check also covers the calls that the call graph misses. The call graph has the
 /// edge to a function pointer or a trait object where it is created, so it misses an instance
@@ -632,21 +638,35 @@ fn check_contract_instance(
         matches!(item, MonoItem::Fn(instance)
             if rustc_internal::internal(tcx, instance.def.def_id()) == def_id)
     };
-    let checked: Vec<Instance> = call_graph
-        .first_reached(starting_items, is_target)
-        .into_iter()
-        .filter_map(|item| if let MonoItem::Fn(instance) = item { Some(instance) } else { None })
-        .collect();
-    let (enforced, others) = checked.split_first()?;
-    if others.is_empty() {
-        return Some(*enforced);
-    }
     let harness = starting_items
         .iter()
         .find_map(|item| if let MonoItem::Fn(instance) = item { Some(*instance) } else { None })
         .expect("a contract harness is a function");
+    let verified_stubs: Vec<_> = KaniAttributes::for_instance(tcx, harness)
+        .interpret_stub_verified_attribute()
+        .into_iter()
+        .map(|stub| stub.def_id())
+        .collect();
+    let is_verified_stub = |item: &MonoItem| matches!(item, MonoItem::Fn(instance) if verified_stubs.contains(&instance.def.def_id()));
+    let instances = |items: Vec<MonoItem>| -> Vec<Instance> {
+        items
+            .into_iter()
+            .filter_map(
+                |item| if let MonoItem::Fn(instance) = item { Some(instance) } else { None },
+            )
+            .collect()
+    };
+    let mut checked =
+        instances(call_graph.first_reached(starting_items, is_target, is_verified_stub));
+    if checked.is_empty() {
+        checked = instances(call_graph.first_reached(starting_items, is_target, |_| false));
+    }
+    let (enforced, others) = checked.split_first()?;
+    if others.is_empty() {
+        return Some(*enforced);
+    }
     let fn_name = tcx.def_path_str(def_id);
-    let instances =
+    let names =
         checked.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
     tcx.dcx()
         .struct_span_warn(
@@ -655,17 +675,21 @@ fn check_contract_instance(
                 "the harness `{}` may check the contract of more than one instance of \
                  `{fn_name}`: {}",
                 harness.trimmed_name(),
-                instances.join(", ")
+                names.join(", ")
             ),
         )
         .with_note(format!(
             "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
-             in a harness: `{}`, the one that the harness reaches by the fewest calls. A check of \
-             another instance fails verification. A call made while Kani evaluates a contract \
-             clause does not start a check.",
+             in a harness: `{}`, the nearest one on the call graph of the harness. The call graph \
+             counts every call or reference, also in code that does not run, except in the \
+             functions that the harness replaces with `stub_verified`. If the harness checks \
+             another instance, verification fails, even if that instance respects its frame.",
             enforced.trimmed_name()
         ))
-        .with_help(format!("check each instance of `{fn_name}` in its own harness"))
+        .with_help(format!(
+            "check each instance of `{fn_name}` in a harness that does not mention any other \
+             instance of `{fn_name}`"
+        ))
         .emit();
     Some(*enforced)
 }

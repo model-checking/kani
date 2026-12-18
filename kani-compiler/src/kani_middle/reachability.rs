@@ -579,14 +579,17 @@ struct CollectedNode(pub CollectedItem);
 impl CallGraph {
     /// The items that satisfy `stop` and that are reachable from `roots` along a path whose
     /// other items do not satisfy `stop`, i.e., the first items on each path that satisfy it.
+    /// The paths do not go through the items that satisfy `skip` (and not `stop`).
     ///
-    /// The result is sorted by the length of the shortest such path (the number of calls from
-    /// `roots`), then by name, then by mangled name, so that the order does not depend on
-    /// hashing or on the order of the edges.
+    /// The result is sorted by the length of the shortest such path (the number of edges from
+    /// `roots`: calls, and the function pointers, trait objects, statics and drop glue that the
+    /// code refers to, whether or not that code runs), then by name, then by mangled name, so
+    /// that the order does not depend on hashing or on the order of the edges.
     pub fn first_reached(
         &self,
         roots: &[MonoItem],
         stop: impl Fn(&MonoItem) -> bool,
+        skip: impl Fn(&MonoItem) -> bool,
     ) -> Vec<MonoItem> {
         // A breadth-first search finds each item at its shortest distance.
         let mut visited: HashSet<MonoItem> = HashSet::new();
@@ -599,6 +602,9 @@ impl CallGraph {
             }
             if stop(&item) {
                 reached.push((item, distance));
+                continue;
+            }
+            if skip(&item) {
                 continue;
             }
             if let Some(edges) = self.edges.get(&Node(item)) {

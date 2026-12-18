@@ -1,0 +1,8 @@
+warning: the harness `dead_branch_tie` may check the contract of more than one instance of `f`: `f::<A>`, `f::<B>`
+= note: Kani checks the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<A>`, the nearest one on the call graph of the harness. The call graph counts every call or reference, also in code that does not run, except in the functions that the harness replaces with `stub_verified`. If the harness checks another instance, verification fails, even if that instance respects its frame.
+
+f::<B>.safety_check\
+- Status: FAILURE\
+- Description: "The harness starts the contract check of `f::<B>`, but Kani enforces the `modifies` clause of another instance of `f` in this harness. Kani picks that instance on the call graph of the harness, before it knows which instance the harness checks: the nearest one, counting every call or reference, also in code that does not run. The call graph can also miss a call, for example through an `extern` declaration of a Rust function. Check `f::<B>` in a harness that does not mention any other instance of `f`"
+
+VERIFICATION:- FAILED

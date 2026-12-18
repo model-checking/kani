@@ -834,11 +834,12 @@ impl FunctionWithContractPass {
     /// for a call to another instance, and `ORIGINAL` while evaluating a contract clause.
     ///
     /// The instrumentation enforces the frame of one instance per harness, which codegen picks
-    /// on the call graph of the harness (`check_contract_instance`), after this pass. Codegen
-    /// warns if the harness may check more than one instance, and the call graph misses some
-    /// calls: through a function pointer or a trait object that the first check returns, or
-    /// through an `extern` declaration of a Rust function. So `enforced` tells whether this
-    /// instance is the enforced one, and the hook that computes it is only resolved by codegen.
+    /// on the call graph of the harness (`check_contract_instance`), after this pass. That graph
+    /// counts code that does not run, so the pick can be another instance than the one that the
+    /// harness checks, and it misses some calls: through a function pointer or a trait object
+    /// that the first check returns, or through an `extern` declaration of a Rust function. So
+    /// `enforced` tells whether this instance is the enforced one, and the hook that computes it
+    /// is only resolved by codegen.
     /// A call that would start a second check, after the first one ended, returns
     /// [ContractMode::SecondCheck], and a first check of an instance that is not enforced
     /// returns [ContractMode::UnenforcedCheck]. Such a call fails a check, and then checks the
@@ -966,10 +967,12 @@ impl FunctionWithContractPass {
                 &format!(
                     "The harness starts the contract check of `{instance_name}`, but Kani enforces the \
                      `modifies` clause of another instance of `{fn_name}` in this harness. Kani \
-                     picks that instance on the call graph of the harness: the one that the \
-                     harness reaches by the fewest calls. The call graph misses some calls, for \
-                     example through an `extern` declaration of a Rust function. Check \
-                     `{instance_name}` in its own harness, which calls it directly"
+                     picks that instance on the call graph of the harness, before it knows which \
+                     instance the harness checks: the nearest one, counting every call or \
+                     reference, also in code that does not run. The call graph can also miss a \
+                     call, for example through an `extern` declaration of a Rust function. Check \
+                     `{instance_name}` in a harness that does not mention any other instance of \
+                     `{fn_name}`"
                 ),
             ),
         ];

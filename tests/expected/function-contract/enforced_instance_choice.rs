@@ -4,13 +4,14 @@
 
 //! Kani enforces the `modifies` clause of one instance of the function under verification per
 //! harness. If the call graph of a harness reaches more than one instance, Kani warns, enforces
-//! the instance that the harness reaches by the fewest calls (ties are broken by name), and a
-//! check of another instance fails verification at run time.
+//! the nearest instance on that graph (ties are broken by name), and a check of another
+//! instance fails verification at run time.
 //!
 //! Kani used to report a compile error for such a harness, which stopped the whole crate. That
 //! was also wrong for `clause_around`: the precondition of the verified stub `g` calls `set::<B>`
 //! by path, but a call made while Kani evaluates a contract clause does not start a check. So
-//! the harness only checks `set::<A>`, and it verifies, as on main.
+//! the harness only checks `set::<A>`, and it verifies, as on main. Kani leaves verified stubs
+//! out of the call graph that it uses to pick the instance, so it does not even warn there.
 
 trait Pick {
     const ID: u8;
