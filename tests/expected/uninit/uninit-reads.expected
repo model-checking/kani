@@ -1,0 +1,70 @@
+metadata_of_slice.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const *const [i32]`"
+
+metadata_of_slice.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const [i32]`"
+
+metadata_of_thin.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const *const i32`"
+
+metadata_of_thin.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const i32`"
+
+std::mem::transmute_neo::<std::mem::MaybeUninit<Two>, Two>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<Two>`"
+
+std::mem::transmute_neo::<std::mem::MaybeUninit<[bool; 1]>, [bool; 1]>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<[bool; 1]>`"
+
+std::mem::transmute_neo::<std::mem::MaybeUninit<u8>, u8>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u8>`"
+
+std::mem::transmute_neo::<std::mem::MaybeUninit<u32>, u32>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const std::mem::MaybeUninit<u32>`"
+
+write_small_field_read_big_field_should_fail.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u64`"
+
+std::ptr::read::<u8>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`"
+
+raw_eq_reads_padding_should_fail.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Transmuting between types of incompatible layouts."
+
+transmute_padding_to_integer_should_fail.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Transmuting between types of incompatible layouts."
+
+std::ptr::read::<u32>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`"
+
+std::ptr::read::<u32>.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u32`"
+
+Summary:
+Verification failed for - metadata_of_slice_pointer_with_uninit_len_should_fail
+Verification failed for - metadata_of_uninit_thin_pointer_should_fail
+Verification failed for - struct_with_uninit_field_passed_by_value_should_fail
+Verification failed for - assume_init_uninit_bool_array_unused_should_fail
+Verification failed for - assume_init_unwritten_array_element_should_fail
+Verification failed for - assume_init_uninit_integer_should_fail
+Verification failed for - write_small_field_read_big_field_should_fail
+Verification failed for - read_tail_after_realloc_grow_should_fail
+Verification failed for - raw_eq_reads_padding_should_fail
+Verification failed for - transmute_padding_to_integer_should_fail
+Verification failed for - read_padding_in_wider_integer_should_fail
+Verification failed for - read_padding_byte_should_fail
+Complete - 3 successfully verified harnesses, 12 failures, 15 total.
