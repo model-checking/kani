@@ -1,0 +1,18 @@
+Failed Checks: "false !a[j] || j > 100"
+Failed Checks: "false if/else implication"
+Failed Checks: "false match implication"
+Failed Checks: "false !exists"
+Failed Checks: "false exists &&"
+Failed Checks: "false multi-arm match"
+- Status: SATISFIED\
+- Description: "reachable after satisfiable assume"
+Failed Checks: "must fail after satisfiable assume"
+Failed Checks: Check invariant after step for loop loop_invariant_implication_fail.0
+Failed Checks: "false exists with checked add"
+Failed Checks: "false exists with guarded division"
+Failed Checks: "false exists with guarded remainder"
+Failed Checks: "false branch-free exists with division"
+Failed Checks: "false forall with reassigned parameter"
+Failed Checks: "false exists with function call"
+Failed Checks: "false branching exists with function call"
+Complete - 0 successfully verified harnesses, 15 failures, 15 total.

@@ -7,6 +7,7 @@
 //! Instead, we use a "hook" to generate the correct CBMC intrinsic.
 
 mod hooks;
+mod quantifier_cfg;
 
 pub use hooks::{GotocHooks, fn_hooks};
 
