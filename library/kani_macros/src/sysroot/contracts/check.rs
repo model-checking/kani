@@ -13,6 +13,8 @@ use super::{
     helpers::*,
     shared::{build_ensures, split_for_remembers},
 };
+use crate::sysroot::clause_exits::{ClauseKind, clause_region_expr};
+use syn::spanned::Spanned;
 
 const WRAPPER_ARG: &str = "_wrapper_arg";
 
@@ -27,6 +29,7 @@ impl<'a> ContractConditionsHandler<'a> {
         let Self { attr_copy, .. } = self;
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
+                let attr = in_own_closure(attr);
                 let assume_bracketed = bracket_clause_stmt(quote!(kani::assume(#attr);));
                 quote!({
                     #assume_bracketed
@@ -37,7 +40,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 // Record on entry, after the preconditions are assumed, whether a panic is
                 // permitted, so that Kani checks every panic of the body against it. The
                 // permission is restored when the function returns.
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
@@ -52,7 +55,7 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::PanicsIf { attr } => {
                 // As for `panics_only_if`, and additionally check on return that the condition
                 // did not hold: if it held, the function must have panicked.
-                let cond = bracket_clause_expr(quote!(#attr));
+                let cond = bracket_clause_expr(in_own_closure(attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
@@ -109,7 +112,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 });
                 if let Some(Expr::Tuple(values)) = wrapper_tuple {
                     values.elems.extend(attr.iter().map(|attr| {
-                        let bracketed = bracket_clause_expr(quote!(#attr as *const _));
+                        // The target is evaluated in this closure, so it is in a region.
+                        let target = clause_region_expr(
+                            ClauseKind::Modifies,
+                            attr.span(),
+                            quote!(#attr as *const _),
+                        );
+                        let bracketed = bracket_clause_expr(target);
                         let expr: Expr = parse_quote!(#bracketed);
                         expr
                     }));

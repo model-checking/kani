@@ -1,0 +1,65 @@
+error: the `?` operator is not allowed in a `#[kani::loop_invariant]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= c?)]
+
+error: the `?` operator is not allowed in the argument of `on_entry` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && on_entry(c?) < 10)]
+
+error: `return` is not allowed in the argument of `prev` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && (|| prev({ if c.is_none() { return None; } i }) < i)())]
+
+error: the `?` operator is not allowed in a `#[kani::loop_modifies]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5)]\
+in this attribute macro expansion\
+#[kani::loop_modifies({ let _ = c?; &i })]
+
+error: `break` to a loop or block outside of the clause is not allowed in a `#[kani::loop_decreases]` clause: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_decreases(if c { break } else { 5 - i })]
+
+error: `continue` to a loop outside of the clause is not allowed in a `#[kani::loop_decreases]` clause: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_decreases({ if c { continue; } 5 - i })]
+
+error: `break` to a loop or block outside of the clause is not allowed in a `#[kani::loop_modifies]` clause: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5)]\
+in this attribute macro expansion\
+#[kani::loop_modifies({ let _ = matches!((), () if { if c { break 'outer; } true }); &i })]
+
+error: `continue` to a loop outside of the clause is not allowed in the argument of `on_entry` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && on_entry(matches!((), () if { if c { continue 'outer; } true })))]
+
+error: `break` is not allowed in the arguments of a macro that are not expressions, in a `#[kani::loop_modifies]` clause: Kani cannot tell whether it leaves the code that Kani generates for the clause, which would skip the code after the clause on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(either!(c => break 'outer ; &i))]
+
+error: `continue` is not allowed in the arguments of a macro that are not expressions, in the argument of `on_entry` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: Kani cannot tell whether it leaves the code that Kani generates for the clause, which would skip the code after the clause on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && on_entry(either!(c => continue 'outer ; i)) <= 5)]
+
+error: the `?` operator is not allowed in the argument of `::on_entry` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && (|| ::on_entry(c?))() <= 255)]
+
+error: the `?` operator is not allowed in the argument of `::prev` in a `#[kani::loop_invariant]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 5 && (|| ::prev(c?))() <= 255)]

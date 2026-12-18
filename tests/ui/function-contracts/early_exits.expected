@@ -1,0 +1,44 @@
+error: `return` is not allowed in a `#[kani::requires]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::requires({ if c.is_none() { return None; } true })]
+
+error: the `?` operator is not allowed in a `#[kani::requires]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::requires(matches!(c?, true))]
+
+error: the `?` operator is not allowed in a `#[kani::requires]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::requires(kani::forall!(|i in (0, c? as usize)| i < 2))]
+
+error: `.await` is not allowed in a `#[kani::requires]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::requires(async { true }.await)]
+
+error: the `?` operator is not allowed in a `#[kani::panics_only_if]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::panics_only_if(c?)]
+
+error: `return` is not allowed in a `#[kani::panics_if]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::panics_if({ if c.is_none() { return None; } false })]
+
+error: the `?` operator is not allowed in the argument of `old` in a `#[kani::ensures]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::ensures(|r: &Option<u8>| old(c?) || r.is_some())]
+
+error: `return` is not allowed in the argument of `old` in a `#[kani::ensures]` clause, which Kani evaluates outside of the clause, even inside a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::ensures(|r: &Option<u8>| (|| old(c.is_some_and(|b| b) || { return None; }))() || r.is_some())]
+
+error: the `?` operator is not allowed in a `#[kani::modifies]` clause outside of a closure or an `async` block: it would leave the code that Kani generates for the clause, so the code after the clause would not be verified on that path\
+early_exits.rs\
+|\
+#[kani::modifies({ let _ = c?; x })]

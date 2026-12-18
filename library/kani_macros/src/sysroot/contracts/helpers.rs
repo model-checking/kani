@@ -238,6 +238,22 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
     })
 }
 
+/// Evaluate the expression of a clause in a closure of its own, called on the spot. The syntactic
+/// check of `clause_exits` rejects the control flow that would leave the code Kani generates for
+/// the clause; this also contains the control flow that the check cannot see, such as a macro
+/// whose expansion contains a `return`, which then only leaves this closure. The closure is at
+/// the location of the expression, and its value keeps the type of the expression, so that type
+/// errors are reported as before (e.g. a non-`bool` precondition). It resolves as the macro call,
+/// so that it captures variables as the other closures of the contract do, also in crates of
+/// older editions, where a closure captures whole variables. It goes through
+/// `kani_force_fn_once`, like the other closures of the contract, so that the compiler knows it
+/// as contract code and elides the pointer checks of its capture loads, which cannot fail.
+pub fn in_own_closure(expr: &syn::Expr) -> proc_macro2::TokenStream {
+    use syn::spanned::Spanned;
+    let span = expr.span().resolved_at(proc_macro2::Span::call_site());
+    quote::quote_spanned!(span=> kani_force_fn_once(|| (#expr))())
+}
+
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
 /// `kani::assert(#cond, ..);`) in a scope that increments the clause-depth
 /// counter for its duration, via the same RAII guard as [`bracket_clause_expr`].

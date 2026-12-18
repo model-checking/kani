@@ -1,0 +1,6 @@
+error: this target of a `#[kani::modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+modifies_macro_exit_stub.rs\
+|\
+#[kani::modifies(target_or_return!(&mut *x, i >= 2))]
+
+note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to, or from a call that does not return and that Kani does not report as a failure
