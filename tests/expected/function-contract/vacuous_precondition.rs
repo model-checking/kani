@@ -5,8 +5,8 @@
 //! The check of a contract assumes the precondition before it runs the body. A
 //! `proof_for_contract` harness whose inputs all violate the precondition reaches the check, but
 //! no execution gets past the assumption, so the harness checks nothing. It now fails as vacuous.
-//! Kani used to verify `pre_violated`, `assumed_away` and `contradiction`, although the
-//! postconditions of `f` and `h` are false.
+//! Kani used to verify `pre_violated`, `assumed_away`, `with_cover` and `contradiction`,
+//! although the postconditions of `f` and `h` are false.
 
 #[kani::requires(x > 0)]
 #[kani::ensures(|_| false)]
@@ -23,6 +23,15 @@ fn pre_violated() {
 fn assumed_away() {
     let x: u8 = kani::any();
     kani::assume(x == 0);
+    f(x);
+}
+
+/// The cover counts only include the user cover, not the internal cover of the precondition.
+#[kani::proof_for_contract(f)]
+fn with_cover() {
+    let x: u8 = kani::any();
+    kani::assume(x == 0);
+    kani::cover!(x == 0, "the harness reaches the call");
     f(x);
 }
 

@@ -587,7 +587,10 @@ cover gives no input that satisfies the precondition, so it checks nothing
 either, and the driver reports it as vacuous too. So a contract whose
 precondition is unsatisfiable on purpose, such as `requires(false)` on a
 function that must never be called, cannot have a passing harness, and neither
-can a `should_panic` harness whose precondition panics on every input.
+can a `should_panic` harness whose precondition panics on every input. When
+the driver keeps one of these covers to report a vacuous harness, it lists it
+in the results, but does not count it in the cover counts. The `--export-json`
+record still lists it under `covers`, and does not give the reason.
 
 **Known limitation.** The search follows a function pointer or a trait object
 from the code that creates it. A recursion through a function pointer or a trait

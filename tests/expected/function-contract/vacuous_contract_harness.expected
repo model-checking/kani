@@ -1,10 +1,8 @@
 Checking harness via_clause...
- ** 0 of 1 cover properties satisfied (1 unreachable)
 Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.
 VERIFICATION:- FAILED
 
 Checking harness unreachable_call...
- ** 0 of 1 cover properties satisfied (1 unreachable)
 Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.
 VERIFICATION:- FAILED
 

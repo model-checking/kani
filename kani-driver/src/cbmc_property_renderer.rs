@@ -291,6 +291,8 @@ pub fn format_result(
     let mut number_covers_undetermined = 0;
     let mut number_covers_unreachable = 0;
     let mut number_covers_unsatisfiable = 0;
+    // The internal contract covers that make a harness vacuous are listed, but not counted.
+    let mut number_internal_covers = 0;
 
     if show_checks {
         result_str.push_str("\nRESULTS:\n");
@@ -302,34 +304,38 @@ pub fn format_result(
         let description = &prop.description;
         let location = &prop.source_location;
 
-        match status {
-            CheckStatus::Failure => {
-                number_checks_failed += 1;
-                failed_tests.push(prop);
-            }
-            CheckStatus::Undetermined => {
-                if prop.is_cover_property() {
-                    number_covers_undetermined += 1;
-                } else {
-                    number_checks_undetermined += 1;
+        if is_internal_contract_cover(prop) {
+            number_internal_covers += 1;
+        } else {
+            match status {
+                CheckStatus::Failure => {
+                    number_checks_failed += 1;
+                    failed_tests.push(prop);
                 }
-            }
-            CheckStatus::Unreachable => {
-                if prop.is_cover_property() {
-                    number_covers_unreachable += 1;
-                } else {
-                    number_checks_unreachable += 1;
+                CheckStatus::Undetermined => {
+                    if prop.is_cover_property() {
+                        number_covers_undetermined += 1;
+                    } else {
+                        number_checks_undetermined += 1;
+                    }
                 }
+                CheckStatus::Unreachable => {
+                    if prop.is_cover_property() {
+                        number_covers_unreachable += 1;
+                    } else {
+                        number_checks_unreachable += 1;
+                    }
+                }
+                CheckStatus::Satisfied => {
+                    assert!(prop.is_cover_property());
+                    number_covers_satisfied += 1;
+                }
+                CheckStatus::Unsatisfiable => {
+                    assert!(prop.is_cover_property());
+                    number_covers_unsatisfiable += 1;
+                }
+                _ => (),
             }
-            CheckStatus::Satisfied => {
-                assert!(prop.is_cover_property());
-                number_covers_satisfied += 1;
-            }
-            CheckStatus::Unsatisfiable => {
-                assert!(prop.is_cover_property());
-                number_covers_unsatisfiable += 1;
-            }
-            _ => (),
         }
 
         if show_checks {
@@ -360,7 +366,7 @@ pub fn format_result(
         + number_covers_unsatisfiable
         + number_covers_undetermined;
 
-    let number_properties = properties.len() - number_cover_properties;
+    let number_properties = properties.len() - number_cover_properties - number_internal_covers;
 
     let summary = format!("\n ** {number_checks_failed} of {number_properties} failed");
     result_str.push_str(&summary);
@@ -613,6 +619,13 @@ fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
             }
         })
         .collect()
+}
+
+/// Whether `prop` is one of the internal covers of a contract check (see
+/// [filter_contract_vacuity_cover]), which are not user cover properties.
+pub fn is_internal_contract_cover(prop: &Property) -> bool {
+    is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC)
+        || is_contract_cover(prop, CONTRACT_PRECONDITION_COVER_DESC)
 }
 
 /// Whether `prop` is the internal contract cover with the description `desc`.
