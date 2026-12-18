@@ -990,6 +990,54 @@ impl GotocHook for LoopInvariantRegister {
     }
 }
 
+/// Returns CBMC's configured maximum allocation size (`__CPROVER_max_malloc_size`),
+/// which is `2^(pointer_width - object_bits - 1)` bytes.
+struct MaxAllocationSize;
+impl GotocHook for MaxAllocationSize {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert!(fargs.is_empty());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        let limit = gcx
+            .symbol_table
+            .ensure("__CPROVER_max_malloc_size", |_, name| {
+                GotoSymbol::static_variable(name, name, Type::size_t(), loc).with_is_extern(true)
+            })
+            .to_expr();
+
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(limit.cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
 /// Lower `kani::slice_validity_assume::<T>(ptr, len)` (KaniHook::SliceValidityAssume) to a
 /// quantified assumption constraining every element's raw bits to `T`'s layout niche:
 /// `assume(forall i. i < len ==> lo <= *(uN*)ptr + i <= hi)` (wrapping ranges use `||`).
@@ -1718,6 +1766,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
+        (KaniHook::MaxAllocationSize, Rc::new(MaxAllocationSize)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),
