@@ -22,8 +22,9 @@ KANI_DIR="$(dirname "${SCRIPT_DIR}")"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-# Copy the library sources of Kani's toolchain.
-SYSROOT="$(cd "${KANI_DIR}" && rustc --print sysroot)"
+# Copy the library sources of Kani's toolchain. Ignore an inherited `RUSTUP_TOOLCHAIN`, as the
+# `verify-std` call below does, so that this is the toolchain of `rust-toolchain.toml`.
+SYSROOT="$(cd "${KANI_DIR}" && env -u RUSTUP_TOOLCHAIN rustc --print sysroot)"
 cp -r "${SYSROOT}/lib/rustlib/src/rust/library" "${WORK_DIR}/library"
 
 cat >> "${WORK_DIR}/library/core/src/lib.rs" << 'EOF'
