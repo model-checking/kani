@@ -17,8 +17,9 @@ use rustc_public::CrateDef;
 use rustc_public::abi::ValueRepr;
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{
-    AggregateKind, BasicBlock, BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place,
-    Rvalue, SwitchTargets, Terminator, TerminatorKind, VarDebugInfoContents, WithRetag,
+    AggregateKind, BasicBlock, BasicBlockIdx, BinOp, Body, CastKind, ConstOperand, Mutability,
+    Operand, Place, Rvalue, SwitchTargets, Terminator, TerminatorKind, VarDebugInfoContents,
+    WithRetag,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
@@ -397,7 +398,7 @@ pub struct FunctionWithContractPass {
     /// The check that fails verification when the harness starts a second check of the
     /// function under contract verification, or a check that the instrumentation does not
     /// enforce.
-    second_check: Option<CheckType>,
+    contract_instance_check: Option<CheckType>,
     /// Cache of the IsEnforcedContractInstanceHook function, which tells whether its caller is
     /// the instance whose frame the instrumentation enforces.
     is_enforced_fn: Option<FnDef>,
@@ -551,7 +552,9 @@ impl FunctionWithContractPass {
                 unsupported_check: Some(CheckType::new_unsupported_check_assert_assume_false(
                     queries,
                 )),
-                second_check: Some(CheckType::new_safety_check_assert_no_assume(queries)),
+                contract_instance_check: Some(CheckType::new_safety_check_assert_no_assume(
+                    queries,
+                )),
                 is_enforced_fn: queries
                     .kani_functions()
                     .get(&KaniHook::IsEnforcedContractInstance.into())
@@ -879,121 +882,37 @@ impl FunctionWithContractPass {
         let mut new_body = MutableBody::from(body);
         let (mut mode_call, ret, target) = find_mode_call(tcx, &new_body);
         let span = mode_call.span(new_body.blocks());
-        // Whether this is the instance whose frame the instrumentation enforces, which Kani only
-        // knows when it generates the code.
-        let enforced = new_body.new_local(Ty::bool_ty(), span, Mutability::Not);
-        let is_enforced =
-            Instance::resolve(self.is_enforced_fn.unwrap(), &GenericArgs(vec![])).unwrap();
-        new_body.insert_call(
-            &is_enforced,
-            &mut mode_call,
-            InsertPosition::Before,
-            vec![],
-            Place::from(enforced),
-        );
-        let args = vec![
-            new_body.new_uint_operand(id as _, UintTy::Usize, span),
-            new_body.new_uint_operand(reentry as _, UintTy::U8, span),
-            new_body.new_uint_operand(nested as _, UintTy::U8, span),
-            Operand::Move(Place::from(enforced)),
-        ];
-        let check_mode =
-            Instance::resolve(self.contract_check_mode_fn.unwrap(), &GenericArgs(vec![])).unwrap();
-        new_body.insert_call(
-            &check_mode,
-            &mut mode_call,
-            InsertPosition::Before,
-            args,
-            ret.clone(),
-        );
-        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, instance.def.def_id()));
-        let goto_target = |new_body: &mut MutableBody| {
-            new_body.push_raw_bb(BasicBlock {
-                statements: vec![],
-                terminator: Terminator {
-                    kind: TerminatorKind::Goto { target },
-                    source_info: synthetic_source_info(span),
-                },
-            })
-        };
+        self.insert_check_mode_call(&mut new_body, &mut mode_call, &ret, id, reentry, nested);
 
-        // A check that the instrumentation does not enforce fails, and then runs as a check.
-        let failing_check = |new_body: &mut MutableBody, mode: ContractMode, msg: &str| {
-            let failing_bb = goto_target(new_body);
-            let mut failing = SourceInstruction::Terminator { bb: failing_bb };
-            let simple_check =
-                new_body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
-            new_body.assign_to(
-                ret.clone(),
-                Rvalue::Use(simple_check, WithRetag::No),
-                &mut failing,
-                InsertPosition::Before,
-            );
-            let fail = new_body.insert_assignment(
-                Rvalue::Use(
-                    Operand::Constant(ConstOperand {
-                        span,
-                        user_ty: None,
-                        const_: MirConst::from_bool(false),
-                    }),
-                    WithRetag::No,
-                ),
-                &mut failing,
-                InsertPosition::Before,
-            );
-            new_body.insert_check(
-                self.second_check.as_ref().unwrap(),
-                &mut failing,
-                InsertPosition::Before,
-                Some(fail),
-                msg,
-            );
-            (mode as u128, failing_bb)
-        };
+        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, instance.def.def_id()));
         let instance_name = instance.trimmed_name();
         let mut branches = vec![
-            failing_check(
-                &mut new_body,
-                ContractMode::SecondCheck,
-                &format!(
-                    "The harness calls `{fn_name}` again after the contract check of an earlier \
-                     call ended, directly or through a function pointer or a trait object. Kani \
-                     checks the contract of only one call to `{fn_name}` per harness, and it may \
-                     not check the `modifies` clause of another call"
+            (
+                ContractMode::SecondCheck as u128,
+                self.failing_check_block(
+                    &mut new_body,
+                    &ret,
+                    target,
+                    span,
+                    &second_check_msg(&fn_name),
                 ),
             ),
-            failing_check(
-                &mut new_body,
-                ContractMode::UnenforcedCheck,
-                &format!(
-                    "The harness starts the contract check of `{instance_name}`, but Kani enforces the \
-                     `modifies` clause of another instance of `{fn_name}` in this harness. Kani \
-                     picks that instance on the call graph of the harness, before it knows which \
-                     instance the harness checks: the nearest one, counting every call or \
-                     reference, also in code that does not run. The call graph can also miss a \
-                     call, for example through an `extern` declaration of a Rust function. Check \
-                     `{instance_name}` in a harness that does not mention any other instance of \
-                     `{fn_name}`"
+            (
+                ContractMode::UnenforcedCheck as u128,
+                self.failing_check_block(
+                    &mut new_body,
+                    &ret,
+                    target,
+                    span,
+                    &unenforced_check_msg(&instance_name, &fn_name),
                 ),
             ),
         ];
-
         if reentry == ContractMode::UndetectedRecursion {
-            let undetected_bb = goto_target(&mut new_body);
-            let msg = format!(
-                "Kani could not detect at compile time that `{fn_name}` is recursive, so it \
-                 cannot check the contract of `{fn_name}` by induction. A recursion that Kani \
-                 does not detect at compile time, such as a call through a function pointer or a \
-                 trait object created outside of `{fn_name}`, is not currently supported by Kani"
-            );
-            new_body.insert_check(
-                self.unsupported_check.as_ref().unwrap(),
-                &mut SourceInstruction::Terminator { bb: undetected_bb },
-                InsertPosition::Before,
-                None,
-                &msg,
-            );
-            branches.push((ContractMode::UndetectedRecursion as u128, undetected_bb));
+            branches.push((
+                ContractMode::UndetectedRecursion as u128,
+                self.undetected_recursion_block(&mut new_body, target, span, &fn_name),
+            ));
         }
         let kind = TerminatorKind::SwitchInt {
             discr: Operand::Copy(ret),
@@ -1004,6 +923,103 @@ impl FunctionWithContractPass {
             Terminator { kind, source_info: synthetic_source_info(span) },
         );
         new_body.into()
+    }
+
+    /// Insert, before `mode_call`, the call to `is_enforced_contract_instance` and the call
+    /// `ret = contract_check_mode(id, reentry, nested, enforced)`.
+    fn insert_check_mode_call(
+        &self,
+        body: &mut MutableBody,
+        mode_call: &mut SourceInstruction,
+        ret: &Place,
+        id: usize,
+        reentry: ContractMode,
+        nested: ContractMode,
+    ) {
+        let span = mode_call.span(body.blocks());
+        // Whether this is the instance whose frame the instrumentation enforces, which Kani only
+        // knows when it generates the code.
+        let enforced = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+        let is_enforced =
+            Instance::resolve(self.is_enforced_fn.unwrap(), &GenericArgs(vec![])).unwrap();
+        body.insert_call(
+            &is_enforced,
+            mode_call,
+            InsertPosition::Before,
+            vec![],
+            Place::from(enforced),
+        );
+        let args = vec![
+            body.new_uint_operand(id as _, UintTy::Usize, span),
+            body.new_uint_operand(reentry as _, UintTy::U8, span),
+            body.new_uint_operand(nested as _, UintTy::U8, span),
+            Operand::Move(Place::from(enforced)),
+        ];
+        let check_mode =
+            Instance::resolve(self.contract_check_mode_fn.unwrap(), &GenericArgs(vec![])).unwrap();
+        body.insert_call(&check_mode, mode_call, InsertPosition::Before, args, ret.clone());
+    }
+
+    /// A block that fails the contract instance check with `msg`, sets `ret` to `SIMPLE_CHECK`,
+    /// and jumps to `target`: a check that the instrumentation does not enforce fails, and then
+    /// runs as a check.
+    fn failing_check_block(
+        &self,
+        body: &mut MutableBody,
+        ret: &Place,
+        target: BasicBlockIdx,
+        span: Span,
+        msg: &str,
+    ) -> BasicBlockIdx {
+        let failing_bb = goto_block(body, target, span);
+        let mut failing = SourceInstruction::Terminator { bb: failing_bb };
+        let simple_check = body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
+        body.assign_to(
+            ret.clone(),
+            Rvalue::Use(simple_check, WithRetag::No),
+            &mut failing,
+            InsertPosition::Before,
+        );
+        let fail = body.insert_assignment(
+            Rvalue::Use(
+                Operand::Constant(ConstOperand {
+                    span,
+                    user_ty: None,
+                    const_: MirConst::from_bool(false),
+                }),
+                WithRetag::No,
+            ),
+            &mut failing,
+            InsertPosition::Before,
+        );
+        body.insert_check(
+            self.contract_instance_check.as_ref().unwrap(),
+            &mut failing,
+            InsertPosition::Before,
+            Some(fail),
+            msg,
+        );
+        failing_bb
+    }
+
+    /// A block that fails an unsupported-construct check for a recursion of `fn_name` that Kani
+    /// did not detect at compile time, and then jumps to `target`.
+    fn undetected_recursion_block(
+        &self,
+        body: &mut MutableBody,
+        target: BasicBlockIdx,
+        span: Span,
+        fn_name: &str,
+    ) -> BasicBlockIdx {
+        let undetected_bb = goto_block(body, target, span);
+        body.insert_check(
+            self.unsupported_check.as_ref().unwrap(),
+            &mut SourceInstruction::Terminator { bb: undetected_bb },
+            InsertPosition::Before,
+            None,
+            &undetected_recursion_msg(fn_name),
+        );
+        undetected_bb
     }
 
     /// Detect the `stub_verified` / `Arbitrary` cycle described in
@@ -1140,6 +1156,55 @@ impl FunctionWithContractPass {
             self.unused_closures.insert(assert_closure);
         }
     }
+}
+
+/// An empty block that jumps to `target`.
+fn goto_block(body: &mut MutableBody, target: BasicBlockIdx, span: Span) -> BasicBlockIdx {
+    body.push_raw_bb(BasicBlock {
+        statements: vec![],
+        terminator: Terminator {
+            kind: TerminatorKind::Goto { target },
+            source_info: synthetic_source_info(span),
+        },
+    })
+}
+
+/// The message of the check that fails when the harness starts a second contract check of
+/// `fn_name` ([ContractMode::SecondCheck]).
+fn second_check_msg(fn_name: &str) -> String {
+    format!(
+        "The harness calls `{fn_name}` again after the contract check of an earlier call ended, \
+         directly or through a function pointer or a trait object. Kani checks the contract of \
+         only one call to `{fn_name}` per harness, and it may not check the `modifies` clause of \
+         another call"
+    )
+}
+
+/// The message of the check that fails when the first contract check of the harness starts on
+/// `instance`, which is not the instance of `fn_name` whose frame Kani enforces
+/// ([ContractMode::UnenforcedCheck]).
+fn unenforced_check_msg(instance: &str, fn_name: &str) -> String {
+    format!(
+        "The harness starts the contract check of `{instance}`, but Kani enforces the `modifies` \
+         clause of another instance of `{fn_name}` in this harness. Kani picks that instance on \
+         the call graph of the harness, before it knows which instance the harness checks: the \
+         nearest one, counting every call or reference, also in code that does not run. The call \
+         graph can also miss a call, for example through an `extern` declaration of a Rust \
+         function. Check `{instance}` in a harness that does not mention any other instance of \
+         `{fn_name}`"
+    )
+}
+
+/// The message of the unsupported-construct check that fails when `fn_name` re-enters itself
+/// through a recursion that Kani did not detect at compile time
+/// ([ContractMode::UndetectedRecursion]).
+fn undetected_recursion_msg(fn_name: &str) -> String {
+    format!(
+        "Kani could not detect at compile time that `{fn_name}` is recursive, so it cannot check \
+         the contract of `{fn_name}` by induction. A recursion that Kani does not detect at \
+         compile time, such as a call through a function pointer or a trait object created \
+         outside of `{fn_name}`, is not currently supported by Kani"
+    )
 }
 
 /// Enumeration that store the value of which implementation should be selected.
