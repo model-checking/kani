@@ -31,9 +31,18 @@ impl GotocCtx<'_, '_> {
                     else {
                         return None;
                     };
-                    (KaniAttributes::for_def_id(self.tcx, def.def_id()).fn_marker()
-                        == Some(rustc_span::Symbol::intern("kani_register_loop_contract")))
-                    .then_some(*target)
+                    KaniAttributes::for_def_id(self.tcx, def.def_id())
+                        .fn_marker()
+                        .is_some_and(|m| {
+                            matches!(
+                                m.as_str(),
+                                "kani_register_loop_contract"
+                                    | "RunCalleeLoopContract0Model"
+                                    | "RunCalleeLoopContract1Model"
+                                    | "RunCalleeLoopContract2Model"
+                            )
+                        })
+                        .then_some(*target)
                 }
                 _ => None,
             })
