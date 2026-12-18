@@ -43,7 +43,7 @@ Standard Harnesses (#[kani::proof]):
 The "Contracts" table shows functions that have contract attributes (`#[requires]`, `#[ensures]`, or `modifies`), and which harnesses exist for those functions.
 The "Standard Harnesses" table lists all of the `#[kani::proof]` harnesses found.
 
-The `markdown` and `json` options write the same information to Markdown or JSON files, respectively. `cargo kani list` writes `kani-list.md` or `kani-list.json` to `<target-dir>/kani/`, where `<target-dir>` is the cargo target directory, usually `target`. `kani list` writes them to the current directory.
+The `markdown` and `json` options write the same information to Markdown or JSON files, respectively. `cargo kani list` writes `kani-list.md` or `kani-list.json` to `<target-dir>/kani/`, where `<target-dir>` is the cargo target directory, usually `target`. `kani list --std` writes them to `<target-dir>/kani/`, where `<target-dir>` is the directory given by `--target-dir`, or `target` in the current directory. `kani list` without `--std` writes them to the current directory.
 
 For `--std`, ensure that the provided path points to a local copy of the standard library, e.g. `kani list --std rust/library`. (Compiling the standard library [works differently](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std) than compiling a normal Rust project, hence the separate option).
 

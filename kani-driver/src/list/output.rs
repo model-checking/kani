@@ -28,13 +28,15 @@ const OUTPUT_FILENAME: &str = "kani-list";
 
 /// The directory for `kani-list.md` or `kani-list.json` when `--output` is not given.
 /// Cargo projects use Kani's folder in the cargo target directory, the same folder the build uses.
-/// Standalone and `--std` projects have no cargo target directory and use the current directory.
+/// `--std` projects, the only ones with neither cargo metadata nor an input file, use Kani's
+/// folder in their build directory. Standalone projects use the current directory.
 pub fn default_list_dir(project: &Project, target_dir: Option<&Path>) -> PathBuf {
-    match &project.cargo_metadata {
-        Some(cargo_metadata) => target_dir
+    match (&project.cargo_metadata, &project.input) {
+        (Some(cargo_metadata), _) => target_dir
             .map_or_else(|| cargo_metadata.target_directory.clone().into(), Path::to_path_buf)
             .join("kani"),
-        None => PathBuf::from("."),
+        (None, None) => project.outdir.join("kani"),
+        (None, Some(_)) => PathBuf::from("."),
     }
 }
 
@@ -257,7 +259,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_list_dir_is_current_dir_without_cargo() {
-        assert_eq!(default_list_dir(&Project::default(), None), PathBuf::from("."));
+    fn default_list_dir_is_current_dir_for_standalone() {
+        let mut project = Project::default();
+        project.input = Some(PathBuf::from("harness.rs"));
+        assert_eq!(default_list_dir(&project, None), PathBuf::from("."));
+    }
+
+    #[test]
+    fn default_list_dir_is_build_dir_for_std() {
+        let mut project = Project::default();
+        project.outdir = PathBuf::from("/work/target");
+        assert_eq!(default_list_dir(&project, None), PathBuf::from("/work/target/kani"));
     }
 }

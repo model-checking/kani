@@ -24,7 +24,7 @@ use rustc_public::mir::{
     TerminatorKind, VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
-use rustc_public::ty::{FnDef, GenericArgKind, MirConst, RigidTy, TyKind, UintTy};
+use rustc_public::ty::{FnDef, GenericArgKind, MirConst, RigidTy, UintTy};
 use rustc_span::Symbol;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
@@ -1703,25 +1703,29 @@ impl LoopContractPass {
                     );
                 }
                 let GenericArgKind::Type(arg_ty) = genarg.0[0] else { return false };
-                let TyKind::RigidTy(RigidTy::Closure(_, genarg)) = arg_ty.kind() else {
-                    return false;
+                // The generic args of the closure of the invariant are the generic args of the
+                // function that contains the loop, followed by the closure kind, the closure
+                // signature as a function pointer and the tuple of the captures (see `ClosureArgs`
+                // in rustc). Take the captures from the rustc internal type: the generic args of
+                // the function may be function pointers too.
+                let rustc_middle::ty::TyKind::Closure(_, closure_args) =
+                    rustc_internal::internal(tcx, arg_ty).kind()
+                else {
+                    unreachable!(
+                        "The loop invariant register function expects a closure. \
+                        Please report github.com/model-checking/kani/issues/new?template=bug_report.md"
+                    );
                 };
-                // We look for the args' types of the kani_register_loop_contract function
-                // They are always stored in a tuple, which is next to the FnPtr generic args of kani_registered_loop_contract fn
-                // All the generic args before the FnPtr are from the outer function
-                let mut fnptrpos = 0;
-                for (i, arg) in genarg.0.iter().enumerate() {
-                    if let GenericArgKind::Type(arg_ty) = arg
-                        && let TyKind::RigidTy(RigidTy::FnPtr(_)) = arg_ty.kind()
-                    {
-                        fnptrpos = i;
-                        break;
-                    }
-                }
-                let GenericArgKind::Type(arg_ty) = genarg.0[fnptrpos + 1] else { return false };
-                let TyKind::RigidTy(RigidTy::Tuple(args)) = arg_ty.kind() else { return false };
+                let rustc_middle::ty::TyKind::Tuple(captures) =
+                    closure_args.as_closure().tupled_upvars_ty().kind()
+                else {
+                    unreachable!(
+                        "The loop invariant closure captures must be a tuple. \
+                        Please report github.com/model-checking/kani/issues/new?template=bug_report.md"
+                    );
+                };
                 // Check if the invariant involves any local variable
-                if !args.is_empty() {
+                if !captures.is_empty() {
                     let ori_condition_bb_idx =
                         new_body.blocks()[terminator_target.unwrap()].terminator.successors()[1];
                     self.make_invariant_closure_alive(new_body, ori_condition_bb_idx);

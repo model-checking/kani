@@ -114,6 +114,7 @@ const KANI_REQUIRED_RUSTC_ARGS: &[&str] = &[
     "-Zmir-enable-passes=-RemoveStorageMarkers",
     "--cfg=kani",
     "--check-cfg=cfg(kani)",
+    "--check-cfg=cfg(kani_print_formatting)",
     "-Zthreads=1",
 ];
 

@@ -1,0 +1,4 @@
+Status: FAILURE\
+- Description: "Kani currently doesn't support checking memory initialization for pointers to `{gen block@
+
+Verification failed for - gen_block_next
