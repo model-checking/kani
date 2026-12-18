@@ -16,7 +16,10 @@ use crate::{
             },
         },
     },
-    kani_middle::{nonnull_pointee, points_to::resolve_call},
+    kani_middle::{
+        nonnull_pointee,
+        points_to::{resolve_callee, unsupported_call_reason},
+    },
 };
 use rustc_middle::ty::TyCtxt;
 use rustc_public::{CrateDefType, rustc_internal};
@@ -43,6 +46,13 @@ pub struct CheckUninitVisitor<'tcx> {
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
     current_target: InitRelevantInstruction,
+    /// While visiting the place `P` of `&raw const P` or `&raw mut P`: the index in `P`'s
+    /// projection from which on its elements only compute an address, which is the index of its
+    /// last dereference, or 0 if it has none. Taking the address of `P` reads none of the memory
+    /// that these elements reach, so `visit_place` must not check it. A dereference before the
+    /// last one, as in `&raw const (*(*pp).f)`, reads the pointer it goes through, and that read
+    /// is still checked.
+    address_only_from: Option<usize>,
 }
 
 impl TargetFinder for CheckUninitVisitor<'_> {
@@ -108,6 +118,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
             locals: vec![],
             box_pointers: HashSet::new(),
             targets: vec![],
+            address_only_from: None,
             current_target: InitRelevantInstruction {
                 source: SourceInstruction::Statement { idx: 0, bb: 0 },
                 before_instruction: vec![],
@@ -118,6 +129,34 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
 
     fn push_target(&mut self, source_op: MemoryInitOp) {
         self.current_target.push_operation(source_op);
+    }
+
+    /// Whether the projection element at `idx` of the place being visited only computes an address
+    /// (see `address_only_from`).
+    fn is_address_only(&self, idx: usize) -> bool {
+        self.address_only_from.is_some_and(|from| idx >= from)
+    }
+
+    /// Whether the last dereference in `place` goes through a raw pointer that is not read out of
+    /// a `Box`, as in `(*p).f` for `p: *const S`: the address of `place` then lies in memory whose
+    /// initialization is already tracked.
+    fn is_address_through_raw_ptr(&self, place: &Place) -> bool {
+        let Some(idx) = place.projection.iter().rposition(|elem| *elem == ProjectionElem::Deref)
+        else {
+            return false;
+        };
+        let ptr = Place { local: place.local, projection: place.projection[..idx].to_vec() };
+        let ptr_ty = ptr.ty(&self.locals).unwrap();
+        ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) && !self.is_inside_box(&ptr)
+    }
+
+    /// Whether `place` is a union or lies in one, as `u.b` does: the state of a union's bytes is
+    /// tracked, so marking memory in it initialized would overwrite that state.
+    fn is_in_union(&self, place: &Place) -> bool {
+        (0..=place.projection.len()).any(|len| {
+            let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
+            prefix.ty(&self.locals).unwrap().kind().is_union()
+        })
     }
 
     /// Whether `place` is a pointer read out of a `Box`: a field of a `Box`, or a local that only
@@ -144,7 +183,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
                 return None;
             };
             // The callee's parameters after the ordinary arguments are the tuple's fields.
-            let body = callee.body()?;
+            let body = crate::kani_middle::checked_body(self.tcx, *callee)?;
             let params: Vec<Ty> = body.arg_locals().iter().map(|local| local.ty).collect();
             let rest = params.get(args.len() - 1..)?;
             (body.spread_arg().is_none() && rest == fields.as_slice())
@@ -270,14 +309,19 @@ impl CheckUninitVisitor<'_> {
                 AggregateKind::Adt(adt_def, _, _, _, None) if adt_def.kind() == AdtKind::Struct => {
                     ProjectionElem::Field(idx, operand_ty)
                 }
-                AggregateKind::Tuple => ProjectionElem::Field(idx, operand_ty),
+                // The operands of a closure are its captured variables, which are its fields in
+                // the same order.
+                AggregateKind::Tuple | AggregateKind::Closure(..) => {
+                    ProjectionElem::Field(idx, operand_ty)
+                }
                 AggregateKind::Array(_) => ProjectionElem::ConstantIndex {
                     offset: idx as u64,
                     min_length: num_operands,
                     from_end: false,
                 },
-                // Enum variants and closures keep their union bytes uninitialized, which can
-                // only cause false alarms.
+                // Enum variants keep their union bytes uninitialized, which can only cause false
+                // alarms: the layout of an enum has the union bytes of its first variant only.
+                // Coroutines do not get here, since their layout is not supported.
                 _ => continue,
             };
             let mut field = place.clone();
@@ -458,8 +502,9 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                                 value: false,
                                 position: InsertPosition::Before,
                             });
-                            // A struct, tuple or array built from values that contain unions,
-                            // e.g. `S { u }`: each such field takes the state of its operand.
+                            // A struct, tuple, array or closure built from values that contain
+                            // unions, e.g. `S { u }` or `move || u`: each such field takes the
+                            // state of its operand.
                             if let Rvalue::Aggregate(kind, operands) = rvalue {
                                 self.assign_union_fields(place, kind, operands);
                             }
@@ -502,8 +547,13 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                     }
                 }
                 // Check whether Rvalue creates a new initialized pointer previously not captured inside shadow memory.
+                // `&raw const (*p).f` for a raw pointer `p` creates no such pointer: the memory
+                // behind `p` is tracked already, and marking it initialized would hide reads of
+                // uninitialized memory through the new pointer.
                 if place.ty(&self.locals).unwrap().kind().is_raw_ptr()
-                    && let Rvalue::AddressOf(..) = rvalue
+                    && let Rvalue::AddressOf(_, borrowed) = rvalue
+                    && !self.is_address_through_raw_ptr(borrowed)
+                    && !self.is_in_union(borrowed)
                 {
                     self.push_target(MemoryInitOp::Set {
                         operand: Operand::Copy(place.clone()),
@@ -608,7 +658,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
         match &term.kind {
             TerminatorKind::Call { func, args, destination, .. } => 'call: {
                 self.super_terminator(term, location);
-                let instance = match try_resolve_instance(self.tcx, &self.locals, func) {
+                let instance = match resolve_callee(self.tcx, func.ty(&self.locals).unwrap()) {
                     Ok(instance) => instance,
                     Err(reason) => {
                         self.push_target(MemoryInitOp::Unsupported { reason });
@@ -849,7 +899,10 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             match elem {
                 ProjectionElem::Deref => {
                     let ptr_ty = intermediate_place.ty(&self.locals).unwrap();
-                    if ptr_ty.kind().is_raw_ptr() && !points_to_trait_object(ptr_ty) {
+                    if ptr_ty.kind().is_raw_ptr()
+                        && !points_to_trait_object(ptr_ty)
+                        && !self.is_address_only(idx)
+                    {
                         self.push_target(MemoryInitOp::Check {
                             operand: Operand::Copy(intermediate_place.clone()),
                         });
@@ -861,6 +914,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 ProjectionElem::Field(_, _) => {
                     if intermediate_place.ty(&self.locals).unwrap().kind().is_union()
                         && !ptx.is_mutating()
+                        && !self.is_address_only(idx)
                     {
                         // Accessing a place inside the union, need to check if it is initialized.
                         // This works the same through a pointer (`(*ptr).field`): the check is on
@@ -1031,7 +1085,19 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                 _ => {}
             }
         };
-        self.super_rvalue(rvalue, location);
+        if let Rvalue::AddressOf(_, place) = rvalue {
+            self.address_only_from = Some(
+                place
+                    .projection
+                    .iter()
+                    .rposition(|elem| *elem == ProjectionElem::Deref)
+                    .unwrap_or(0),
+            );
+            self.super_rvalue(rvalue, location);
+            self.address_only_from = None;
+        } else {
+            self.super_rvalue(rvalue, location);
+        }
     }
 }
 
@@ -1221,15 +1287,6 @@ fn try_remove_topmost_deref(place: &Place) -> Option<Place> {
     }
 }
 
-/// Resolve a call operand and discard the checked body.
-fn try_resolve_instance(
-    tcx: TyCtxt,
-    locals: &[LocalDecl],
-    func: &Operand,
-) -> Result<Instance, String> {
-    resolve_call(tcx, func.ty(locals).unwrap()).map(|(instance, _)| instance)
-}
-
 /// Check for unions or unclassified types in a shim's by-value storage.
 /// Follow aggregate fields and captures; stop at pointers and references.
 fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
@@ -1266,12 +1323,6 @@ fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
         }
     }
     inspect(tcx, rustc_internal::internal(tcx, ty), &mut HashSet::new())
-}
-
-fn unsupported_call_reason(kind: &str) -> String {
-    format!(
-        "Kani does not support memory initialization checks across {kind}. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
-    )
 }
 
 /// The pointer argument of an allocation shim, as a raw pointer.

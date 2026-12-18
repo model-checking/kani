@@ -1,0 +1,13 @@
+>.loop_invariant_base.1\
+	 - Status: SUCCESS\
+	 - Description: "Check invariant before entry for loop countup::<u64,
+
+>.loop_invariant_step.1\
+	 - Status: SUCCESS\
+	 - Description: "Check invariant after step for loop countup::<u64,
+
+>.loop_decreases.1\
+	 - Status: FAILURE\
+	 - Description: "Check variant decreases after step for loop countup::<u64,
+
+VERIFICATION:- FAILED
