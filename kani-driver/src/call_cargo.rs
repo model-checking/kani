@@ -241,8 +241,6 @@ crate-type = ["lib"]
                     .pass_rustc_args(&rustc_args, PassTo::AllCrates)
                     .pass_rustc_args(&self.kani_rustc_local_flags(), PassTo::OnlyLocalCrate)
                     .pass_rustc_arg(encode_as_rustc_arg(&kani_pkg_args), PassTo::OnlyLocalCrate)
-                    // This is only required for stable but is a no-op for nightly channels
-                    .env("RUSTC_BOOTSTRAP", "1")
                     .env("CARGO_TERM_PROGRESS_WHEN", "never");
 
                 match self.run_build_target(cmd, verification_target.target()) {
@@ -283,6 +281,10 @@ crate-type = ["lib"]
         // Use Kani's toolchain when running `cargo metadata`
         let cargo_path = get_cargo_path().unwrap();
         cmd.cargo_path(cargo_path);
+        // `cargo metadata` doesn't go through `setup_cargo_command_inner`. On beta and stable, cargo
+        // rejects a manifest that uses an unstable cargo feature (`cargo-features = [...]`) unless
+        // `RUSTC_BOOTSTRAP=1` is set. The other cargo commands get it in `setup_cargo_command_inner`.
+        cmd.env("RUSTC_BOOTSTRAP", "1");
 
         // restrict metadata command to host platform. References:
         // https://github.com/rust-lang/rust-analyzer/issues/6908
