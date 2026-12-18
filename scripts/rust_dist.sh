@@ -24,11 +24,30 @@ rust_manifest_url() {
   esac
 }
 
-# Print the manifest of channel $1, or fail if it was not published.
+# Print the manifest of channel $1. Return 2 if it was not published (HTTP 404), and 1 on any
+# other failure (a timeout, a server error, ...), so that callers can tell an unpublished toolchain
+# from a failed download. Transient failures are retried first.
 rust_manifest() {
-  local url
+  local url file status
   url=$(rust_manifest_url "$1") || return 1
-  curl --proto '=https' --tlsv1.2 -sSf "$url" 2> /dev/null
+  file=$(mktemp)
+  if ! status=$(curl --proto '=https' --tlsv1.2 -sS --retry 3 --output "$file" \
+      --write-out '%{http_code}' "$url"); then
+    rm -f "$file"
+    echo "error: could not download $url" >&2
+    return 1
+  fi
+  case "$status" in
+    200) cat "$file" ;;
+    404) ;;
+    *) echo "error: $url returned HTTP $status" >&2 ;;
+  esac
+  rm -f "$file"
+  case "$status" in
+    200) return 0 ;;
+    404) return 2 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Print the value of key $2 in section $1 (e.g. `pkg.rust`, or `` for the top level) of the
@@ -43,10 +62,13 @@ rust_manifest_field() {
 
 # Print `<version> <date> <commit>` for channel $1, e.g. `1.103.0 2026-12-19 <hash>`, where the
 # version has no pre-release suffix and the date is the manifest's. Fail if the channel was not
-# published.
+# published or its manifest could not be read.
 rust_channel_info() {
   local manifest version date commit
-  manifest=$(rust_manifest "$1") || return 1
+  if ! manifest=$(rust_manifest "$1"); then
+    echo "error: no manifest for $1" >&2
+    return 1
+  fi
   version=$(echo "$manifest" | rust_manifest_field pkg.rust version)
   date=$(echo "$manifest" | rust_manifest_field "" date)
   commit=$(echo "$manifest" | rust_manifest_field pkg.rust git_commit_hash)

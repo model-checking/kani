@@ -44,12 +44,21 @@ current_channel=$(sed -n 's/^channel *= *"\(.*\)".*/\1/p' rust-toolchain.toml)
 
 # Print `<channel> <commit>` for the first published `$1`-YYYY-MM-DD toolchain (`nightly` or
 # `beta`) after date $2 and up to date $3, whose version is $4 and which has all the components
-# Kani needs. Print nothing if there is none.
+# Kani needs. Print nothing if there is none. Dates without a toolchain (HTTP 404) are skipped; any
+# other download failure makes it fail, so that a transient error never skips a published
+# toolchain.
 first_toolchain_after() {
-  local kind=$1 date=$2 last=$3 target=$4 manifest version hash missing
+  local kind=$1 date=$2 last=$3 target=$4 manifest version hash missing status
   while [[ "$date" < "$last" ]]; do
     date=$(date --date "$date + 1 day" +%Y-%m-%d)
-    manifest=$(rust_manifest "$kind-$date") || continue
+    status=0
+    manifest=$(rust_manifest "$kind-$date") || status=$?
+    if [[ $status -eq 2 ]]; then
+      continue
+    elif [[ $status -ne 0 ]]; then
+      echo "error: could not read the manifest of $kind-$date" >&2
+      return 1
+    fi
     version=$(echo "$manifest" | rust_manifest_field pkg.rust version)
     version=${version%% *}
     version=${version%%-*}
@@ -68,23 +77,35 @@ first_toolchain_after() {
   done
 }
 
+# Stop the run (and fail the workflow step) if a manifest could not be read: retrying the next day
+# is safer than skipping a toolchain or moving to the betas too early.
+abort_update() {
+  echo "error: $1; stopping without an upgrade" >&2
+  exit 1
+}
+
 next=""
 case "$current_channel" in
   nightly-????-??-??)
-    read -r current_version current_date current_hash < <(rust_channel_info "$current_channel")
+    info=$(rust_channel_info "$current_channel") || abort_update "no manifest for $current_channel"
+    read -r current_version current_date current_hash <<< "$info"
     last=$nightly_cap
     if [[ "$today" < "$last" ]]; then
       last=$today
     fi
-    next=$(first_toolchain_after nightly "$current_date" "$last" "$current_version")
+    next=$(first_toolchain_after nightly "$current_date" "$last" "$current_version") \
+      || abort_update "a nightly manifest could not be read"
     if [[ -z "$next" && ! "$today" < "$nightly_cap" ]]; then
       # No nightly left before the cap: continue with the betas of the same release.
-      next=$(first_toolchain_after beta "$nightly_cap" "$today" "$current_version")
+      next=$(first_toolchain_after beta "$nightly_cap" "$today" "$current_version") \
+        || abort_update "a beta manifest could not be read"
     fi
     ;;
   beta-????-??-??)
-    read -r current_version current_date current_hash < <(rust_channel_info "$current_channel")
-    next=$(first_toolchain_after beta "$current_date" "$today" "$current_version")
+    info=$(rust_channel_info "$current_channel") || abort_update "no manifest for $current_channel"
+    read -r current_version current_date current_hash <<< "$info"
+    next=$(first_toolchain_after beta "$current_date" "$today" "$current_version") \
+      || abort_update "a beta manifest could not be read"
     ;;
   *)
     echo "Skip update: the toolchain is $current_channel, not a nightly or a beta"
