@@ -152,6 +152,13 @@ value, after its first 16 pointers, inside a slice or trait object passed by val
 argument pointers of a call; and a transmute whose source holds references or `Box`es that the
 checks cannot match with the destination's pointers.
 
+Two rules make calls cheaper, without footprint contracts. A reference made only to be passed to
+a call, of exactly the type of the callee's parameter, takes the tag of the pointer it is made
+through, since the callee's entry retag creates the protected child from it. And a function that
+only reads (nothing it runs writes, frees or exposes memory or runs code the checks cannot see,
+and its result holds no pointer) keeps only the read of its entry retags, with no protector. Both
+allow and forbid the same accesses as the retags they replace.
+
 **Tags of pointers in memory** (*shadow tags*). When a pointer is stored in memory, its tag is
 stored in CBMC's shadow memory, and it is read back when the pointer is loaded. Other writes
 forget the tags in the words they overwrite, and the memory intrinsics, which copy bytes without
@@ -201,7 +208,7 @@ shortcut is off where a panic need not be a failure, or where bodies are replace
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's functions are plain Rust in
 macros that a Verus crate (`library/kani_core/verus`) also expands, so the proof is about the code
-Kani compiles. Verus 0.2026.10.04 verifies 3082 obligations with no errors, and 3101 with
+Kani compiles. Verus 0.2026.10.04 verifies 3151 obligations with no errors, and 3170 with
 `--cfg watched_annot`, which adds the completeness theorems for the mask code's own runs; both
 counts include the stub soundness proof of footprint contracts (below), and nothing is assumed or
 admitted. The specification is Tree Borrows' semantics at one location, transcribed from Miri: the
@@ -242,7 +249,9 @@ and a scan of the functions it calls:
 - the slots that are ancestors of every tag it writes through stay valid if they were: only a
   foreign write disables a tag;
 - a slot that no write of the loop can be local to stays reserved if it was, or becomes disabled:
-  only a local write makes a tag active.
+  only a local write makes a tag active;
+- a protected slot that no access of the loop at the tracked byte can be local to keeps the
+  initialization it had where the loop starts: only a local access initializes a tag.
 
 A root counts only where its pointer may reach the tracked byte: a reference's at the bytes of its
 pointee, a raw pointer's there too if every use of it in the loop is an exact access inside its
@@ -261,7 +270,7 @@ written through too, since that code may load them and write through them.
 
 This refinement is what lets a loop write through a reborrow of `&mut x` and the code use `x`
 after the loop. The compiler's account is checked, not trusted: where each iteration ends, the
-instrumentation checks that the iteration kept these three facts, and fails as unsupported if it
+instrumentation checks that the iteration kept these facts, and fails as unsupported if it
 did not, so a wrong account costs precision, never soundness. A loop whose iterations can return
 to the head without that check fails as unsupported too.
 
@@ -287,12 +296,13 @@ one the head allows, and that Kani's check, as CBMC runs it, with each loop's fi
 before the arbitrary one, catches every violation of the program's unrolled run, for several and
 nested loops, any number of exposure slots, and pointers created from integers. It holds for any
 roots: the checks where each iteration ends decide what the head assumes from them, so the
-compiler's roots are not trusted. The theorems take as given, unproved, that the havoc can give
-the arbitrary iteration the values the unrolled run has at the head it stands for, that the head
-forgets the stored tags of every object the havoc may change, and that a loop's roots do not
-depend on the path: without exposure slots or with pointers created from integers, that the
-arbitrary iteration's roots agree with the first one's at the slots filled before the loop, and
-otherwise, that each head computes the same roots on every path of the check.
+compiler's roots are not trusted. It also shows that CBMC's havoc can give the arbitrary iteration
+the values of the unrolled run at every head, or else one of CBMC's checks of the loop's contract
+fails, which is a report too. The theorems take as given, unproved, a model of CBMC's encoding of
+loop contracts and of the program (the havoc changes only the write set, evaluating the invariant
+changes no value of the program, and loops do not allocate), that the havoc leaves Kani's own
+state and the roots' pointers as the first iteration left them, that the roots the code computes
+are the model's, and that the head forgets the stored tags of every object the havoc may change.
 
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
 harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
@@ -326,13 +336,14 @@ to a release that contains both:
   copies of it and of the functions it calls without the aliasing instrumentation; the program's
   own calls of those functions stay checked. A predicate that contains a loop stays unsupported,
   as it is without the checks.
-- The proc macros change in four places: the loop-invariant closure is marked, so the pass doesn't
-  instrument it; the guard around a contract clause ends with the clause; control flow that leaves
-  a clause (`?`, `return`, and `break` or `continue` out of it) is a compile error, also where a
-  macro expands to it, as in the open upstream fix
-  [#5324](https://github.com/model-checking/kani/pull/5324); and the recursion tracker of
-  `#[kani::recursion]` is out of reach of the function's body and clauses, where it used to shadow
-  a user static named `REENTRY`.
+- The proc macros change in three places: the loop-invariant closure is marked, so the pass
+  doesn't instrument it; the guard around a contract clause ends with the clause; and control flow
+  that leaves a clause (`?`, `return`, and `break` or `continue` out of it) is a compile error,
+  also where a macro expands to it, as in the open upstream fix
+  [#5324](https://github.com/model-checking/kani/pull/5324).
+- Function contracts detect recursion themselves, as the open upstream PR
+  [#5337](https://github.com/model-checking/kani/pull/5337) does, so `#[kani::recursion]` is
+  deprecated.
 - With the checks, a `kanitool` attribute that no expansion of Kani's macros wrote is a compile
   error, and a call of the contract-clause guard that the contract macros did not write fails as
   unsupported, so a harness cannot turn the checks off with Kani's own markers. Code that copies
@@ -367,24 +378,26 @@ The items are:
   (`same(src)`), or another kept pointer's tag (`same(ret...)`). The stub cannot create
   references, so a kept result is a raw pointer.
 
-**The proof.** `proof_for_contract` checks the body against the footprint for every borrow state
-of the caller at once. At the call, every tag stored in memory is forgotten and the monitor's
-state becomes that of the most general caller: each pointer argument gets any tag consistent with
-it, and the entry retags run as assumptions. The proof assumes that the footprint's accesses are
-allowed from that state. The body then runs with every check, and where it returns, every
-reference that existed at the call must have at least the permissions that the footprint's
-accesses leave it, and every kept pointer the tag its keep declares. The harness's own code after
-the call is checked where the call left the tracked byte alone, and fails as unsupported
-elsewhere.
+**The proof.** `proof_for_contract` checks the body against the footprint for every borrow state of
+the caller at once. At the call, every tag stored in memory is forgotten and the monitor's state
+becomes that of the most general caller: each pointer argument gets any tag consistent with it, and
+the entry retags run as assumptions. The proof assumes that the footprint's accesses are allowed
+from that state. The body then runs with every check, and where it returns, every reference that
+existed at the call must have at least the permissions that the footprint's accesses leave it, and
+every kept pointer the tag its keep declares. The harness's own code after the call is checked where
+the call left the tracked byte alone, and fails as unsupported elsewhere. The proof fails unless
+some execution of its harness runs this check, also in a harness that expects a panic.
 
-**The stub.** `stub_verified` replaces the body by a replay of the footprint's accesses against
-the caller's state, between the function's own entry retags and protector ends, and gives the
-kept pointers their tags. So a caller's undefined behavior at the call, or later through its
-arguments or the kept pointers, is reported. A call where the footprint writes memory that two
-unprotected pointer arguments reach fails as unsupported, unless the proof is a generated pointer
-harness (`#[kani::pointer_harness(N)]`) whose window covers the call: such a harness gives each
-pointer argument of the proof's call either the harness's own pointer or any place in one buffer
-of `N` bytes.
+**The stub.** `stub_verified` replaces the body by a replay of the footprint's accesses against the
+caller's state, between the function's own entry retags and protector ends, and gives the kept
+pointers their tags. So a caller's undefined behavior at the call, or later through its arguments or
+the kept pointers, is reported. A harness in which an execution reaches a stub's call and none
+returns from it fails too: the checks after the call would hold vacuously. For this failure, and for
+a proof that runs no check, no check fails: SARIF and the JSON export (`failure_reasons`) give the
+reason. A call where the footprint writes memory that two unprotected pointer arguments reach fails
+as unsupported, unless the proof is a generated pointer harness (`#[kani::pointer_harness(N)]`)
+whose window covers the call: such a harness gives each pointer argument of the proof's call either
+the harness's own pointer or any place in one buffer of `N` bytes.
 
 **The gate.** Each stub adds a check of its own class that fails, since footprint stubs are not
 proved sound for every footprint. A harness whose only failed checks are these is reported as
@@ -400,10 +413,11 @@ stub where code runs before its start. So in this version a harness that relies 
 stub is never VERIFIED: it is GATED, or it fails with the undefined behavior that the stub's
 replay finds.
 
-**Recursion.** The proof of a recursive function (`#[kani::recursion]`) checks one call of the
-body, with the footprint's stub at the inner calls, so it is reported as GATED. Mutual recursion,
-recursion through closures, recursive functions that keep pointers, and functions that call
-themselves without `#[kani::recursion]` fail as unsupported.
+**Recursion.** Kani detects recursion itself, also through other functions and closures. The proof
+of a recursive function's footprint checks one call of the body, with the footprint's stub at the
+inner calls, so it is reported as GATED. The proof of a recursive function that keeps or frees
+pointers fails as unsupported, and so does an inner call of another instance of a generic
+function.
 
 **Loops.** With footprints, a loop with a contract gives each pointer it carries from one iteration
 to the next any tag that the loop's head allows, instead of the unknown tag. Where the loop starts
@@ -440,7 +454,7 @@ proof's arguments. Its theorems about the proof's own harness, the call of the f
 harness's code after it, back the verdicts of footprint proofs in this version. Scripts that the
 tests run check, on Kani's source, where the verified functions are called. With both cfgs
 (`--cfg watched_annot --cfg fp_annot`) and the crate's patch that annotates the footprint model's
-functions, Verus verifies 3244 obligations. The theorem is for footprints whose items are accesses
+functions, Verus verifies 3313 obligations. The theorem is for footprints whose items are accesses
 through arguments, and does not cover yet:
 - keeps: proved for one kept new borrow, with the code around the verified keep functions checked
   by review only, and not for several kept pointers below one reference or for `same` keeps;
@@ -450,13 +464,13 @@ through arguments, and does not cover yet:
 - loops with contracts in the function's body, and the `kani::alias` predicates: the proof does
   not model CBMC's first iteration of such a loop.
 
-**What fails closed.** In a proof: calls through function pointers or `dyn`, drops of trait
-objects, exposures, deallocating memory that existed at the call and that no `frees` item names,
-keeping a pointer into memory the function allocated, and the proof's check at a call other than
-the harness's own call of the function, as in an automatic harness. In a proof or after a stub:
-accesses through pointers created from integers. At a stub: an instantiation of a generic
-function that no harness proves. A `frees` item of anything but a `Box` with the global allocator
-fails as unsupported too.
+**What fails closed.** In a proof: calls through function pointers or `dyn`, drops of trait objects,
+exposures, deallocating memory that existed at the call and that no `frees` item names, keeping a
+pointer into memory the function allocated, and the proof's check at a call other than the harness's
+own call of the function. An automatic harness of a function with a footprint fails closed at its
+start. In a proof or after a stub: accesses through pointers created from integers. At a stub: an
+instantiation of a generic function that no harness proves. A `frees` item of anything but a `Box`
+with the global allocator fails as unsupported too.
 
 ### Current results
 
@@ -469,20 +483,20 @@ bound of 10 and a timeout of 1,200 s.
 
 | Source | Programs | Agree with Miri | Cannot check | Other failure |
 |---|---|---|---|---|
-| Miri's test suite | 257 | 215 | 40 | 2 |
+| Miri's test suite | 257 | 216 | 39 | 2 |
 | MiniRust's Tree Borrows tests | 45 | 40 | 5 | 0 |
 | Small litmus programs | 8 | 8 | 0 | 0 |
 | Programs that earlier versions of the checks verified wrongly | 55 | 22 | 33 | 0 |
-| Total | 365 | 285 | 78 | 2 |
+| Total | 365 | 286 | 77 | 2 |
 
 - No false negatives: Kani verifies none of the 229 programs with undefined behavior.
 - No false positives: Kani reports an aliasing violation on none of the 136 programs without it.
-- Of the 285 programs that agree, 173 fail: 138 with an aliasing violation and 35 with another
+- Of the 286 programs that agree, 173 fail: 138 with an aliasing violation and 35 with another
   of Kani's checks (invalid, misaligned, dangling or out-of-bounds pointers, double frees,
-  overlapping copies). The other 112 verify. The 2 other failures are programs without undefined
+  overlapping copies). The other 113 verify. The 2 other failures are programs without undefined
   behavior that reach the unwinding bound.
 
-The gaps behind the 78 "cannot check" results, in user terms (a program can hit more than one):
+The gaps behind the 77 "cannot check" results, in user terms (a program can hit more than one):
 
 | Gap | Programs |
 |---|---|
@@ -490,7 +504,7 @@ The gaps behind the 78 "cannot check" results, in user terms (a program can hit 
 | `UnsafeCell` layout: a shared reference to an unsized value, to a single-variant enum that contains a cell, or with a cell past its first 64 bytes | 18 |
 | References or `Box`es that the checks cannot retag: nested too deeply in a value, after too many pointers, or in a slice or trait object passed by value | 14 |
 | Calls that a function contract replaces | 9 |
-| Pointers created from integers, where the result depends on the order in which Tree Borrows visits the exposed pointers | 8 |
+| Pointers created from integers, where the result depends on the order in which Tree Borrows visits the exposed pointers | 7 |
 | Foreign functions, for example `malloc`, or `memcpy` called through a function pointer | 6 |
 | Transmutes that the checks cannot match pointer by pointer, for example of a slice reference into an array of pointers | 5 |
 | Others: pointer arithmetic outside an allocation, which Kani's model of `offset` does not support (3, not an aliasing gap); an `extern type` place of unknown size (1) | 4 |
@@ -597,14 +611,14 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 - **Must `&self` calls through `&dyn Trait` work before a first release?** They are inconclusive
   today, never unchecked. *Proposal:* no. They need the `UnsafeCell` layout of the concrete type
   behind a `dyn` value.
-- **Is the automatic loop invariant precise enough?** Apart from the three facts the compiler
+- **Is the automatic loop invariant precise enough?** Apart from the facts the compiler
   derives, it forgets the exact permission of every tag the loop touches; with footprints, the
   `kani::alias` predicates let users state more. *Proposal:* measure it on the loops of the
   verify-rust-std challenges.
 
 ## Implementation plan
 
-The branch adds about 160,000 lines: 32,500 of code, 26,500 of tests and 100,700 of Verus proof.
+The branch adds about 166,000 lines: 34,400 of code, 29,300 of tests and 102,700 of Verus proof.
 It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -612,7 +626,7 @@ It would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (487 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (527 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -621,8 +635,8 @@ It would land as a series of PRs, each reviewable and testable on its own:
 4. **Footprint contracts** (`-Z aliasing-footprints`), first without loops and recursion, then
    with them: the attribute and the generated pointer harness in the macros, the footprint
    actions of the MIR pass, the footprint model in `library/kani_core`, the GATED status in
-   `kani-driver`, the stub soundness proof, and the tests (309 in
-   `tests/expected/aliasing-contracts`, 263 of them without loops and recursion).
+   `kani-driver`, the stub soundness proof, and the tests (323 in
+   `tests/expected/aliasing-contracts`). They build on the open upstream PR #5337.
 5. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
 
 ## Out of scope / Future Improvements
