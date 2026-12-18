@@ -1853,9 +1853,11 @@ pub struct GotocHooks {
     /// using `KaniFunctions`.
     kani_lib_hooks: HashMap<KaniHook, Rc<dyn GotocHook>>,
     /// The function of the Kani library that each of these hooks replaces. A hook applies only
-    /// to that function: a user function that carries the same `kanitool::fn_marker` is an
-    /// ordinary function, so that user code cannot produce, for example, the internal covers
-    /// that kani-driver relies on to detect vacuous harnesses.
+    /// to that function: a function of another crate that carries the same `kanitool::fn_marker`
+    /// is an ordinary function, so that user code cannot produce, for example, the internal
+    /// covers that kani-driver relies on to detect vacuous harnesses. A second function with the
+    /// marker in the crate of the Kani library, which is `core` when Kani verifies the standard
+    /// library, is a compile error (see `duplicate_kani_functions`).
     kani_lib_hook_defs: HashMap<KaniHook, FnDef>,
     /// Match functions that are not defined in the Kani library, which we cannot prefetch
     /// beforehand.

@@ -379,22 +379,23 @@ impl TryFrom<Instance> for KaniFunction {
     }
 }
 
-/// Find all Kani functions.
+/// The functions of the Kani library, with the [KaniFunction] that the marker of each one names,
+/// in the order of the crate's definitions.
 ///
 /// First try to find `kani` crate. If that exists, look for the items there.
 /// If there's no Kani crate, look for the items in `core` since we could be using `kani_core`.
-/// Note that users could have other `kani` crates, so we look in all the ones we find.
-pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
+/// Note that users could have other `kani` crates, so we look in all the ones we find, and use
+/// the first one that has Kani functions.
+fn kani_function_definitions() -> Vec<(KaniFunction, FnDef)> {
     let mut kani = rustc_public::find_crates("kani");
     if kani.is_empty() {
         // In case we are using `kani_core`.
         kani.extend(rustc_public::find_crates("core"));
     }
     debug!(?kani, "find_kani_functions");
-    let fns = kani
-        .into_iter()
-        .find_map(|krate| {
-            let kani_funcs: HashMap<_, _> = krate
+    kani.into_iter()
+        .map(|krate| {
+            krate
                 .fn_defs()
                 .into_iter()
                 .filter_map(|fn_def| {
@@ -403,16 +404,46 @@ pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
                         (kani_function, fn_def)
                     })
                 })
-                .collect();
-            // All definitions should live in the same crate, so we can return the first one.
-            // If there are no definitions, return `None` to indicate that.
-            (!kani_funcs.is_empty()).then_some(kani_funcs)
+                .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
+        .find(|kani_funcs| !kani_funcs.is_empty())
+        .unwrap_or_default()
+}
+
+/// Find all Kani functions.
+///
+/// Each marker names one function. If two functions have the same marker, which
+/// [duplicate_kani_functions] reports as a compile error, this keeps the first one.
+pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
+    let mut fns = HashMap::new();
+    for (kani_function, fn_def) in kani_function_definitions() {
+        fns.entry(kani_function).or_insert(fn_def);
+    }
     if cfg!(debug_assertions) {
         validate_kani_functions(&fns);
     }
     fns
+}
+
+/// The functions of the Kani library that have the same `kanitool::fn_marker` as an earlier
+/// one, each with that earlier function.
+///
+/// Kani applies a hook, model or intrinsic to one function per marker, so a second function with
+/// the marker would take it from the function of the Kani library, or lose it. In a normal build
+/// the Kani library is its own crate, but when Kani verifies the standard library, `core` holds
+/// both the Kani library (`kani_core::kani_lib!(core)`) and the code under verification.
+pub fn duplicate_kani_functions() -> Vec<(FnDef, FnDef)> {
+    let mut first: HashMap<KaniFunction, FnDef> = HashMap::new();
+    let mut duplicates = vec![];
+    for (kani_function, fn_def) in kani_function_definitions() {
+        match first.get(&kani_function) {
+            Some(earlier) => duplicates.push((*earlier, fn_def)),
+            None => {
+                first.insert(kani_function, fn_def);
+            }
+        }
+    }
+    duplicates
 }
 
 /// Ensure we have the valid definitions.

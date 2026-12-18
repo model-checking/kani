@@ -299,8 +299,9 @@ macro_rules! kani_intrinsics {
         ///
         /// Kani generates it like [`cover`], but with a location that has no file. The location
         /// of an ordinary user cover has one, so kani-driver can tell these covers from a user
-        /// cover with the same text. User code cannot call this function, and Kani ignores the
-        /// marker of this hook on any other function.
+        /// cover with the same text. Kani ignores the marker of this hook on a function of
+        /// another crate, and reports a compile error for a second function with it in the crate
+        /// of the Kani library (`core`, when Kani verifies the standard library).
         ///
         /// This is not a defense against deliberate misuse. A dependency compiled with
         /// `--remap-path-prefix` that maps its source file to an empty path has covers without a

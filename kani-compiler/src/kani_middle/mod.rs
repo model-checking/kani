@@ -120,6 +120,8 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
         }
     }
 
+    report_duplicate_kani_functions(tcx);
+
     // Validate that all stub_verified targets have corresponding proof_for_contract harnesses
     for (stub_verified_target, span) in all_stub_verified_targets {
         if !all_contract_targets.contains(&stub_verified_target) {
@@ -135,6 +137,35 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     }
 
     tcx.dcx().abort_if_errors();
+}
+
+/// Report the functions of the Kani library that have the same `kanitool::fn_marker` as another
+/// one (see [kani_functions::duplicate_kani_functions]). This runs for every crate that Kani
+/// compiles, so it also checks the Kani library itself.
+fn report_duplicate_kani_functions(tcx: TyCtxt) {
+    for (first, other) in kani_functions::duplicate_kani_functions() {
+        let marker = attributes::fn_marker(other).unwrap_or_default();
+        tcx.dcx()
+            .struct_span_err(
+                rustc_internal::internal(tcx, other.span()),
+                format!(
+                    "`{}` and `{}` both have the Kani marker `kanitool::fn_marker = \"{marker}\"`",
+                    first.name(),
+                    other.name()
+                ),
+            )
+            .with_span_note(
+                rustc_internal::internal(tcx, first.span()),
+                format!("`{}` is defined here", first.name()),
+            )
+            .with_note(
+                "Kani applies each of its hooks, models and intrinsics to one function, so a second \
+                 function with the same marker would take it from the function of the Kani \
+                 library",
+            )
+            .with_help("remove the `kanitool::fn_marker` attribute, which is internal to Kani")
+            .emit();
+    }
 }
 
 /// The body of `instance`, or `None` if it has none; aborts with a diagnostic if it contains an
