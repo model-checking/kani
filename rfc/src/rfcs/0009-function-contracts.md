@@ -791,18 +791,22 @@ instances whose contract a harness may check are the ones that the harness
 reaches without going through an instance of the target. Kani computes them on
 the call graph of the harness and enforces the `modifies` contract of one of
 them, the nearest, then the first by name, so that the choice does not change
-between runs. If there is more than one, Kani warns. The call to the target in
-the harness itself is usually the nearest. The call graph counts every edge of
-reachability analysis: calls, and the function pointers, trait objects, statics
-and drop glue that the code refers to, also in code that does not run. Kani
-leaves out the functions that the harness replaces with `stub_verified`: their
-body never runs, and their replacement only evaluates clauses, where a call does
-not start a check, and generates values. Kani used to report a compile error
-instead, which stopped the whole crate, also for a harness that reaches another
-instance only in a contract clause. A call from the checked instance to another
-instance runs inside the check, so CBMC checks its writes against the frame of
-the checked instance, and Kani asserts the contract of the other instance (see
-"Recursion").
+between runs. If the whole call graph reaches more than one, Kani warns. The
+call to the target in the harness itself is usually the nearest. The call graph
+counts every edge of reachability analysis: calls, and the function pointers,
+trait objects, statics and drop glue that the code refers to, also in code that
+does not run. For the pick, Kani leaves out the direct calls that the functions
+that the harness replaces with `stub_verified` make in their contract clauses
+and in their original body, which never runs, and what those calls reach through
+direct calls: none of them can start a check. It still follows what the
+replacement runs outside its clauses: the `kani::Arbitrary` implementations that
+generate the return value and the `modifies` targets, the drop glue of the
+arguments, and every function pointer or trait object, wherever it is created,
+since it can be called later. Kani used to report a compile error instead, which
+stopped the whole crate, also for a harness that reaches another instance only
+in a contract clause. A call from the checked instance to another instance runs
+inside the check, so CBMC checks its writes against the frame of the checked
+instance, and Kani asserts the contract of the other instance (see "Recursion").
 
 The pick is static, so it can be wrong: code that does not run, such as a branch
 that the harness rules out or an unused table of function pointers, can name
@@ -810,7 +814,7 @@ another instance that is nearer, or ties and comes first by name. The harness
 then fails at run time (see below), even if the instance that it checks respects
 its frame. This is a false failure, never a false pass. Running one verification
 per candidate instance, and passing if any run passes, would remove it, and is
-future work.
+future work ([#5350](https://github.com/model-checking/kani/issues/5350)).
 
 A check of an instance that is not enforced must still fail, and the call graph
 also misses some instances. It has the edge to a function pointer or a trait

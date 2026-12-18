@@ -12,8 +12,11 @@ use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
+use crate::kani_middle::kani_functions::KaniFunction;
 use crate::kani_middle::provide;
-use crate::kani_middle::reachability::{CallGraph, collect_reachable_items, filter_crate_items};
+use crate::kani_middle::reachability::{
+    CallGraph, Reach, collect_reachable_items, filter_crate_items,
+};
 use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
@@ -38,7 +41,7 @@ use rustc_middle::dep_graph::{WorkProduct, WorkProductId};
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_public::CrateDef;
-use rustc_public::mir::mono::{Instance, MonoItem};
+use rustc_public::mir::mono::{Instance, InstanceKind, MonoItem};
 use rustc_public::rustc_internal;
 use rustc_public::ty::FnDef;
 use rustc_session::config::{OutputFilenames, OutputType};
@@ -608,17 +611,21 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 /// Kani picks the instance on the call graph of the harness, before it knows which instance the
 /// harness checks at run time. It enforces the instance that the harness reaches by the fewest
 /// edges, then the first by name (see `CallGraph::first_reached`), so that the choice is the
-/// same on every run. The call graph counts code that does not start a check: code that does
-/// not run, such as a branch that the harness rules out or a function pointer that it never
-/// calls, and calls in contract clauses. Kani leaves out the functions that the harness replaces
-/// with their contract (`stub_verified`): their body never runs, and their contract only
-/// evaluates clauses and generates values. If that leaves no instance, it uses all of them.
+/// same on every run. The graph counts code that does not run, such as a branch that the harness
+/// rules out or a function pointer that it never calls. It leaves out the direct calls that the
+/// functions that the harness replaces with `stub_verified` make in their contract clauses and in
+/// their original body, which never runs, and everything that those calls reach directly: such a
+/// call cannot start a check. It still counts what such a function runs outside its clauses:
+/// the `kani::Arbitrary` implementations of its return value and of its `modifies` targets, the
+/// drop of its arguments, and the function pointers and trait objects that its clauses create,
+/// which the harness may call later. If that leaves no instance, it uses all of them.
 ///
 /// Codegen passes the result to `contract_check_mode` (see
 /// `GotocCtx::enforced_contract_instance`), which fails verification at run time when a check
 /// starts on another instance, or when a second check starts. So the pick never makes a harness
 /// pass. But if it is not the instance that the harness checks, the harness fails, even if that
-/// instance respects its frame. Kani warns if the harness may check more than one instance.
+/// instance respects its frame (see #5350). Kani warns if the whole call graph, including the code
+/// that the pick leaves out, reaches more than one instance.
 ///
 /// The run-time check also covers the calls that the call graph misses. The call graph has the
 /// edge to a function pointer or a trait object where it is created, so it misses an instance
@@ -642,12 +649,41 @@ fn check_contract_instance(
         .iter()
         .find_map(|item| if let MonoItem::Fn(instance) = item { Some(*instance) } else { None })
         .expect("a contract harness is a function");
-    let verified_stubs: Vec<_> = KaniAttributes::for_instance(tcx, harness)
+    let verified_stubs: Vec<InternalDefId> = KaniAttributes::for_instance(tcx, harness)
         .interpret_stub_verified_attribute()
         .into_iter()
-        .map(|stub| stub.def_id())
+        .map(|stub| rustc_internal::internal(tcx, stub.def_id()))
         .collect();
-    let is_verified_stub = |item: &MonoItem| matches!(item, MonoItem::Fn(instance) if verified_stubs.contains(&instance.def.def_id()));
+    // The code of a verified stub: the function itself, and the closures and items that it
+    // defines, such as its contract closures.
+    let in_verified_stub = |item: &MonoItem| {
+        let MonoItem::Fn(instance) = item else { return false };
+        let mut def = Some(rustc_internal::internal(tcx, instance.def.def_id()));
+        while let Some(id) = def {
+            if verified_stubs.contains(&id) {
+                return true;
+            }
+            def = tcx.opt_parent(id);
+        }
+        false
+    };
+    // A call that a verified stub makes outside its contract clauses: a shim, such as the drop
+    // glue of an argument, a Kani function, such as `kani::any` for its return value or
+    // `write_any` for its `modifies` targets, or its own contract closures and helpers.
+    let runs_outside_clauses = |item: &MonoItem| {
+        let MonoItem::Fn(instance) = item else { return true };
+        instance.kind == InstanceKind::Shim
+            || KaniFunction::try_from(*instance).is_ok()
+            || in_verified_stub(item)
+    };
+    let reach = |from: &MonoItem, how: Reach, to: &MonoItem, direct: bool| match how {
+        // A function pointer or a trait object can be called later, in live code.
+        _ if !direct => Reach::Live,
+        Reach::ClauseOnly => Reach::ClauseOnly,
+        Reach::Live if !in_verified_stub(from) || runs_outside_clauses(to) => Reach::Live,
+        // A call in a contract clause, or in the original body, which never runs.
+        Reach::Live => Reach::ClauseOnly,
+    };
     let instances = |items: Vec<MonoItem>| -> Vec<Instance> {
         items
             .into_iter()
@@ -656,18 +692,16 @@ fn check_contract_instance(
             )
             .collect()
     };
-    let mut checked =
-        instances(call_graph.first_reached(starting_items, is_target, is_verified_stub));
-    if checked.is_empty() {
-        checked = instances(call_graph.first_reached(starting_items, is_target, |_| false));
-    }
-    let (enforced, others) = checked.split_first()?;
-    if others.is_empty() {
-        return Some(*enforced);
+    let all =
+        instances(call_graph.first_reached(starting_items, is_target, |_, _, _, _| Reach::Live));
+    let ranked = instances(call_graph.first_reached(starting_items, is_target, reach));
+    let enforced = *ranked.first().or(all.first())?;
+    if all.len() <= 1 {
+        return Some(enforced);
     }
     let fn_name = tcx.def_path_str(def_id);
     let names =
-        checked.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
+        all.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
     tcx.dcx()
         .struct_span_warn(
             rustc_internal::internal(tcx, harness.def.span()),
@@ -681,9 +715,10 @@ fn check_contract_instance(
         .with_note(format!(
             "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
              in a harness: `{}`, the nearest one on the call graph of the harness. The call graph \
-             counts every call or reference, also in code that does not run, except in the \
-             functions that the harness replaces with `stub_verified`. If the harness checks \
-             another instance, verification fails, even if that instance respects its frame.",
+             counts every call or reference, also in code that does not run, except the calls \
+             that the functions replaced with `stub_verified` make in their contract clauses and \
+             in their original body. If the harness checks another instance, verification fails, \
+             even if that instance respects its frame.",
             enforced.trimmed_name()
         ))
         .with_help(format!(
@@ -691,7 +726,7 @@ fn check_contract_instance(
              instance of `{fn_name}`"
         ))
         .emit();
-    Some(*enforced)
+    Some(enforced)
 }
 
 fn check_target(session: &Session) {

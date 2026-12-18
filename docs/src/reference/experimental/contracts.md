@@ -99,17 +99,18 @@ A call to another instance of a generic function, such as `f::<u16>` from `f::<u
 Kani asserts its contract around its body, as for a call to any other function with a contract, and checks its writes against the `modifies` clause of `f::<u8>`.
 A harness can check the contract of only one instance of a generic function: Kani enforces the `modifies` clause of one instance per harness.
 Kani picks that instance when it compiles the harness, on the call graph of the harness, before it knows which instance the harness checks.
-It enforces the nearest instance on that graph, the first by name if there is a tie, and warns if there is more than one.
+It enforces the nearest instance on that graph, the first by name if there is a tie.
+It warns if the whole call graph reaches more than one instance.
 The call graph counts every call and every reference to a function, such as a function pointer or a trait object, also in code that does not run: a branch that the assumptions of the harness rule out, an entry of a table of function pointers that the harness never calls, or a call in a contract clause.
-It leaves out the functions that the harness replaces with `stub_verified`: their body never runs, and their contract only evaluates clauses and generates values.
-So a harness that reaches another instance only through a verified stub gets the instance that it checks.
+For the pick, Kani leaves out the calls that the functions that the harness replaces with `stub_verified` make in their contract clauses and in their original body, which never runs, since none of these calls can start a check.
+It still counts the code that such a function runs outside its clauses: the `kani::Arbitrary` implementations that generate its return value and its `modifies` targets, the drop of the arguments that it takes by value, and the function pointers and trait objects that its clauses create.
 The call graph can also miss a call, for example through a function pointer or a trait object that the first call returned, or through an `extern` declaration of a Rust function.
 So Kani checks at run time that a harness checks the contract of one call, to the instance whose `modifies` clause it enforces.
 A call outside a contract clause that would start a second check fails verification, whatever its instance, and so does a first check of another instance.
 This includes a call from the `Drop` implementation of an argument that the function takes by value but does not consume.
 The check ends before the function drops such an argument, so Kani reports the call as a second check, although in the program it is a recursive call.
 A call made while Kani evaluates a contract clause does not start a check.
-This run-time check never lets a harness pass, but if Kani picked another instance than the one that the harness checks, the harness fails, even if that instance respects its frame.
+This run-time check never lets a harness pass, but if Kani picked another instance than the one that the harness checks, the harness fails, even if that instance respects its frame ([#5350](https://github.com/model-checking/kani/issues/5350)).
 For example, a harness that calls `f::<u16>`, and also `f::<u8>` on a branch that its assumptions rule out, fails if Kani picks `f::<u8>`.
 So check each instance in a harness that does not mention any other instance of the function, even in code that does not run.
 
