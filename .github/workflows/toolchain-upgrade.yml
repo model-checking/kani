@@ -3,6 +3,8 @@
 
 name: Attempt toolchain update
 
+# Moves Kani to the next nightly up to the cap, then to the next dated beta of the same release.
+# See `scripts/toolchain_update.sh`. Stable releases are handled by another workflow.
 on:
   schedule:
     - cron: "30 2 * * *" # Run this every day at 02:30 UTC
@@ -44,13 +46,13 @@ jobs:
         if: ${{ env.next_step == 'create_pr' }}
         uses: peter-evans/create-pull-request@v8
         with:
-          commit-message: Upgrade Rust toolchain to nightly-${{ env.next_toolchain_date }}
-          branch: toolchain-${{ env.next_toolchain_date }}
+          commit-message: Upgrade Rust toolchain to ${{ env.next_channel }}
+          branch: ${{ env.next_branch }}
           delete-branch: true
-          title: 'Automatic toolchain upgrade to nightly-${{ env.next_toolchain_date }}'
+          title: 'Automatic toolchain upgrade to ${{ env.next_channel }}'
           body: >
-            Update Rust toolchain from nightly-${{ env.current_toolchain_date }} to
-            nightly-${{ env.next_toolchain_date }} without any other source changes.
+            Update Rust toolchain from ${{ env.current_channel }} to
+            ${{ env.next_channel }} without any other source changes.
 
       - name: Add debugging hints
         if: ${{ steps.create_pr.outputs.pull-request-number }}
@@ -76,10 +78,10 @@ jobs:
         uses: dacbd/create-issue-action@main
         with:
           token: ${{ github.token }}
-          title: 'Toolchain upgrade to nightly-${{ env.next_toolchain_date }} failed'
+          title: 'Toolchain upgrade to ${{ env.next_channel }} failed'
           body: >
-            Updating Rust toolchain from nightly-${{ env.current_toolchain_date }} to
-            nightly-${{ env.next_toolchain_date }} requires source changes.
+            Updating Rust toolchain from ${{ env.current_channel }} to
+            ${{ env.next_channel }} requires source changes.
 
             The failed automated run
             [can be found here.](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
