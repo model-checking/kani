@@ -961,6 +961,7 @@ macro_rules! kani_intrinsics {
             /// reaches it, the harness checks nothing, and kani-driver reports it as vacuous.
             ///
             /// See [enter_contract_clause] regarding the symbol name.
+            ///
             /// It only reads and writes the contract state in statics, whose addresses are
             /// always valid, so Kani does not add pointer checks to it (as for the functions of
             /// `mem_init`). The same holds for [end_contract_check].

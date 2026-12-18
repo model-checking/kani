@@ -1315,7 +1315,6 @@ fn find_mode_call(tcx: TyCtxt, body: &MutableBody) -> (SourceInstruction, Place,
         .unwrap()
 }
 
-/// The instance of the closure named `name` in `body`, the body of an instance of `fn_def`.
 /// The contract closures of a function with a contract, found once in its body.
 #[derive(Clone, Copy)]
 struct ContractClosures {
@@ -1336,6 +1335,7 @@ impl ContractClosures {
     }
 }
 
+/// The instance of the closure named `name` in `body`, the body of an instance of `fn_def`.
 fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> Instance {
     closure_instance(body, name).unwrap_or_else(|| {
         tcx.sess.dcx().err(format!(
