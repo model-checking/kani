@@ -298,8 +298,15 @@ macro_rules! kani_intrinsics {
         /// `internal::contract_precondition_holds`).
         ///
         /// Kani generates it like [`cover`], but with a location that has no file. The location
-        /// of every user cover has one, so kani-driver can tell these covers from a user cover
-        /// with the same text. User code cannot call this function.
+        /// of an ordinary user cover has one, so kani-driver can tell these covers from a user
+        /// cover with the same text. User code cannot call this function, and Kani ignores the
+        /// marker of this hook on any other function.
+        ///
+        /// This is not a defense against deliberate misuse. A dependency compiled with
+        /// `--remap-path-prefix` that maps its source file to an empty path has covers without a
+        /// file, and a harness that calls the `#[doc(hidden)]` functions
+        /// `internal::contract_check_mode` or `internal::contract_precondition_holds` itself
+        /// reaches their covers. Either can defeat the vacuity check of a harness.
         #[inline(never)]
         #[allow(dead_code)]
         #[kanitool::fn_marker = "InternalCoverHook"]

@@ -23,6 +23,7 @@ use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
+use rustc_public::ty::FnDef;
 use rustc_public::ty::RigidTy;
 use rustc_public::{CrateDef, ty::Span};
 use std::collections::{HashMap, HashSet};
@@ -129,9 +130,10 @@ impl GotocHook for Cover {
 }
 
 /// A cover of one of Kani's own vacuity checks (`kani::internal_cover`). Kani generates it like
-/// a user cover, but its location has no file, unlike the location of every user cover:
+/// a user cover, but its location has no file, unlike the location of an ordinary user cover:
 /// kani-driver recognizes these covers by that (see `is_internal_cover` in kani-driver), so that
-/// a user cover with the same text cannot pass for one.
+/// a user cover with the same text does not pass for one. Path remapping to an empty file can
+/// still produce a cover without a file (see `kani::internal_cover`).
 struct InternalCover;
 impl GotocHook for InternalCover {
     fn hook_applies(
@@ -1801,7 +1803,9 @@ fn collect_assignments(stmt: &Stmt, map: &mut HashMap<InternedString, Expr>) {
     }
 }
 
-pub fn fn_hooks() -> GotocHooks {
+/// The hooks of the code generation. `kani_functions` are the functions of the Kani library
+/// (see `find_kani_functions`): a hook of the Kani library only applies to its own function.
+pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
     let kani_lib_hooks = [
         (KaniHook::Assert, Rc::new(Assert) as Rc<dyn GotocHook>),
         (KaniHook::Assume, Rc::new(Assume)),
@@ -1825,8 +1829,16 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::InitContracts, Rc::new(InitContracts)),
         (KaniHook::FloatToIntInRange, Rc::new(FloatToIntInRange)),
     ];
+    let kani_lib_hook_defs = kani_functions
+        .iter()
+        .filter_map(|(function, def)| match function {
+            KaniFunction::Hook(hook) => Some((*hook, *def)),
+            _ => None,
+        })
+        .collect();
     GotocHooks {
         kani_lib_hooks: HashMap::from(kani_lib_hooks),
+        kani_lib_hook_defs,
         other_hooks: vec![
             Rc::new(Panic),
             Rc::new(RustAlloc),
@@ -1840,6 +1852,11 @@ pub struct GotocHooks {
     /// Match functions that are unique and defined in the Kani library, which we can prefetch
     /// using `KaniFunctions`.
     kani_lib_hooks: HashMap<KaniHook, Rc<dyn GotocHook>>,
+    /// The function of the Kani library that each of these hooks replaces. A hook applies only
+    /// to that function: a user function that carries the same `kanitool::fn_marker` is an
+    /// ordinary function, so that user code cannot produce, for example, the internal covers
+    /// that kani-driver relies on to detect vacuous harnesses.
+    kani_lib_hook_defs: HashMap<KaniHook, FnDef>,
     /// Match functions that are not defined in the Kani library, which we cannot prefetch
     /// beforehand.
     other_hooks: Vec<Rc<dyn GotocHook>>,
@@ -1850,6 +1867,8 @@ impl GotocHooks {
         let fn_attr = attributes::fn_marker(instance.def);
         if let Some(ref fn_attr) = fn_attr
             && let Some(KaniFunction::Hook(hook)) = try_get_kani_function(fn_attr)
+            && self.kani_lib_hook_defs.get(&hook).map(|def| def.def_id())
+                == Some(instance.def.def_id())
         {
             return Some(self.kani_lib_hooks[&hook].clone());
         }

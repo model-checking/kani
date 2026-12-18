@@ -661,8 +661,9 @@ fn is_contract_cover(prop: &Property, cover: &ContractCover) -> bool {
 }
 
 /// Whether `prop` is a cover of one of Kani's own vacuity checks, which kani-compiler generates
-/// with a location that has no file (see `kani::internal_cover`). The location of every user
-/// `kani::cover!` has a file, so a user cover with the same text is not internal.
+/// with a location that has no file (see `kani::internal_cover`). The location of an ordinary
+/// user `kani::cover!` has a file, so a user cover with the same text is not internal. This does
+/// not hold against deliberate misuse, such as path remapping to an empty file.
 fn is_internal_cover(prop: &Property) -> bool {
     prop.is_cover_property() && prop.source_location.file.as_deref().is_none_or(str::is_empty)
 }

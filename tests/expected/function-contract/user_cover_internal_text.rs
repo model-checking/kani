@@ -3,7 +3,7 @@
 // kani-flags: -Zfunction-contracts
 
 //! Kani recognizes its internal vacuity covers by their description and by a marker that no
-//! user cover has (see `kani::internal::internal_cover`), and the covers of a contract check
+//! ordinary user cover has (see `kani::internal_cover`), and the covers of a contract check
 //! also by their function. It used to look at the description only, so a user cover with the
 //! same text was removed from the results and the counts, a plain proof whose cover is
 //! unsatisfiable failed as vacuous, and a satisfied user cover with the text of the
