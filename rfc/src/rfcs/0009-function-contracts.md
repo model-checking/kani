@@ -781,10 +781,12 @@ instances whose contract a harness may check are the ones that the harness
 reaches without going through an instance of the target. Kani computes them on
 the call graph of the harness and enforces the `modifies` contract of that
 instance. If there is more than one, Kani reports a compile error: CBMC would
-not check the frame of the others. A call from the checked instance to another
-instance runs inside the check, so CBMC checks its writes against the frame of
-the checked instance, and Kani asserts the contract of the other instance (see
-"Recursion").
+not check the frame of the others. The error stops the compilation of the whole
+crate, so no harness of the crate is verified. Reporting it for that harness
+only, and verifying the others, is possible future work. A call from the checked
+instance to another instance runs inside the check, so CBMC checks its writes
+against the frame of the checked instance, and Kani asserts the contract of the
+other instance (see "Recursion").
 
 The call graph misses some of these instances. It has the edge to a function
 pointer or a trait object where the pointer or object is created. If the

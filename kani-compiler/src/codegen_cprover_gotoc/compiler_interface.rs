@@ -603,7 +603,8 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 /// frame of the checked instance. So the instances whose check a harness may run are the ones it
 /// reaches without going through an instance of the function. The instrumentation enforces the
 /// frame of one function per harness, so Kani rejects a harness that may check more than one
-/// instance: the frame of the others would not be checked.
+/// instance: the frame of the others would not be checked. The error aborts the compilation of
+/// the crate, so none of its harnesses are verified (documented in the contracts reference).
 ///
 /// The call graph has the edge to a function pointer or a trait object where it is created, so
 /// this misses an instance that the harness reaches through a pointer or an object that the
