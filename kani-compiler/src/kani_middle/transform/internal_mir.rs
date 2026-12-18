@@ -374,6 +374,9 @@ impl RustcInternalMir for StatementKind {
             StatementKind::StorageDead(local) => rustc_middle::mir::StatementKind::StorageDead(
                 rustc_middle::mir::Local::from_usize(*local),
             ),
+            StatementKind::StorageAlloc(local) => rustc_middle::mir::StatementKind::StorageAlloc(
+                rustc_middle::mir::Local::from_usize(*local),
+            ),
             StatementKind::PlaceMention(place) => {
                 rustc_middle::mir::StatementKind::PlaceMention(Box::new(internal(tcx, place)))
             }

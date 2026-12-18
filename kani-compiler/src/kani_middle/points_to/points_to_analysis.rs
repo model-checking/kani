@@ -125,7 +125,7 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
         // preceding to it, which means every possible execution is taken into account.
         let mut results = PointsToGraph::empty();
         for (idx, bb) in body.basic_blocks.iter().enumerate() {
-            if let TerminatorKind::Return = bb.terminator().kind {
+            if let TerminatorKind::Return = bb.terminator.kind {
                 // Switch the cursor to the end of the block ending with `Return`.
                 cursor.seek_to_block_end(idx.into());
                 // Retrieve the dataflow state and join into the results graph.
@@ -196,6 +196,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
             | StatementKind::SetDiscriminant { .. }
             | StatementKind::StorageLive(..)
             | StatementKind::StorageDead(..)
+            | StatementKind::StorageAlloc(..)
             | StatementKind::PlaceMention(..)
             | StatementKind::AscribeUserType(..)
             | StatementKind::Coverage(..)

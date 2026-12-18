@@ -428,6 +428,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 let mut flds = self
                     .tcx
                     .vtable_entries(poly)
+                    .unwrap_or_else(|guar| guar.raise_fatal())
                     .iter()
                     .cloned()
                     .enumerate()
@@ -600,10 +601,10 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     fn codegen_ty_inner(&mut self, ty: Ty<'tcx>) -> Type {
         trace!(typ=?ty, "codegen_ty");
         match ty.kind() {
-            ty::Int(k) => self.codegen_iint(*k),
+            ty::Int(k) => self.codegen_iint(k),
             ty::Bool => Type::c_bool(),
             ty::Char => Type::signed_int(32),
-            ty::Uint(k) => self.codegen_uint(*k),
+            ty::Uint(k) => self.codegen_uint(k),
             ty::Float(k) => match k {
                 FloatTy::F32 => Type::float(),
                 FloatTy::F64 => Type::double(),
@@ -614,15 +615,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             ty::Adt(def, subst) => {
                 debug!("variants are: {:?}", def.variants());
                 if def.is_struct() {
-                    self.codegen_struct(ty, def, *subst)
+                    self.codegen_struct(ty, def, subst)
                 } else if def.is_union() {
-                    self.codegen_union(ty, def, *subst)
+                    self.codegen_union(ty, def, subst)
                 } else {
-                    self.codegen_enum(ty, def, *subst)
+                    self.codegen_enum(ty, def, subst)
                 }
             }
-            ty::Foreign(defid) => self.codegen_foreign(ty, *defid),
-            ty::Array(et, len) => self.codegen_ty_raw_array(*et, *len),
+            ty::Foreign(defid) => self.codegen_foreign(ty, defid),
+            ty::Array(et, len) => self.codegen_ty_raw_array(et, len),
             ty::Dynamic(..) => {
                 // This is `dyn Trait` not a reference.
                 self.codegen_trait_data(ty)
@@ -632,14 +633,14 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             // &[T] -> { data: *const T, len: usize }
             // [T] -> memory location (flexible array)
             // Note: This is not valid C but CBMC seems to be ok with it.
-            ty::Slice(e) => self.codegen_ty(*e).flexible_array_of(),
+            ty::Slice(e) => self.codegen_ty(e).flexible_array_of(),
             ty::Str => Type::unsigned_int(8).flexible_array_of(),
-            ty::Ref(_, t, _) | ty::RawPtr(t, _) => self.codegen_ty_ref(*t),
+            ty::Ref(_, t, _) | ty::RawPtr(t, _) => self.codegen_ty_ref(t),
             ty::FnDef(def_id, args) => {
                 let instance = Instance::try_resolve(
                     self.tcx,
                     ty::TypingEnv::fully_monomorphized(),
-                    *def_id,
+                    def_id,
                     args.skip_binder(),
                 )
                 .unwrap()
@@ -647,10 +648,10 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 self.codegen_fndef_type(instance)
             }
             ty::FnPtr(sig_tys, hdr) => {
-                let sig = sig_tys.with(*hdr);
+                let sig = sig_tys.with(hdr);
                 self.codegen_function_sig(sig).to_pointer()
             }
-            ty::Closure(_, subst) => self.codegen_ty_closure(ty, *subst),
+            ty::Closure(_, subst) => self.codegen_ty_closure(ty, subst),
             ty::Coroutine(..) => self.codegen_ty_coroutine(ty),
             ty::CoroutineClosure(..) => unimplemented!(
                 "Kani does not yet support coroutine closures. Please post your example at https://github.com/model-checking/kani/issues/3783"
@@ -673,7 +674,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             // The only difference is the niche.
             ty::Pat(base_ty, ..) => {
                 self.ensure_struct(self.ty_mangled_name(ty), self.ty_pretty_name(ty), |tcx, _| {
-                    tcx.codegen_ty_tuple_like(ty, vec![*base_ty])
+                    tcx.codegen_ty_tuple_like(ty, vec![base_ty])
                 })
             }
             ty::Alias(..) => {
@@ -1036,7 +1037,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             };
             let pretty_name = format!("&{}", self.ty_pretty_name(pointee_type));
             let element_type = match pointee_type.kind() {
-                ty::Slice(elt_type) => self.codegen_ty(*elt_type),
+                ty::Slice(elt_type) => self.codegen_ty(elt_type),
                 ty::Str => Type::unsigned_int(8),
                 // For adt, see https://rust-lang.zulipchat.com/#narrow/stream/182449-t-compiler.2Fhelp
                 ty::Adt(..) | ty::Tuple(..) => self.codegen_ty(pointee_type),
@@ -1190,7 +1191,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     fn codegen_struct(
         &mut self,
         ty: Ty<'tcx>,
-        def: &'tcx AdtDef,
+        def: AdtDef<'tcx>,
         subst: GenericArgs<'tcx>,
     ) -> Type {
         self.ensure_struct(self.ty_mangled_name(ty), self.ty_pretty_name(ty), |ctx, _| {
@@ -1294,7 +1295,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     }
 
     /// codegen unions
-    fn codegen_union(&mut self, ty: Ty<'tcx>, def: &'tcx AdtDef, subst: GenericArgs<'tcx>) -> Type {
+    fn codegen_union(&mut self, ty: Ty<'tcx>, def: AdtDef<'tcx>, subst: GenericArgs<'tcx>) -> Type {
         let union_size = rustc_internal::stable(ty).layout().unwrap().shape().size.bits();
         let union_name = self.ty_mangled_name(ty);
         let union_pretty_name = self.ty_pretty_name(ty);
@@ -1376,7 +1377,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     fn codegen_enum(
         &mut self,
         ty: Ty<'tcx>,
-        adtdef: &'tcx AdtDef,
+        adtdef: AdtDef<'tcx>,
         subst: GenericArgs<'tcx>,
     ) -> Type {
         let pretty_name = self.ty_pretty_name(ty);
@@ -1507,7 +1508,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     fn codegen_enum_niche(
         &mut self,
         ty: Ty<'tcx>,
-        adtdef: &'tcx AdtDef,
+        adtdef: AdtDef<'tcx>,
         subst: GenericArgs<'tcx>,
         variants: &IndexVec<VariantIdx, VariantLayout<FieldIdx>>,
     ) -> Type {
@@ -1560,37 +1561,40 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
 
     pub fn codegen_prim_typ(&self, primitive: Primitive) -> Ty<'tcx> {
         match primitive {
+            // A `bool` scalar is stored as a byte, like rustc's own backends do. It was
+            // `Int(I8, false)` before rust-lang/rust#165481, so keep mapping it to `u8`.
+            Primitive::Bool => self.tcx.types.u8,
             Primitive::Int(k, signed) => match k {
                 Integer::I8 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i8
                     } else {
                         self.tcx.types.u8
                     }
                 }
                 Integer::I16 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i16
                     } else {
                         self.tcx.types.u16
                     }
                 }
                 Integer::I32 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i32
                     } else {
                         self.tcx.types.u32
                     }
                 }
                 Integer::I64 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i64
                     } else {
                         self.tcx.types.u64
                     }
                 }
                 Integer::I128 => {
-                    if signed {
+                    if signed.is_signed() {
                         self.tcx.types.i128
                     } else {
                         self.tcx.types.u128
@@ -1640,7 +1644,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         &mut self,
         name: InternedString,
         pretty_name: InternedString,
-        def: &'tcx AdtDef,
+        def: AdtDef<'tcx>,
         subst: GenericArgs<'tcx>,
         ty: Ty<'tcx>,
         initial_offset: Size,
@@ -1827,7 +1831,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                         .map(|idx| {
                             let fidx = FieldIdx::from(idx);
                             let name = fields[fidx].name.to_string().intern();
-                            let field_ty = fields[fidx].ty(ctx.tcx, *adt_args).skip_normalization();
+                            let field_ty = fields[fidx].ty(ctx.tcx, adt_args).skip_normalization();
                             let typ = if !ctx.is_zst(field_ty) {
                                 last_type.clone()
                             } else {
@@ -1923,12 +1927,12 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     let mut non_zsts = fields
                         .iter()
                         .filter(|field| {
-                            !ctx.is_zst(field.ty(ctx.tcx, *adt_args).skip_normalization())
+                            !ctx.is_zst(field.ty(ctx.tcx, adt_args).skip_normalization())
                         })
                         .map(|non_zst| {
                             (
                                 non_zst.name.to_string(),
-                                non_zst.ty(ctx.tcx, *adt_args).skip_normalization(),
+                                non_zst.ty(ctx.tcx, adt_args).skip_normalization(),
                             )
                         });
                     let (name, next) = non_zsts.next().expect("Expected one non-zst field.");
@@ -1939,7 +1943,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     // A pattern type is codegen'd as a struct with a single tuple-like field
                     // holding the type it constrains. `NonNull` holds a
                     // `pattern_type!(*const T is !null)`, so keep walking to reach the pointer.
-                    self.curr = *base_ty;
+                    self.curr = base_ty;
                     Some((GotocCtx::tuple_fld_name(0), self.curr))
                 } else {
                     None
@@ -1994,8 +1998,8 @@ fn common_vtable_fields(drop_in_place: Type) -> Vec<DatatypeComponent> {
 /// If given type is a Ref / Raw ref, return the pointee type.
 pub fn pointee_type(mir_type: Ty) -> Option<Ty> {
     match mir_type.kind() {
-        ty::Ref(_, pointee_type, _) => Some(*pointee_type),
-        ty::RawPtr(pointee_type, _) => Some(*pointee_type),
+        ty::Ref(_, pointee_type, _) => Some(pointee_type),
+        ty::RawPtr(pointee_type, _) => Some(pointee_type),
         _ => None,
     }
 }
