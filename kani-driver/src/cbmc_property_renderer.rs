@@ -419,7 +419,18 @@ pub fn format_result(
     } else {
         style("FAILED").red()
     };
-    let should_panic_info = if should_panic {
+    let vacuous = properties.iter().find(|prop| is_vacuous_harness_cover(prop));
+    let should_panic_info = if should_panic && let Some(prop) = vacuous {
+        // A vacuous harness fails because it checks nothing, not because of the panics, which
+        // happen before the check, if at all.
+        if is_vacuous_autoharness_cover(prop) {
+            " (vacuous harness: no generated input reaches the function under test)"
+        } else if is_vacuous_precondition_cover(prop) {
+            " (vacuous harness: the precondition of the contract is never satisfied)"
+        } else {
+            " (vacuous harness: the contract check was never reached)"
+        }
+    } else if should_panic {
         match failed_properties {
             FailedProperties::None => " (encountered no panics, but at least one was expected)",
             FailedProperties::PanicsOnly => " (encountered one or more panics as expected)",
