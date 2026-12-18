@@ -128,15 +128,13 @@ impl AnyModifiesPass {
             {
                 let mut generator = self.kani_any.unwrap();
                 if let (Some(any_raw), Some(target)) = (self.kani_any_raw, *target) {
-                    let ret_ty = *instance_args.0[0].expect_ty();
-                    if is_thin_raw_pointer(ret_ty) {
-                        generator = any_raw;
-                    } else if let TyKind::RigidTy(RigidTy::Tuple(fields)) = ret_ty.kind()
-                        && !fields.is_empty()
-                        && fields.iter().copied().all(is_thin_raw_pointer)
-                    {
-                        raw_returns.push((bb_idx, destination.clone(), target, fields));
-                        continue;
+                    match any_modifies_generator(*instance_args.0[0].expect_ty()) {
+                        AnyModifiesGenerator::Raw => generator = any_raw,
+                        AnyModifiesGenerator::RawTuple(fields) => {
+                            raw_returns.push((bb_idx, destination.clone(), target, fields));
+                            continue;
+                        }
+                        AnyModifiesGenerator::Arbitrary => {}
                     }
                 }
                 let instance = Instance::resolve(generator, &instance_args).unwrap();
@@ -301,6 +299,31 @@ fn contract_any_raw(queries: &QueryDb) -> Option<FnDef> {
 fn is_thin_raw_pointer(ty: Ty) -> bool {
     matches!(ty.kind(), TyKind::RigidTy(RigidTy::RawPtr(..)))
         && ty.layout().is_ok_and(|layout| matches!(layout.shape().value_repr, ValueRepr::Scalar(_)))
+}
+
+/// How [AnyModifiesPass] generates a value of a type for `any_modifies`, when `any_raw` is
+/// available. The missing-`Arbitrary` check of recursive contracts uses the same rule, so that it
+/// only reports the types that need `kani::Arbitrary`.
+enum AnyModifiesGenerator {
+    /// With `kani::any`, which needs `kani::Arbitrary`.
+    Arbitrary,
+    /// With `any_raw`: a thin raw pointer.
+    Raw,
+    /// With `any_raw` for each field: a non-empty tuple of thin raw pointers.
+    RawTuple(Vec<Ty>),
+}
+
+fn any_modifies_generator(ty: Ty) -> AnyModifiesGenerator {
+    if is_thin_raw_pointer(ty) {
+        AnyModifiesGenerator::Raw
+    } else if let TyKind::RigidTy(RigidTy::Tuple(fields)) = ty.kind()
+        && !fields.is_empty()
+        && fields.iter().copied().all(is_thin_raw_pointer)
+    {
+        AnyModifiesGenerator::RawTuple(fields)
+    } else {
+        AnyModifiesGenerator::Arbitrary
+    }
 }
 
 /// This pass will transform functions annotated with contracts based on the harness configuration.
@@ -798,11 +821,9 @@ impl FunctionWithContractPass {
             let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func_ty.kind() else { continue };
             let Some(ty) = args.0.first().and_then(|arg| arg.ty().copied()) else { continue };
             let (havocked_ty, havocked) = if Some(def) == self.kani_any_modifies {
-                let raw = self.any_raw_available
-                    && (is_thin_raw_pointer(ty)
-                        || matches!(ty.kind(), TyKind::RigidTy(RigidTy::Tuple(fields))
-                            if !fields.is_empty() && fields.iter().copied().all(is_thin_raw_pointer)));
-                if raw {
+                if self.any_raw_available
+                    && !matches!(any_modifies_generator(ty), AnyModifiesGenerator::Arbitrary)
+                {
                     continue;
                 }
                 (ty, Havocked::ReturnValue)
