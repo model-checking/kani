@@ -158,6 +158,25 @@ const VACUITY_COVER_DESC: &str = kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX
 const CONTRACT_VACUITY_COVER_DESC: &str = kani_metadata::CONTRACT_VACUITY_COVER;
 const CONTRACT_PRECONDITION_COVER_DESC: &str = kani_metadata::CONTRACT_PRECONDITION_COVER;
 
+/// An internal cover of a contract check: its description, and the function of
+/// `kani::internal` that reaches it. A cover is internal only if both match, so that a user
+/// cover with the same description is still a user cover.
+struct ContractCover {
+    description: &'static str,
+    function: &'static str,
+}
+
+/// The cover that `kani::internal::contract_check_mode` reaches when the check starts.
+const CHECK_COVER: ContractCover =
+    ContractCover { description: CONTRACT_VACUITY_COVER_DESC, function: "contract_check_mode" };
+
+/// The cover that `kani::internal::contract_precondition_holds` reaches when the check assumed
+/// the precondition.
+const PRECONDITION_COVER: ContractCover = ContractCover {
+    description: CONTRACT_PRECONDITION_COVER_DESC,
+    function: "contract_precondition_holds",
+};
+
 impl ParserItem {
     /// Determines if an item must be skipped or not.
     fn must_be_skipped(&self) -> bool {
@@ -604,15 +623,14 @@ fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
     let has_autoharness_cover = properties
         .iter()
         .any(|prop| prop.is_cover_property() && prop.description.starts_with(VACUITY_COVER_DESC));
-    let check_unreached = properties
-        .iter()
-        .any(|prop| is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC) && is_unsatisfied(prop));
+    let check_unreached =
+        properties.iter().any(|prop| is_contract_cover(prop, &CHECK_COVER) && is_unsatisfied(prop));
     properties
         .into_iter()
         .filter(|prop| {
-            if is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC) {
+            if is_contract_cover(prop, &CHECK_COVER) {
                 !has_autoharness_cover && is_unsatisfied(prop)
-            } else if is_contract_cover(prop, CONTRACT_PRECONDITION_COVER_DESC) {
+            } else if is_contract_cover(prop, &PRECONDITION_COVER) {
                 !check_unreached && is_unsatisfied(prop)
             } else {
                 true
@@ -624,13 +642,20 @@ fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
 /// Whether `prop` is one of the internal covers of a contract check (see
 /// [filter_contract_vacuity_cover]), which are not user cover properties.
 pub fn is_internal_contract_cover(prop: &Property) -> bool {
-    is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC)
-        || is_contract_cover(prop, CONTRACT_PRECONDITION_COVER_DESC)
+    is_contract_cover(prop, &CHECK_COVER) || is_contract_cover(prop, &PRECONDITION_COVER)
 }
 
-/// Whether `prop` is the internal contract cover with the description `desc`.
-fn is_contract_cover(prop: &Property, desc: &str) -> bool {
-    prop.is_cover_property() && prop.description == desc
+/// Whether `prop` is the internal contract cover `cover`: a cover with its description, in its
+/// function of `kani::internal` (`core::kani::internal` when Kani verifies the standard
+/// library).
+fn is_contract_cover(prop: &Property, cover: &ContractCover) -> bool {
+    prop.is_cover_property()
+        && prop.description == cover.description
+        && prop.property_id.fn_name.as_deref().is_some_and(|name| {
+            ["kani::internal::", "core::kani::internal::"]
+                .iter()
+                .any(|module| name.strip_prefix(module) == Some(cover.function))
+        })
 }
 
 /// Whether no execution satisfies the cover `prop`.
@@ -643,10 +668,8 @@ fn is_unsatisfied(prop: &Property) -> bool {
 /// (see [filter_contract_vacuity_cover]) that no execution reaches, which makes the harness
 /// vacuous.
 pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
-    prop.is_cover_property()
-        && (prop.description.starts_with(VACUITY_COVER_DESC)
-            || prop.description == CONTRACT_VACUITY_COVER_DESC
-            || prop.description == CONTRACT_PRECONDITION_COVER_DESC)
+    ((prop.is_cover_property() && prop.description.starts_with(VACUITY_COVER_DESC))
+        || is_internal_contract_cover(prop))
         && is_unsatisfied(prop)
 }
 
@@ -677,7 +700,7 @@ pub fn vacuity_message(prop: &Property) -> Option<String> {
 /// Whether `prop` reports a contract harness that reaches the check, but whose inputs never
 /// satisfy the precondition.
 pub fn is_vacuous_precondition_cover(prop: &Property) -> bool {
-    is_vacuous_harness_cover(prop) && prop.description == CONTRACT_PRECONDITION_COVER_DESC
+    is_vacuous_harness_cover(prop) && is_contract_cover(prop, &PRECONDITION_COVER)
 }
 
 /// Whether `prop` reports a vacuous automatic harness, rather than a vacuous contract harness.
@@ -948,6 +971,61 @@ fn annotate_properties_with_reach_results(
 mod tests {
     use super::*;
     use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+    use crate::cbmc_output_parser::{PropertyId, SourceLocation};
+
+    fn cover(fn_name: &str, description: &str, status: CheckStatus) -> Property {
+        Property {
+            description: description.to_string(),
+            property_id: PropertyId {
+                fn_name: Some(fn_name.to_string()),
+                class: "cover".to_string(),
+                id: 1,
+            },
+            source_location: SourceLocation {
+                file: None,
+                line: None,
+                column: None,
+                function: Some(fn_name.to_string()),
+            },
+            status,
+            reach: None,
+            trace: None,
+        }
+    }
+
+    /// The internal contract covers are recognized by their description and their function. A
+    /// user cover with the same description is a user cover: it is counted, it is not removed,
+    /// and it does not make the harness vacuous.
+    #[test]
+    fn internal_contract_covers_need_their_function() {
+        let unsat = CheckStatus::Unsatisfiable;
+        for (function, description) in [
+            ("contract_check_mode", CONTRACT_VACUITY_COVER_DESC),
+            ("contract_precondition_holds", CONTRACT_PRECONDITION_COVER_DESC),
+        ] {
+            for module in ["kani::internal::", "core::kani::internal::"] {
+                let internal = cover(&format!("{module}{function}"), description, unsat);
+                assert!(is_internal_contract_cover(&internal));
+                assert!(is_vacuous_harness_cover(&internal));
+            }
+            let user = cover("my_harness", description, unsat);
+            assert!(!is_internal_contract_cover(&user));
+            assert!(!is_vacuous_harness_cover(&user));
+            assert!(vacuity_message(&user).is_none());
+            let other = cover("my::kani::internal::contract_check_mode", description, unsat);
+            assert!(!is_internal_contract_cover(&other));
+        }
+        let user = cover("my_harness", CONTRACT_VACUITY_COVER_DESC, CheckStatus::Satisfied);
+        assert_eq!(filter_contract_vacuity_cover(vec![user.clone()]), vec![user.clone()]);
+        let result = format_result(
+            &vec![user],
+            VerificationStatus::Success,
+            false,
+            FailedProperties::None,
+            false,
+        );
+        assert!(result.contains("1 of 1 cover properties satisfied"), "{result}");
+    }
 
     #[test]
     fn streamed_fixture_preserves_live_message_order() {
