@@ -17,6 +17,8 @@ on:
         type: string
 
 permissions:
+  # Start the required checks on the PR (`scripts/ci/start_pr_checks.sh`).
+  actions: write
   contents: write
   pull-requests: write
 
@@ -25,27 +27,16 @@ jobs:
     if: github.repository == 'model-checking/kani'
     runs-on: ubuntu-24.04
     steps:
-      # A token from the Kani bot GitHub App, so the PR triggers CI. Without the App, fall back to
-      # the default token: the PR then needs a close and reopen to run CI.
-      - name: Get the Kani bot token
-        id: app-token
-        if: vars.KANI_BOT_APP_ID != ''
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ vars.KANI_BOT_APP_ID }}
-          private-key: ${{ secrets.KANI_BOT_PRIVATE_KEY }}
-
       - name: Checkout Kani
         uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
           submodules: true
-          token: ${{ steps.app-token.outputs.token || github.token }}
 
       - name: Bump the version
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           # Only Cargo.lock changes, so stable cargo is enough and Kani's toolchain is not needed.
           RUSTUP_TOOLCHAIN: stable
         run: |
@@ -54,9 +45,9 @@ jobs:
           echo "version=$version" >> $GITHUB_ENV
 
       - name: Create Pull Request
+        id: create_pr
         uses: peter-evans/create-pull-request@v8
         with:
-          token: ${{ steps.app-token.outputs.token || github.token }}
           commit-message: Bump Kani version to ${{ env.version }}
           branch: release-${{ env.version }}
           delete-branch: true
@@ -67,3 +58,13 @@ jobs:
             Before merging, review the `CHANGELOG.md` section: it lists the PRs merged since the last release, without the routine ones (toolchain upgrades, cargo updates, dependabot and Charon bumps).
 
             After merging, follow the remaining steps in [RELEASE.md](https://github.com/${{ github.repository }}/blob/main/RELEASE.md): push the `kani-${{ env.version }}` tag, review and publish the draft release, and `cargo publish` the `kani-verifier` crate.
+
+      # PRs opened with the default `GITHUB_TOKEN` don't trigger CI. Start the required checks on
+      # the PR branch. If this fails, close and reopen the PR.
+      - name: Start the required checks on the PR
+        if: ${{ hashFiles('scripts/ci/start_pr_checks.sh') != '' && (steps.create_pr.outputs.pull-request-operation == 'created' || steps.create_pr.outputs.pull-request-operation == 'updated') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: ${{ steps.create_pr.outputs.pull-request-branch }}
+          PR_NUMBER: ${{ steps.create_pr.outputs.pull-request-number }}
+        run: ./scripts/ci/start_pr_checks.sh "$PR_BRANCH" "$PR_NUMBER"

@@ -77,8 +77,9 @@ Everything is automated except the maintainer's review, the tag push and the pub
    version to X.Y.Z" from the `release-X.Y.Z` branch. It bumps the version of every Kani crate,
    updates `Cargo.lock`, and adds a `## [X.Y.Z]` section to `CHANGELOG.md` that lists the PRs merged
    since the last release, without the routine ones (toolchain upgrades, cargo updates, dependabot
-   and Charon bumps). CI runs on the PR, including the `Release Bundle` workflow, which builds and
-   tests the bundles for all four hosts.
+   and Charon bumps). PRs opened by workflows don't start CI by themselves, so the workflow starts
+   it with `scripts/ci/start_pr_checks.sh`: the required checks, and the `Release Bundle` workflow,
+   which builds and tests the bundles for all four hosts.
 2. **Review (maintainer).** Check the `CHANGELOG.md` section: highlight breaking changes and drop
    entries that don't matter to users. Then merge the PR.
 3. **Tag (maintainer).** Push the `kani-X.Y.Z` tag on the merge commit:
@@ -112,6 +113,9 @@ Toolchain upgrades are automated too. Each one opens a PR that a maintainer revi
 
 ## If something fails
 
+- **A bot PR has no checks.** The release PR and the toolchain, cargo, CBMC, Charon and Z3 update
+  PRs start their CI with `scripts/ci/start_pr_checks.sh`. If that step failed, run
+  `scripts/ci/start_pr_checks.sh <branch> <PR number>` yourself, or close and reopen the PR.
 - **No release PR was opened.** Check the `Release PR` workflow run. It skips the PR if the
   `release-X.Y.Z` branch already exists. You can also run the workflow by hand, with an explicit
   `version`.
