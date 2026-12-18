@@ -24,6 +24,7 @@ use crate::kani_middle::attributes;
 use rustc_public::mir::mono::Instance;
 use rustc_public::ty::FnDef;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::str::FromStr;
 use strum::IntoEnumIterator;
 use strum_macros::{EnumIter, EnumString, IntoStaticStr};
@@ -434,16 +435,16 @@ pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
 /// both the Kani library (`kani_core::kani_lib!(core)`) and the code under verification.
 pub fn duplicate_kani_functions() -> Vec<(FnDef, FnDef)> {
     let mut first: HashMap<KaniFunction, FnDef> = HashMap::new();
-    let mut duplicates = vec![];
-    for (kani_function, fn_def) in kani_function_definitions() {
-        match first.get(&kani_function) {
-            Some(earlier) => duplicates.push((*earlier, fn_def)),
-            None => {
-                first.insert(kani_function, fn_def);
+    kani_function_definitions()
+        .into_iter()
+        .filter_map(|(kani_function, fn_def)| match first.entry(kani_function) {
+            Entry::Occupied(earlier) => Some((*earlier.get(), fn_def)),
+            Entry::Vacant(entry) => {
+                entry.insert(fn_def);
+                None
             }
-        }
-    }
-    duplicates
+        })
+        .collect()
 }
 
 /// Ensure we have the valid definitions.

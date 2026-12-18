@@ -465,9 +465,10 @@ impl TransformPass for FunctionWithContractPass {
         match instance.ty().kind().rigid().unwrap() {
             RigidTy::FnDef(def, args) => {
                 if let Some(mode) = self.contract_mode(tcx, *def) {
+                    let closures = ContractClosures::find(tcx, *def, &body);
                     if mode == ContractMode::SimpleCheck {
-                        let (reentry, nested) = self.check_modes(tcx, *def, instance, &body);
-                        self.mark_unused_check(tcx, *def, &body, reentry, nested);
+                        let (reentry, nested) = self.check_modes(tcx, *def, instance, &closures);
+                        self.mark_unused_check(&closures, reentry, nested);
                         let new_body = self.set_check_mode(tcx, body, instance, reentry, nested);
                         return (true, new_body);
                     }
@@ -480,7 +481,7 @@ impl TransformPass for FunctionWithContractPass {
                     {
                         self.check_arbitrary_cycle(tcx, *def, args);
                     }
-                    self.mark_unused(tcx, *def, &body, mode);
+                    self.mark_unused(&closures, mode);
                     let new_body = self.set_mode(tcx, body, mode);
                     (true, new_body)
                 } else if KaniAttributes::for_instance(tcx, instance).fn_marker()
@@ -772,14 +773,14 @@ impl FunctionWithContractPass {
         tcx: TyCtxt,
         fn_def: FnDef,
         instance: Instance,
-        body: &Body,
+        closures: &ContractClosures,
     ) -> (ContractMode, ContractMode) {
         let nested =
             if self.assert_contracts { ContractMode::Assert } else { ContractMode::Original };
         let path = find_reentry_path(tcx, instance, &self.stubs);
         debug!(?path, "check_modes: call path back to the function under verification");
         let reentry = if path.is_some() {
-            if self.report_missing_arbitrary(tcx, fn_def, body) {
+            if self.report_missing_arbitrary(tcx, fn_def, closures.replace) {
                 // Compilation fails. Do not keep the replacement, so that `AnyModifiesPass`
                 // does not report the same types again.
                 nested
@@ -804,13 +805,9 @@ impl FunctionWithContractPass {
     /// slice `[E]`, except for thin raw pointers when Kani generates them with `any_raw`, and for
     /// `str`. Each error points at the contract clause that havocs the value: the `modifies`
     /// clause of a target, or the contract for the return value.
-    fn report_missing_arbitrary(&self, tcx: TyCtxt, fn_def: FnDef, body: &Body) -> bool {
+    fn report_missing_arbitrary(&self, tcx: TyCtxt, fn_def: FnDef, replace: Instance) -> bool {
         let Some(kani_any) = self.kani_any else { return false };
-        let contract =
-            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let Some(replace_body) = closure_instance(body, contract.replaced_with.as_str())
-            .and_then(|replace| crate::kani_middle::body_without_tail_calls(tcx, replace))
-        else {
+        let Some(replace_body) = crate::kani_middle::body_without_tail_calls(tcx, replace) else {
             return false;
         };
         let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, fn_def.def_id()));
@@ -1117,12 +1114,12 @@ impl FunctionWithContractPass {
     }
 
     /// Select any unused closure for body deletion.
-    fn mark_unused(&mut self, tcx: TyCtxt, fn_def: FnDef, body: &Body, mode: ContractMode) {
-        let contract =
-            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
-        let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
-        let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
+    fn mark_unused(&mut self, closures: &ContractClosures, mode: ContractMode) {
+        let ContractClosures {
+            check: check_closure,
+            replace: replace_closure,
+            assert: assert_closure,
+        } = *closures;
         match mode {
             ContractMode::Original => {
                 // No contract instrumentation needed. Add all closures to the list of unused.
@@ -1155,17 +1152,15 @@ impl FunctionWithContractPass {
     /// closure.
     fn mark_unused_check(
         &mut self,
-        tcx: TyCtxt,
-        fn_def: FnDef,
-        body: &Body,
+        closures: &ContractClosures,
         reentry: ContractMode,
         nested: ContractMode,
     ) {
-        let contract =
-            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
-        let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
-        let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
+        let ContractClosures {
+            check: check_closure,
+            replace: replace_closure,
+            assert: assert_closure,
+        } = *closures;
         let TyKind::RigidTy(RigidTy::Closure(check_def, _)) = check_closure.ty().kind() else {
             unreachable!("the check closure is a closure")
         };
@@ -1331,6 +1326,26 @@ fn find_mode_call(tcx: TyCtxt, body: &MutableBody) -> (SourceInstruction, Place,
 }
 
 /// The instance of the closure named `name` in `body`, the body of an instance of `fn_def`.
+/// The contract closures of a function with a contract, found once in its body.
+#[derive(Clone, Copy)]
+struct ContractClosures {
+    check: Instance,
+    replace: Instance,
+    assert: Instance,
+}
+
+impl ContractClosures {
+    fn find(tcx: TyCtxt, fn_def: FnDef, body: &Body) -> Self {
+        let contract =
+            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
+        ContractClosures {
+            check: find_closure(tcx, fn_def, body, contract.checked_with.as_str()),
+            replace: find_closure(tcx, fn_def, body, contract.replaced_with.as_str()),
+            assert: find_closure(tcx, fn_def, body, contract.asserted_with.as_str()),
+        }
+    }
+}
+
 fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> Instance {
     closure_instance(body, name).unwrap_or_else(|| {
         tcx.sess.dcx().err(format!(

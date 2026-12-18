@@ -97,21 +97,14 @@ impl<'a> ContractConditionsHandler<'a> {
     /// ```
     ///
     /// Such that the first vector contains everything up to and including the single result havoc,
-    /// the second one the rest, excluding the consumption and the return, and the third one the
-    /// consumption.
+    /// the second one the rest, excluding the consumption and the return, and the third value is
+    /// the consumption, if any.
     ///
-    fn split_replace(&self, mut stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<Stmt>, Vec<Stmt>) {
+    fn split_replace(&self, mut stmts: Vec<Stmt>) -> (Vec<Stmt>, Vec<Stmt>, Option<Stmt>) {
         // Pop the return result since we always re-add it.
         stmts.pop();
         // Likewise the consumption of the arguments; re-added at the tail.
-        let consume = match stmts.pop() {
-            Some(stmt) if is_replace_consumption(&stmt) => vec![stmt],
-            Some(stmt) => {
-                stmts.push(stmt);
-                vec![]
-            }
-            None => vec![],
-        };
+        let consume = stmts.pop_if(|stmt| is_replace_consumption(stmt));
 
         let idx = stmts
             .iter()
@@ -145,9 +138,9 @@ impl<'a> ContractConditionsHandler<'a> {
         &self,
         before: &[Stmt],
         after: &[Stmt],
-        consume: &[Stmt],
+        consume: Option<&Stmt>,
     ) -> TokenStream {
-        let consume = quote!(#(#consume)*);
+        let consume = quote!(#consume);
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
                 let Self { attr_copy, .. } = self;
@@ -283,7 +276,7 @@ impl<'a> ContractConditionsHandler<'a> {
         let sig = &self.annotated_fn.sig;
         let output = &sig.output;
         let before = self.initial_replace_stmts();
-        let body = self.expand_replace_body(&before, &[], &[self.consume_like_body()]);
+        let body = self.expand_replace_body(&before, &[], Some(&self.consume_like_body()));
 
         quote!(
             #[kanitool::is_contract_generated(replace)]
@@ -296,7 +289,7 @@ impl<'a> ContractConditionsHandler<'a> {
     pub fn expand_replace(&self, closure: &mut Stmt) {
         let body = closure_body(closure);
         let (before, after, consume) = self.split_replace(mem::take(&mut body.block.stmts));
-        let stream = self.expand_replace_body(&before, &after, &consume);
+        let stream = self.expand_replace_body(&before, &after, consume.as_ref());
         *body = syn::parse2(stream).unwrap();
     }
 }
