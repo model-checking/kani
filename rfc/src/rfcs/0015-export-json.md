@@ -218,7 +218,7 @@ selected by these flags: never use their name as `--harness`. Contract-proof har
 by their own function path, not their contract target.
 
 **Bounded results.** Mandatory `is_bounded` is true exactly when autoharness generated the harness and
-bounded at least one argument because `--autoharness-bounded-arguments` was passed and its type lacked
+bounded at least one argument because `--bounded-arguments` was passed and its type lacked
 an unbounded `Arbitrary` strategy. Success then proves only inputs within that bound. Manual harnesses
 and generated ones needing no bounded argument report false. This is independent of `is_ctor_based`;
 `is_bounded == false` alone does not establish unrestricted inputs.
@@ -227,7 +227,7 @@ and generated ones needing no bounded argument report false. This is independent
 the harness and some generated value contains an `Rc` or `Arc` (directly or nested, e.g. a struct
 field or `Vec` element). Kani models their reference counts with only finitely many states, so success
 does not cover every count a caller could produce, e.g. code comparing `strong_count` against specific
-values. Such arguments need no `--autoharness-bounded-arguments`, so this is independent of
+values. Such arguments need no `--bounded-arguments`, so this is independent of
 `is_bounded`. Manual harnesses report false even if they call `kani::any::<Rc<T>>()`; their authors
 choose the inputs.
 

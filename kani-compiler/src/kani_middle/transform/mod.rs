@@ -34,11 +34,16 @@ use rustc_middle::ty::{EarlyBinder, TyCtxt, TypingEnv};
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
+use rustc_span::def_id::DefId;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
 pub use internal_mir::RustcInternalMir;
+
+pub(super) fn is_adt_constructor(tcx: TyCtxt, def_id: DefId) -> bool {
+    matches!(tcx.def_kind(def_id), DefKind::Ctor(..))
+}
 
 /// Build the `Body` for an instance whose body `rustc_public` does not surface.
 ///
@@ -48,21 +53,32 @@ pub use internal_mir::RustcInternalMir;
 /// imported from other crates even though rustc can still build their (trivial)
 /// shim body. We reconstruct it here the same way `rustc_public`'s `BodyBuilder`
 /// would: fetch the instance MIR and monomorphize it, then convert to the stable
-/// representation. Any other bodyless instance is a genuine error and panics.
-fn build_missing_body(tcx: TyCtxt, instance: Instance) -> Body {
+/// representation. Returns `None` for any other instance.
+fn build_missing_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
     let internal_instance = rustc_internal::internal(tcx, instance);
-    assert!(
-        matches!(tcx.def_kind(internal_instance.def_id()), DefKind::Ctor(..)),
-        "expected a body for instance `{}`",
-        instance.name()
-    );
+    if !is_adt_constructor(tcx, internal_instance.def_id()) {
+        return None;
+    }
     let internal_body = tcx.instance_mir(internal_instance.def).clone();
     let mono_body = internal_instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         TypingEnv::fully_monomorphized(),
         EarlyBinder::bind(tcx, internal_body),
     );
-    rustc_internal::stable(&mono_body)
+    Some(rustc_internal::stable(&mono_body))
+}
+
+/// The body of `instance` before any Kani transformation, or `None` if it has none.
+///
+/// This is the body `checked_body` returns, except for a constructor whose body
+/// `rustc_public::Instance::body()` does not surface: that one is built by `build_missing_body`,
+/// which instantiates and normalizes rustc's MIR for the constructor. Codegen uses the same
+/// body through `BodyTransformation::body_ref`.
+///
+/// Use this rather than `checked_body` for any reachable instance: a constructor imported from
+/// another crate is reachable whenever it is used as a function value (e.g. `.map(Some)`).
+pub(crate) fn instance_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
+    crate::kani_middle::checked_body(tcx, instance).or_else(|| build_missing_body(tcx, instance))
 }
 
 mod automatic;
@@ -156,8 +172,9 @@ impl BodyTransformation {
             .entry(instance)
             .or_insert_with(|| {
                 // Transform and add to the cache if there's no existing entry.
-                let mut body = crate::kani_middle::checked_body(tcx, instance)
-                    .unwrap_or_else(|| build_missing_body(tcx, instance));
+                let mut body = instance_body(tcx, instance).unwrap_or_else(|| {
+                    panic!("expected a body for instance `{}`", instance.name())
+                });
 
                 let mut modified = false;
                 let mut body_source = instance;

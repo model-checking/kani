@@ -1,0 +1,13 @@
+Checking harness check_int_tuple_return...
+Status: SUCCESS\
+Description: "contract check: the function returns the input and zero"
+VERIFICATION:- SUCCESSFUL
+
+Checking harness replace_int_tuple_return...
+Status: SUCCESS\
+Description: "stub_verified: the result satisfies the postcondition"
+Status: SATISFIED\
+Description: "stub_verified: the second field can be 0"
+Status: SATISFIED\
+Description: "stub_verified: the second field can be 1"
+VERIFICATION:- SUCCESSFUL
