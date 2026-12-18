@@ -3,9 +3,7 @@
 
 use crate::call_cbmc::ExitStatus;
 use crate::cbmc_output_parser::{CheckStatus, Property, SourceLocation, TraceItem};
-use crate::cbmc_property_renderer::{
-    is_vacuous_autoharness_cover, is_vacuous_precondition_cover, vacuity_message,
-};
+use crate::cbmc_property_renderer::vacuity;
 use crate::harness_runner::HarnessResult;
 use crate::session::KaniSession;
 use anyhow::{Context, Result};
@@ -184,26 +182,9 @@ impl SarifLog {
                             },
                         });
                     }
-                    for prop in properties.iter() {
-                        let Some(text) = vacuity_message(prop) else { continue };
-                        let (rule_id, desc) = if is_vacuous_autoharness_cover(prop) {
-                            (
-                                "kani.autoharness.vacuous",
-                                "No generated input reaches the function under test",
-                            )
-                        } else if is_vacuous_precondition_cover(prop) {
-                            (
-                                "kani.contract.vacuous_precondition",
-                                "No input satisfies the precondition of the function under \
-                                 verification",
-                            )
-                        } else {
-                            (
-                                "kani.contract.vacuous",
-                                "No execution reaches the contract check of the function under \
-                                 verification",
-                            )
-                        };
+                    for vacuity in properties.iter().filter_map(vacuity) {
+                        let text = vacuity.message();
+                        let (rule_id, desc) = vacuity.sarif_rule();
                         rules.entry(rule_id.to_string()).or_insert_with(|| ReportingDescriptor {
                             id: rule_id.to_string(),
                             short_description: Message { text: desc.to_string() },

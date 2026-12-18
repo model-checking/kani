@@ -288,8 +288,7 @@ fn format_item_terse(_item: &ParserItem) -> Option<String> {
 /// arithmetic overflow checks) and cover properties (specified using the
 /// `kani::cover` macro) separately. Cover properties currently do not impact
 /// the overall verification success or failure, except that a harness fails
-/// when no input reaches its autoharness vacuity cover (see
-/// `is_vacuous_harness_cover`).
+/// when one of Kani's internal vacuity covers is not satisfied (see [vacuity]).
 ///
 /// TODO: We could `write!` to `result_str` instead
 /// <https://github.com/model-checking/kani/issues/1480>
@@ -435,8 +434,8 @@ pub fn format_result(
         let failure_message = build_failure_message(prop.description.clone(), &prop.trace.clone());
         result_str.push_str(&failure_message);
     }
-    for message in properties.iter().filter_map(vacuity_message) {
-        let vacuity_line = format!("{message}\n");
+    for vacuity in properties.iter().filter_map(vacuity) {
+        let vacuity_line = format!("{}\n", vacuity.message());
         result_str.push_str(&vacuity_line);
     }
 
@@ -445,17 +444,11 @@ pub fn format_result(
     } else {
         style("FAILED").red()
     };
-    let vacuous = properties.iter().find(|prop| is_vacuous_harness_cover(prop));
-    let should_panic_info = if should_panic && let Some(prop) = vacuous {
-        // A vacuous harness fails because it checks nothing, not because of the panics, which
-        // happen before the check, if at all.
-        if is_vacuous_autoharness_cover(prop) {
-            " (vacuous harness: no generated input reaches the function under test)"
-        } else if is_vacuous_precondition_cover(prop) {
-            " (vacuous harness: the precondition of the contract is never satisfied)"
-        } else {
-            " (vacuous harness: the contract check was never reached)"
-        }
+    // A vacuous harness fails because it checks nothing, not because of the panics, which happen
+    // before the check, if at all.
+    let vacuous = || properties.iter().find_map(vacuity);
+    let should_panic_info = if should_panic && let Some(vacuity) = vacuous() {
+        vacuity.should_panic_suffix()
     } else if should_panic {
         match failed_properties {
             FailedProperties::None => " (encountered no panics, but at least one was expected)",
@@ -681,48 +674,86 @@ fn is_unsatisfied(prop: &Property) -> bool {
     matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
 }
 
-/// Whether `prop` is a `cover_function_reached` cover (kani-compiler, `automatic.rs`) that no
-/// input can satisfy, or a cover of the contract check of a `proof_for_contract` harness
-/// (see [filter_contract_vacuity_cover]) that no execution reaches, which makes the harness
-/// vacuous.
-pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
-    (is_autoharness_cover(prop) || is_internal_contract_cover(prop)) && is_unsatisfied(prop)
+/// Why a harness is vacuous: the reason that one of Kani's internal vacuity covers gives when no
+/// execution reaches it (see [vacuity]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vacuity<'a> {
+    /// No input that an automatic harness generates reaches `function` (the cover of
+    /// `cover_function_reached` in kani-compiler's `automatic.rs`).
+    Autoharness { function: &'a str },
+    /// A `proof_for_contract` harness reaches the contract check, but no input satisfies the
+    /// precondition (the cover of `kani::internal::contract_precondition_holds`).
+    PreconditionNeverHolds,
+    /// No execution of a `proof_for_contract` harness reaches the contract check (the cover of
+    /// `kani::internal::contract_check_mode`).
+    CheckNeverReached,
 }
 
-/// The line reporting a vacuous harness, if `prop` is a cover that makes it vacuous.
-pub fn vacuity_message(prop: &Property) -> Option<String> {
-    if !is_vacuous_harness_cover(prop) {
+/// The vacuity that `prop` reports, if it is one of Kani's internal vacuity covers and no
+/// execution satisfies it.
+pub fn vacuity(prop: &Property) -> Option<Vacuity<'_>> {
+    if !is_unsatisfied(prop) {
         return None;
     }
     if is_autoharness_cover(prop) {
-        let function = &prop.description[VACUITY_COVER_DESC.len()..];
-        return Some(format!("Vacuous harness: no generated input reaches {function}"));
+        let function = prop.description.strip_prefix(VACUITY_COVER_DESC)?;
+        Some(Vacuity::Autoharness { function })
+    } else if is_contract_cover(prop, &PRECONDITION_COVER) {
+        Some(Vacuity::PreconditionNeverHolds)
+    } else {
+        is_contract_cover(prop, &CHECK_COVER).then_some(Vacuity::CheckNeverReached)
     }
-    if is_vacuous_precondition_cover(prop) {
-        return Some(
-            "Vacuous harness: the precondition of the function under verification is never \
-             satisfied. No input of the harness satisfies its `requires` clauses, so the \
-             contract check checks nothing."
+}
+
+impl Vacuity<'_> {
+    /// The line that reports the vacuous harness.
+    pub fn message(self) -> String {
+        match self {
+            Vacuity::Autoharness { function } => {
+                format!("Vacuous harness: no generated input reaches {function}")
+            }
+            Vacuity::PreconditionNeverHolds => "Vacuous harness: the precondition of the function \
+                under verification is never satisfied. No input of the harness satisfies its \
+                `requires` clauses, so the contract check checks nothing."
                 .to_string(),
-        );
+            Vacuity::CheckNeverReached => "Vacuous harness: no execution reaches the contract \
+                check of the function under verification. A call made while Kani evaluates a \
+                contract clause does not check the contract."
+                .to_string(),
+        }
     }
-    Some(
-        "Vacuous harness: no execution reaches the contract check of the function under \
-         verification. A call made while Kani evaluates a contract clause does not check the \
-         contract."
-            .to_string(),
-    )
-}
 
-/// Whether `prop` reports a contract harness that reaches the check, but whose inputs never
-/// satisfy the precondition.
-pub fn is_vacuous_precondition_cover(prop: &Property) -> bool {
-    is_vacuous_harness_cover(prop) && is_contract_cover(prop, &PRECONDITION_COVER)
-}
+    /// The reason in the status line of a vacuous `should_panic` harness.
+    pub fn should_panic_suffix(self) -> &'static str {
+        match self {
+            Vacuity::Autoharness { .. } => {
+                " (vacuous harness: no generated input reaches the function under test)"
+            }
+            Vacuity::PreconditionNeverHolds => {
+                " (vacuous harness: the precondition of the contract is never satisfied)"
+            }
+            Vacuity::CheckNeverReached => {
+                " (vacuous harness: the contract check was never reached)"
+            }
+        }
+    }
 
-/// Whether `prop` reports a vacuous automatic harness, rather than a vacuous contract harness.
-pub fn is_vacuous_autoharness_cover(prop: &Property) -> bool {
-    is_vacuous_harness_cover(prop) && is_autoharness_cover(prop)
+    /// The SARIF rule id and its short description.
+    pub fn sarif_rule(self) -> (&'static str, &'static str) {
+        match self {
+            Vacuity::Autoharness { .. } => {
+                ("kani.autoharness.vacuous", "No generated input reaches the function under test")
+            }
+            Vacuity::PreconditionNeverHolds => (
+                "kani.contract.vacuous_precondition",
+                "No input satisfies the precondition of the function under verification",
+            ),
+            Vacuity::CheckNeverReached => (
+                "kani.contract.vacuous",
+                "No execution reaches the contract check of the function under verification",
+            ),
+        }
+    }
 }
 
 /// Determines if there is property with status `FAILURE` and the given description
@@ -1031,12 +1062,11 @@ mod tests {
         for file in [None, Some("")] {
             let internal = cover_in(file, "kani::internal::automatic_harness", &text, unsat);
             assert!(is_autoharness_cover(&internal));
-            assert!(is_vacuous_autoharness_cover(&internal));
+            assert!(matches!(vacuity(&internal), Some(Vacuity::Autoharness { .. })));
         }
         let user = cover_in(Some("src/lib.rs"), "my_harness", &text, unsat);
         assert!(!is_autoharness_cover(&user));
-        assert!(!is_vacuous_harness_cover(&user));
-        assert!(vacuity_message(&user).is_none());
+        assert!(vacuity(&user).is_none());
         let check =
             cover("kani::internal::contract_check_mode", CONTRACT_VACUITY_COVER_DESC, unsat);
         let user_sat = cover_in(Some("src/lib.rs"), "my_harness", &text, CheckStatus::Satisfied);
@@ -1057,12 +1087,11 @@ mod tests {
             for module in ["kani::internal::", "core::kani::internal::"] {
                 let internal = cover(&format!("{module}{function}"), description, unsat);
                 assert!(is_internal_contract_cover(&internal));
-                assert!(is_vacuous_harness_cover(&internal));
+                assert!(vacuity(&internal).is_some());
             }
             let user = cover("my_harness", description, unsat);
             assert!(!is_internal_contract_cover(&user));
-            assert!(!is_vacuous_harness_cover(&user));
-            assert!(vacuity_message(&user).is_none());
+            assert!(vacuity(&user).is_none());
             let other = cover("my::kani::internal::contract_check_mode", description, unsat);
             assert!(!is_internal_contract_cover(&other));
             // A user module `crate::kani::internal` prints like the real one, but its cover has
@@ -1074,7 +1103,7 @@ mod tests {
                 unsat,
             );
             assert!(!is_internal_contract_cover(&local));
-            assert!(!is_vacuous_harness_cover(&local));
+            assert!(vacuity(&local).is_none());
         }
         let user = cover("my_harness", CONTRACT_VACUITY_COVER_DESC, CheckStatus::Satisfied);
         assert_eq!(filter_contract_vacuity_cover(vec![user.clone()]), vec![user.clone()]);
