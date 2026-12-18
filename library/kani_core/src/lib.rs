@@ -967,9 +967,13 @@ macro_rules! kani_intrinsics {
             /// reaches it, the harness checks nothing, and kani-driver reports it as vacuous.
             ///
             /// See [enter_contract_clause] regarding the symbol name.
+            /// It only reads and writes the contract state in statics, whose addresses are
+            /// always valid, so Kani does not add pointer checks to it (as for the functions of
+            /// `mem_init`). The same holds for [end_contract_check].
             #[doc(hidden)]
             #[inline(never)]
             #[kanitool::fn_marker = "ContractCheckModeModel"]
+            #[kanitool::disable_checks(pointer)]
             #[unsafe(export_name = "__VERIFIER_kani_contract_check_mode")]
             pub fn contract_check_mode(
                 instance: usize,
@@ -1030,6 +1034,7 @@ macro_rules! kani_intrinsics {
             #[doc(hidden)]
             #[inline(never)]
             #[kanitool::fn_marker = "EndContractCheckModel"]
+            #[kanitool::disable_checks(pointer)]
             #[unsafe(export_name = "__VERIFIER_kani_end_contract_check")]
             pub fn end_contract_check() {
                 unsafe {
