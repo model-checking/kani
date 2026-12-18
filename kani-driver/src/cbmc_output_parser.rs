@@ -341,6 +341,7 @@ pub enum CheckStatus {
     Unreachable,
     Uncovered,     // for `code_coverage` properties only
     Unsatisfiable, // for `cover` properties only
+    Error,         // returned by CBMC when using SMT solvers
 }
 
 impl std::fmt::Display for CheckStatus {
@@ -357,6 +358,8 @@ impl std::fmt::Display for CheckStatus {
             // impossible to definitively conclude whether other properties hold or not.
             CheckStatus::Unknown => style("UNDETERMINED").yellow(),
             CheckStatus::Unsatisfiable => style("UNSATISFIABLE").yellow(),
+            // CBMC returns ERROR when using SMT solvers and the solver encounters an error.
+            CheckStatus::Error => style("ERROR").red(),
         };
         write!(f, "{check_str}")
     }
@@ -373,10 +376,11 @@ enum Action {
 ///
 /// CBMC's JSON output is defined as a JSON array which contains:
 ///  1. One program at the beginning (i.e., a message with CBMC's version).
-///  2. Messages, which can appears anywhere, and are either status messages or error messages.
+///  2. Messages, which can appear anywhere, and are either status messages or error messages.
 ///  3. Verification results, another JSON array with all individual checks.
-///  4. Prover status, at the end. Because the verification results depends on
-///     our postprocessing, this is not used.
+///  4. Prover status, at the end. Because the verification results depend on
+///     our postprocessing, its value is not used, but its presence shows that
+///     CBMC finished writing the verification results.
 ///
 /// The parser reads the output line by line. A line may trigger one action, and
 /// the action may return a parsed item.

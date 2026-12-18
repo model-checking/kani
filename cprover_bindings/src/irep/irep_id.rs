@@ -565,6 +565,7 @@ pub enum IrepId {
     FloatbvMinus,
     FloatbvMult,
     FloatbvDiv,
+    FloatbvMod,
     FloatbvRem,
     FloatbvTypecast,
     CompoundLiteral,
@@ -595,6 +596,7 @@ pub enum IrepId {
     Used,
     IsUsed,
     CSpecLoopInvariant,
+    CSpecDecreases,
     CSpecRequires,
     CSpecEnsures,
     CSpecAssigns,
@@ -836,6 +838,7 @@ pub enum IrepId {
     VectorGt,
     VectorLt,
     FloatbvRoundToIntegral,
+    ShuffleVector,
 }
 
 impl IrepId {
@@ -1454,6 +1457,7 @@ impl IrepId {
             IrepId::FloatbvMinus => "floatbv_minus",
             IrepId::FloatbvMult => "floatbv_mult",
             IrepId::FloatbvDiv => "floatbv_div",
+            IrepId::FloatbvMod => "floatbv_mod",
             IrepId::FloatbvRem => "floatbv_rem",
             IrepId::FloatbvTypecast => "floatbv_typecast",
             IrepId::CompoundLiteral => "compound_literal",
@@ -1484,6 +1488,7 @@ impl IrepId {
             IrepId::Used => "used",
             IrepId::IsUsed => "is_used",
             IrepId::CSpecLoopInvariant => "#spec_loop_invariant",
+            IrepId::CSpecDecreases => "#spec_decreases",
             IrepId::CSpecRequires => "#spec_requires",
             IrepId::CSpecEnsures => "#spec_ensures",
             IrepId::CSpecAssigns => "#spec_assigns",
@@ -1731,6 +1736,7 @@ impl IrepId {
             IrepId::VectorGt => "vector->",
             IrepId::VectorLt => "vector-<",
             IrepId::FloatbvRoundToIntegral => "floatbv_round_to_integral",
+            IrepId::ShuffleVector => "shuffle_vector",
         }
     }
 }

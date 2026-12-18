@@ -5,6 +5,12 @@
 set -o pipefail
 set -o nounset
 
+# Run Kani as a user would, outside `cargo run`. Compiletest inherits
+# `RUSTC_BOOTSTRAP=1` from `.cargo/config.toml`, which would hide a missing
+# `RUSTC_BOOTSTRAP` in Kani's own cargo and kani-compiler calls on a stable
+# toolchain.
+unset RUSTC_BOOTSTRAP
+
 RS_FILE="modified.rs"
 cp original.rs ${RS_FILE}
 

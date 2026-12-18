@@ -13,21 +13,22 @@ use crate::kani_middle::transform::body::{
 };
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
+use rustc_hir::attrs::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
-use rustc_smir::rustc_internal;
-use stable_mir::mir::mono::Instance;
-use stable_mir::mir::{
+use rustc_public::mir::mono::Instance;
+use rustc_public::mir::{
     BasicBlockIdx, BinOp, Body, ConstOperand, LocalDecl, Operand, Rvalue, StatementKind,
     Terminator, TerminatorKind,
 };
-use stable_mir::ty::{
+use rustc_public::rustc_internal;
+use rustc_public::ty::{
     FnDef, GenericArgKind, GenericArgs, IntTy, MirConst, RigidTy, Span, Ty, TyKind, UintTy,
 };
 use std::collections::HashMap;
 use tracing::debug;
 
 /// Generate the body for a few Kani intrinsics.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RustcIntrinsicsPass {
     /// Used to cache FnDef lookups for intrinsics models.
     models: HashMap<KaniModel, FnDef>,
@@ -62,10 +63,10 @@ impl TransformPass for RustcIntrinsicsPass {
     }
 }
 
-fn is_panic_function(tcx: &TyCtxt, def_id: rustc_smir::stable_mir::DefId) -> bool {
+fn is_panic_function(tcx: &TyCtxt, def_id: rustc_public::DefId) -> bool {
     let def_id = rustc_internal::internal(*tcx, def_id);
     Some(def_id) == tcx.lang_items().panic_fn()
-        || tcx.has_attr(def_id, rustc_span::sym::rustc_const_panic_str)
+        || tcx.is_lang_item(def_id, LangItem::PanicDisplay)
         || Some(def_id) == tcx.lang_items().panic_fmt()
         || Some(def_id) == tcx.lang_items().begin_panic_fn()
 }
@@ -116,8 +117,8 @@ impl RustcIntrinsicsPass {
         // Double check input parameters of `offset` operation.
         let offset_ty = op2.ty(body.locals()).unwrap();
         let pointer_ty = op1.ty(body.locals()).unwrap();
-        validate_offset(tcx, offset_ty, statement.span);
-        validate_raw_ptr(tcx, pointer_ty, statement.span);
+        validate_offset(tcx, offset_ty, statement.source_info.span);
+        validate_raw_ptr(tcx, pointer_ty, statement.source_info.span);
         tcx.dcx().abort_if_errors();
 
         let pointee_ty = pointer_ty.kind().builtin_deref(true).unwrap().ty;
@@ -180,8 +181,8 @@ impl MutMirVisitor for ReplaceIntrinsicCallVisitor<'_, '_> {
                 let intrinsic = Intrinsic::from_instance(&instance);
                 debug!(?intrinsic, "handle_terminator");
                 match intrinsic {
+                    Intrinsic::AlignOfVal => self.models[&KaniModel::AlignOfVal],
                     Intrinsic::SizeOfVal => self.models[&KaniModel::SizeOfVal],
-                    Intrinsic::MinAlignOfVal => self.models[&KaniModel::AlignOfVal],
                     Intrinsic::PtrOffsetFrom => self.models[&KaniModel::PtrOffsetFrom],
                     Intrinsic::PtrOffsetFromUnsigned => {
                         self.models[&KaniModel::PtrOffsetFromUnsigned]
@@ -203,7 +204,7 @@ impl MutMirVisitor for ReplaceIntrinsicCallVisitor<'_, '_> {
             // Construct the wrapper types needed to insert our resolved model [Instance]
             // back into the MIR as an operand.
             let literal = MirConst::try_new_zero_sized(new_instance.ty()).unwrap();
-            let span = term.span;
+            let span = term.source_info.span;
             let new_func = ConstOperand { span, user_ty: None, const_: literal };
             *func = Operand::Constant(new_func);
             self.changed = true;

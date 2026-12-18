@@ -4,6 +4,12 @@
 
 set +e
 
+# Run Kani as a user would, outside `cargo run`. Compiletest inherits
+# `RUSTC_BOOTSTRAP=1` from `.cargo/config.toml`, which would hide a missing
+# `RUSTC_BOOTSTRAP` in Kani's own cargo and kani-compiler calls on a stable
+# toolchain.
+unset RUSTC_BOOTSTRAP
+
 pushd sample_crate > /dev/null
 cargo clean
 
@@ -17,6 +23,8 @@ output=$(cargo kani playback -Z concrete-playback --only-codegen --message-forma
 executable=$(echo ${output} |
     jq 'select(.reason == "compiler-artifact") | select(.executable != null) | .executable')
 
+# Only the file name is asserted on: the directory cargo puts the executable in is cargo's to
+# choose, and it changed in cargo 1.99 (artifacts moved out of `debug/deps`).
 echo "[TEST] Executable"
 echo ${executable}
 
