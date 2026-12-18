@@ -156,6 +156,7 @@ const UNWINDING_ASSERT_REC_DESC: &str = "recursion unwinding assertion";
 const UNDEFINED_FUNCTION_DESC: &str = "undefined function should be unreachable";
 const VACUITY_COVER_DESC: &str = kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX;
 const CONTRACT_VACUITY_COVER_DESC: &str = kani_metadata::CONTRACT_VACUITY_COVER;
+const CONTRACT_PRECONDITION_COVER_DESC: &str = kani_metadata::CONTRACT_PRECONDITION_COVER;
 
 impl ParserItem {
     /// Determines if an item must be skipped or not.
@@ -574,39 +575,55 @@ pub fn postprocess_result(properties: Vec<Property>, extra_ptr_checks: bool) -> 
     filter_contract_vacuity_cover(results_after_cover_checks)
 }
 
-/// Remove the cover that a `proof_for_contract` harness reaches when it starts the contract
-/// check (see `kani::internal::contract_check_mode`), unless no execution reaches it, which makes
-/// the harness vacuous. It is an internal check, so it does not show up in the results or count
-/// as a cover property of the harness. An automatic harness has its own vacuity cover, so its
-/// contract cover is always removed.
+/// Remove the covers that a `proof_for_contract` harness reaches when it starts the contract
+/// check (see `kani::internal::contract_check_mode`), and when the check assumed the
+/// precondition (see `kani::internal::contract_precondition_holds`), unless no execution reaches
+/// one of them, which makes the harness vacuous. They are internal checks, so they do not show up
+/// in the results or count as cover properties of the harness. Only the first cover that no
+/// execution reaches is kept: if no execution reaches the check, none satisfies the precondition
+/// either. An automatic harness has its own vacuity cover, which comes before the contract check,
+/// so its cover of the contract check is always removed.
 fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
     let has_autoharness_cover = properties
         .iter()
         .any(|prop| prop.is_cover_property() && prop.description.starts_with(VACUITY_COVER_DESC));
+    let check_unreached = properties
+        .iter()
+        .any(|prop| is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC) && is_unsatisfied(prop));
     properties
         .into_iter()
         .filter(|prop| {
-            !is_contract_vacuity_cover(prop)
-                || (!has_autoharness_cover
-                    && matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable))
+            if is_contract_cover(prop, CONTRACT_VACUITY_COVER_DESC) {
+                !has_autoharness_cover && is_unsatisfied(prop)
+            } else if is_contract_cover(prop, CONTRACT_PRECONDITION_COVER_DESC) {
+                !check_unreached && is_unsatisfied(prop)
+            } else {
+                true
+            }
         })
         .collect()
 }
 
-/// Whether `prop` is the cover of `kani::internal::contract_check_mode`.
-fn is_contract_vacuity_cover(prop: &Property) -> bool {
-    prop.is_cover_property() && prop.description == CONTRACT_VACUITY_COVER_DESC
+/// Whether `prop` is the internal contract cover with the description `desc`.
+fn is_contract_cover(prop: &Property, desc: &str) -> bool {
+    prop.is_cover_property() && prop.description == desc
+}
+
+/// Whether no execution satisfies the cover `prop`.
+fn is_unsatisfied(prop: &Property) -> bool {
+    matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
 }
 
 /// Whether `prop` is a `cover_function_reached` cover (kani-compiler, `automatic.rs`) that no
-/// input can satisfy, or the cover of the contract check of a `proof_for_contract` harness
+/// input can satisfy, or a cover of the contract check of a `proof_for_contract` harness
 /// (see [filter_contract_vacuity_cover]) that no execution reaches, which makes the harness
 /// vacuous.
 pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
     prop.is_cover_property()
         && (prop.description.starts_with(VACUITY_COVER_DESC)
-            || prop.description == CONTRACT_VACUITY_COVER_DESC)
-        && matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
+            || prop.description == CONTRACT_VACUITY_COVER_DESC
+            || prop.description == CONTRACT_PRECONDITION_COVER_DESC)
+        && is_unsatisfied(prop)
 }
 
 /// The line reporting a vacuous harness, if `prop` is a cover that makes it vacuous.
@@ -614,15 +631,29 @@ pub fn vacuity_message(prop: &Property) -> Option<String> {
     if !is_vacuous_harness_cover(prop) {
         return None;
     }
-    match prop.description.strip_prefix(VACUITY_COVER_DESC) {
-        Some(function) => Some(format!("Vacuous harness: no generated input reaches {function}")),
-        None => Some(
-            "Vacuous harness: no execution reaches the contract check of the function under \
-             verification. A call made while Kani evaluates a contract clause does not check \
-             the contract."
-                .to_string(),
-        ),
+    if let Some(function) = prop.description.strip_prefix(VACUITY_COVER_DESC) {
+        return Some(format!("Vacuous harness: no generated input reaches {function}"));
     }
+    if is_vacuous_precondition_cover(prop) {
+        return Some(
+            "Vacuous harness: the precondition of the function under verification is never \
+             satisfied. No input of the harness satisfies its `requires` clauses, so the \
+             contract check checks nothing."
+                .to_string(),
+        );
+    }
+    Some(
+        "Vacuous harness: no execution reaches the contract check of the function under \
+         verification. A call made while Kani evaluates a contract clause does not check the \
+         contract."
+            .to_string(),
+    )
+}
+
+/// Whether `prop` reports a contract harness that reaches the check, but whose inputs never
+/// satisfy the precondition.
+pub fn is_vacuous_precondition_cover(prop: &Property) -> bool {
+    is_vacuous_harness_cover(prop) && prop.description == CONTRACT_PRECONDITION_COVER_DESC
 }
 
 /// Whether `prop` reports a vacuous automatic harness, rather than a vacuous contract harness.

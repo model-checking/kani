@@ -950,6 +950,23 @@ macro_rules! kani_intrinsics {
                 }
             }
 
+            /// Mark that the contract check started by [contract_check_mode] assumed the
+            /// precondition, and is about to run the body. The check closure calls this function
+            /// right before it calls the body.
+            ///
+            /// It reaches a cover, which kani-driver recognizes by its description
+            /// (`kani_metadata::CONTRACT_PRECONDITION_COVER`): if an execution reaches the check
+            /// but none reaches this cover, no input of the harness satisfies the precondition,
+            /// so the check checks nothing, and kani-driver reports the harness as vacuous.
+            #[doc(hidden)]
+            #[inline(never)]
+            pub fn contract_precondition_holds() {
+                super::cover(
+                    true,
+                    "proof_for_contract: an execution satisfies the precondition of the contract",
+                );
+            }
+
             /// Mark the end of the contract check started by [contract_check_mode].
             ///
             /// See [enter_contract_clause] regarding the symbol name.

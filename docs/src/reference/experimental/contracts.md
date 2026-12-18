@@ -138,6 +138,7 @@ This also holds for a re-entry while Kani evaluates a contract clause, such as t
 
 A call to the function made while Kani evaluates a contract clause runs the body of the function: it does not check the contract.
 A `proof_for_contract` harness that never checks the contract, for example because it only calls the function in the contract clause of another function, fails as vacuous.
+So does a harness whose inputs never satisfy the precondition of the function, for example a harness that calls `f(0)` when `f` requires `x > 0`.
 
 The `#[kani::recursion]` attribute is deprecated.
 Kani used to require it on recursive functions with a contract, but it now detects recursion, so the attribute has no effect, and Kani warns when it is used.

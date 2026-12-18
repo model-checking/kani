@@ -58,6 +58,14 @@ pub const AUTOHARNESS_VACUITY_COVER_PREFIX: &str = "autoharness: a generated inp
 pub const CONTRACT_VACUITY_COVER: &str =
     "proof_for_contract: an execution reaches the contract check";
 
+/// The description of the cover that the check of a contract reaches after it assumes the
+/// precondition, right before it runs the body (see `kani::internal::contract_precondition_holds`).
+/// kani-driver reports a harness that reaches the check but not this cover as vacuous: no input
+/// of the harness satisfies the precondition, so the check checks nothing. It hides the cover
+/// otherwise.
+pub const CONTRACT_PRECONDITION_COVER: &str =
+    "proof_for_contract: an execution satisfies the precondition of the contract";
+
 /// The structure of `.kani-metadata.json` files, which are emitted for each crate
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KaniMetadata {

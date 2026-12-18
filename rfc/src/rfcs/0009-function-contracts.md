@@ -577,6 +577,10 @@ that every recursion that Kani misses fails verification.
 it only calls the function in a contract clause, checks nothing. The first call
 reaches a cover. If no execution reaches it, the driver reports the harness as
 vacuous and fails it. Otherwise the driver hides the cover, which is internal.
+The check closure reaches a second cover after it assumes the precondition,
+right before it calls the body. A harness that reaches the check but not this
+cover gives no input that satisfies the precondition, so it checks nothing
+either, and the driver reports it as vacuous too.
 
 **Known limitation.** The search follows a function pointer or a trait object
 from the code that creates it. A recursion through a function pointer or a trait

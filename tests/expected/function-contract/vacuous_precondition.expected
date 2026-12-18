@@ -1,0 +1,20 @@
+Checking harness contradiction...
+ ** 0 of 1 cover properties satisfied (1 unreachable)
+Vacuous harness: the precondition of the function under verification is never satisfied. No input of the harness satisfies its `requires` clauses, so the contract check checks nothing.
+VERIFICATION:- FAILED
+
+Checking harness assumed_away...
+ ** 0 of 1 cover properties satisfied (1 unreachable)
+Vacuous harness: the precondition of the function under verification is never satisfied. No input of the harness satisfies its `requires` clauses, so the contract check checks nothing.
+VERIFICATION:- FAILED
+
+Checking harness pre_violated...
+ ** 0 of 1 cover properties satisfied (1 unreachable)
+Vacuous harness: the precondition of the function under verification is never satisfied. No input of the harness satisfies its `requires` clauses, so the contract check checks nothing.
+VERIFICATION:- FAILED
+
+Verification failed for - contradiction
+Verification failed for - universal
+Verification failed for - assumed_away
+Verification failed for - pre_violated
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.

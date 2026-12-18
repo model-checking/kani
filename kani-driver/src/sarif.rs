@@ -3,7 +3,9 @@
 
 use crate::call_cbmc::ExitStatus;
 use crate::cbmc_output_parser::{CheckStatus, Property, SourceLocation, TraceItem};
-use crate::cbmc_property_renderer::{is_vacuous_autoharness_cover, vacuity_message};
+use crate::cbmc_property_renderer::{
+    is_vacuous_autoharness_cover, is_vacuous_precondition_cover, vacuity_message,
+};
 use crate::harness_runner::HarnessResult;
 use crate::session::KaniSession;
 use anyhow::{Context, Result};
@@ -188,6 +190,12 @@ impl SarifLog {
                             (
                                 "kani.autoharness.vacuous",
                                 "No generated input reaches the function under test",
+                            )
+                        } else if is_vacuous_precondition_cover(prop) {
+                            (
+                                "kani.contract.vacuous_precondition",
+                                "No input satisfies the precondition of the function under \
+                                 verification",
                             )
                         } else {
                             (

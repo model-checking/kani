@@ -134,9 +134,13 @@ impl<'a> ContractConditionsHandler<'a> {
             redefs_mut_only,
         );
         let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+        // The other attributes add their statements around these ones: the preconditions are
+        // assumed before them, so `contract_precondition_holds` is reached only if an input
+        // satisfies the preconditions.
         parse_quote!(
             let #wrapper_arg_ident = (#mut_recv);
             #modifies_closure
+            kani::internal::contract_precondition_holds();
             let #result : #return_type = #modifies_ident(#wrapper_arg_ident);
             #result
         )

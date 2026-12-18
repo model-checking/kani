@@ -180,6 +180,7 @@
 //!                 #[allow(dead_code, unused_variables, unused_mut)]
 //!                 let mut __kani_modifies_div =
 //!                     kani_force_fn_once_with_args(|_wrapper_arg: _| -> u32 { dividend / divisor });
+//!                 kani::internal::contract_precondition_holds();
 //!                 let result_kani_internal: u32 = __kani_modifies_div(_wrapper_arg);
 //!                 kani::assert(
 //!                     kani::internal::apply_closure(
@@ -310,6 +311,7 @@
 //!                 let mut __kani_modifies_modify = kani_force_fn_once_with_args(|_wrapper_arg: _| {
 //!                     *ptr += 1;
 //!                 });
+//!                 kani::internal::contract_precondition_holds();
 //!                 let result_kani_internal: () = __kani_modifies_modify(_wrapper_arg);
 //!                 kani::assert(
 //!                     kani::internal::apply_closure(
