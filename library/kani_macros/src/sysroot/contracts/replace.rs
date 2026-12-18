@@ -84,6 +84,8 @@ impl<'a> ContractConditionsHandler<'a> {
     ///
     /// // multiple target havocs
     /// unsafe { kani::internal::write_any(__kani_modifies_target_0) };
+    /// // argument redefinitions
+    /// let arg = arg;
     /// // multiple postconditions
     /// kani::assume(postcond);
     /// // multiple argument copy (used in postconditions) cleanups
@@ -228,6 +230,15 @@ impl<'a> ContractConditionsHandler<'a> {
                 // the result havoc, which every `modifies` attribute keeps in front of the
                 // havocs (see `split_replace`), so this also holds for targets in separate
                 // attributes.
+                //
+                // The havocs go right after the result havoc. On the first expansion, the
+                // statements after it are the argument redefinitions of
+                // `initial_replace_stmts` (`let t = t;`), which move the arguments into new
+                // locals. A target in the storage of an argument passed by value (such as the
+                // `Cell` of a token) points into the old local, so it must be havocked before
+                // the move copies its value into the new one, which the postconditions read
+                // and the replacement drops. On later expansions, `split_replace` puts the
+                // redefinitions in `after`, so the havocs of every attribute precede them.
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
                 let first = before.iter().filter(|stmt| is_replace_target(stmt)).count();
                 let targets: Vec<Ident> = (first..first + attr.len())
@@ -248,11 +259,13 @@ impl<'a> ContractConditionsHandler<'a> {
                     .position(is_replace_return_havoc)
                     .expect("ICE: Could not find result let binding in statement sequence");
                 let (entry, rest) = before.split_at(havoc_pos);
+                let (result_havoc, redefs) = rest.split_at(1);
                 quote!({
                     #(#entry)*
                     #(#target_stmts)*
-                    #(#rest)*
+                    #(#result_havoc)*
                     #(#havoc_stmts)*
+                    #(#redefs)*
                     #(#after)*
                     #consume
                     #result

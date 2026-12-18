@@ -279,12 +279,11 @@
 //!                 kani::assert(*ptr < 100, stringify!(*ptr < 100));
 //!                 let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
 //!                 let remember_kani_internal_2e780b148d45b5c8 = *ptr + 1;
-//!                 let result_kani_internal: () = kani::any_modifies();
-//!                 unsafe {
-//!                     kani::internal::write_any(kani::internal::Pointer::assignable(
-//!                         kani::internal::untracked_deref(&ptr),
-//!                     ))
+//!                 let __kani_modifies_target_0 = unsafe {
+//!                     kani::internal::Pointer::assignable(kani::internal::untracked_deref(&ptr))
 //!                 };
+//!                 let result_kani_internal: () = kani::any_modifies();
+//!                 unsafe { kani::internal::write_any(__kani_modifies_target_0) };
 //!                 let ptr = ptr;
 //!                 kani::assume(kani::internal::apply_closure(
 //!                     |result| (remember_kani_internal_2e780b148d45b5c8) == *ptr,

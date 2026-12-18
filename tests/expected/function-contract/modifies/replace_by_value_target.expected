@@ -1,0 +1,21 @@
+rec::{closure#1}.assertion\
+- Status: FAILURE\
+- Description: "|&r| !outer || !r"
+
+stub_set_both.panic\
+- Status: FAILURE\
+- Description: ""set_both leaves SEEN false""
+
+stub_set_bottom.panic\
+- Status: FAILURE\
+- Description: ""set_bottom leaves SEEN false""
+
+stub_set_top.panic\
+- Status: FAILURE\
+- Description: ""set_top leaves SEEN false""
+
+Verification failed for - check_rec
+Verification failed for - stub_set_both
+Verification failed for - stub_set_bottom
+Verification failed for - stub_set_top
+Complete - 3 successfully verified harnesses, 4 failures, 7 total.
