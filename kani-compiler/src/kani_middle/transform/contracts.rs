@@ -351,7 +351,8 @@ fn is_thin_raw_pointer(ty: Ty) -> bool {
 /// For the function under contract verification, the mode is chosen at run time by
 /// `kani::internal::contract_check_mode`: the first call checks the contract, and a call that
 /// re-enters the same instance while the check is in progress uses the contract replacement
-/// (induction) if the function may call itself, or the body otherwise. See [Self::check_modes].
+/// (induction) if the compiler found a call path back to the instance. Otherwise the re-entry
+/// fails verification as an unsupported construct. See [Self::check_modes].
 #[derive(Debug, Default, Clone)]
 pub struct FunctionWithContractPass {
     /// Function that is being checked, if any.
@@ -1143,9 +1144,9 @@ impl FunctionWithContractPass {
 
 /// Enumeration that store the value of which implementation should be selected.
 ///
-/// Keep the discriminant values in sync with [kani::internal::mode]. The value 1
-/// (`RECURSION_CHECK`) is no longer selected: re-entries of the function under contract
-/// verification are dispatched by `kani::internal::contract_check_mode`.
+/// Keep the discriminant values in sync with [kani::internal::mode]. The value 1 (the removed
+/// `RECURSION_CHECK`) is unused: re-entries of the function under contract verification are
+/// dispatched by `kani::internal::contract_check_mode`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ContractMode {
     Original = 0,

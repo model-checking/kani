@@ -883,10 +883,6 @@ macro_rules! kani_intrinsics {
             /// Keep the original body.
             pub const ORIGINAL: Mode = 0;
 
-            /// Run the check with recursion support. No longer selected: the re-entries of the
-            /// function under contract verification are dispatched by [contract_check_mode].
-            pub const RECURSION_CHECK: Mode = 1;
-
             /// Run the check of the function under contract verification.
             pub const SIMPLE_CHECK: Mode = 2;
 

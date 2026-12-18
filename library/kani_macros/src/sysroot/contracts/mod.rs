@@ -87,8 +87,9 @@
 //! `kani::internal::contract_check_mode`, which picks the mode of each call at
 //! run time: the first call runs the check closure (induction step), and a call
 //! that re-enters the same instance while the check runs uses the replace
-//! closure (application of the induction hypothesis) if the compiler found that
-//! the function may call itself, or the assert closure otherwise. Because the
+//! closure (application of the induction hypothesis) if the compiler found a
+//! call path back to the instance. Otherwise the re-entry fails verification as
+//! an unsupported construct (see `check_modes` in kani-compiler). Because the
 //! replacement only checks the conditions and does not perform other
 //! computation we will only ever go "one recursion level deep", making
 //! inductive verification very efficient.
@@ -519,7 +520,7 @@ enum ContractConditionsData {
 }
 
 /// Enumeration that stores (some of) the contract mode values.
-/// We elide the Original and RecursiveCheck variants because we don't need them for any work in this crate.
+/// We elide the Original variant because we don't need it for any work in this crate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ContractMode {
     SimpleCheck,

@@ -617,7 +617,8 @@ impl CallGraph {
                 continue;
             }
             if stop(&item) {
-                if how == Reach::Live && !reached.iter().any(|(found, _)| *found == item) {
+                // `visited` holds each pair once, so an item is pushed at most once.
+                if how == Reach::Live {
                     reached.push((item, distance));
                 }
                 continue;
