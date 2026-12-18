@@ -4,7 +4,7 @@
 use crate::args::{BackendOption, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::codegen_units::{CodegenUnit, Stubs, args_satisfy_predicates};
-use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -100,7 +100,7 @@ impl AnyModifiesPass {
         };
         AnyModifiesPass {
             kani_any,
-            kani_any_raw: contract_any_raw(queries),
+            kani_any_raw: contract_any_raw(queries, kani_fns),
             kani_any_modifies,
             kani_write_any,
             kani_write_any_slim,
@@ -285,14 +285,12 @@ impl AnyModifiesPass {
     }
 }
 
-fn contract_any_raw(queries: &QueryDb) -> Option<FnDef> {
-    queries.kani_functions().get(&KaniHook::AnyRaw.into()).copied().filter(|_| {
-        match queries.args().backend {
-            #[cfg(feature = "cprover")]
-            BackendOption::CProver => true,
-            #[cfg(feature = "llbc")]
-            BackendOption::Llbc => false,
-        }
+fn contract_any_raw(queries: &QueryDb, kani_fns: &HashMap<KaniFunction, FnDef>) -> Option<FnDef> {
+    kani_fns.get(&KaniHook::AnyRaw.into()).copied().filter(|_| match queries.args().backend {
+        #[cfg(feature = "cprover")]
+        BackendOption::CProver => true,
+        #[cfg(feature = "llbc")]
+        BackendOption::Llbc => false,
     })
 }
 
@@ -547,11 +545,17 @@ impl FunctionWithContractPass {
                     (check_fn, replace_fns)
                 }
             };
-            let run_contract_fn =
-                queries.kani_functions().get(&KaniModel::RunContract.into()).copied();
+            // Each call to `queries.kani_functions()` checks every entry of the map (see
+            // `validate_kani_functions`), and this constructor runs for every codegen unit, with
+            // or without contracts. So look the map up once.
+            let kani_fns = queries.kani_functions();
+            let kani_fn = |function: KaniFunction| kani_fns.get(&function).copied();
+            let check_instance = |hook: KaniHook| {
+                Instance::resolve(kani_fns[&hook.into()], &GenericArgs(vec![])).unwrap()
+            };
+            let run_contract_fn = kani_fn(KaniModel::RunContract.into());
             assert!(run_contract_fn.is_some(), "Failed to find Kani run contract function");
-            let in_clause_fn =
-                queries.kani_functions().get(&KaniModel::InContractClause.into()).copied();
+            let in_clause_fn = kani_fn(KaniModel::InContractClause.into());
             assert!(in_clause_fn.is_some(), "Failed to find Kani in-contract-clause function");
             FunctionWithContractPass {
                 check_fn,
@@ -561,37 +565,24 @@ impl FunctionWithContractPass {
                 unused_closures: Default::default(),
                 run_contract_fn,
                 in_clause_fn,
-                kani_any: queries.kani_functions().get(&KaniModel::Any.into()).copied(),
+                kani_any: kani_fn(KaniModel::Any.into()),
                 arbitrary_cycle_checked: Default::default(),
-                contract_check_mode_fn: queries
-                    .kani_functions()
-                    .get(&KaniModel::ContractCheckMode.into())
-                    .copied(),
-                run_contract_check_fn: queries
-                    .kani_functions()
-                    .get(&KaniModel::RunContractCheck.into())
-                    .copied(),
+                contract_check_mode_fn: kani_fn(KaniModel::ContractCheckMode.into()),
+                run_contract_check_fn: kani_fn(KaniModel::RunContractCheck.into()),
                 checked_instances: Default::default(),
                 check_closures: Default::default(),
-                unsupported_check: Some(CheckType::new_unsupported_check_assert_assume_false(
-                    queries,
-                )),
-                contract_instance_check: Some(CheckType::new_safety_check_assert_no_assume(
-                    queries,
-                )),
-                is_enforced_fn: queries
-                    .kani_functions()
-                    .get(&KaniHook::IsEnforcedContractInstance.into())
-                    .copied(),
-                kani_any_modifies: queries
-                    .kani_functions()
-                    .get(&KaniIntrinsic::AnyModifies.into())
-                    .copied(),
-                kani_write_any: queries
-                    .kani_functions()
-                    .get(&KaniIntrinsic::WriteAny.into())
-                    .copied(),
-                any_raw_available: contract_any_raw(queries).is_some(),
+                // As `CheckType::new_unsupported_check_assert_assume_false` and
+                // `CheckType::new_safety_check_assert_no_assume`, without another lookup.
+                unsupported_check: Some(CheckType::UnsupportedCheck(check_instance(
+                    KaniHook::UnsupportedCheck,
+                ))),
+                contract_instance_check: Some(CheckType::SafetyCheckNoAssume(check_instance(
+                    KaniHook::SafetyCheckNoAssume,
+                ))),
+                is_enforced_fn: kani_fn(KaniHook::IsEnforcedContractInstance.into()),
+                kani_any_modifies: kani_fn(KaniIntrinsic::AnyModifies.into()),
+                kani_write_any: kani_fn(KaniIntrinsic::WriteAny.into()),
+                any_raw_available: contract_any_raw(queries, kani_fns).is_some(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
