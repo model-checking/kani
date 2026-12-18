@@ -584,7 +584,10 @@ vacuous and fails it. Otherwise the driver hides the cover, which is internal.
 The check closure reaches a second cover after it assumes the precondition,
 right before it calls the body. A harness that reaches the check but not this
 cover gives no input that satisfies the precondition, so it checks nothing
-either, and the driver reports it as vacuous too.
+either, and the driver reports it as vacuous too. So a contract whose
+precondition is unsatisfiable on purpose, such as `requires(false)` on a
+function that must never be called, cannot have a passing harness, and neither
+can a `should_panic` harness whose precondition panics on every input.
 
 **Known limitation.** The search follows a function pointer or a trait object
 from the code that creates it. A recursion through a function pointer or a trait
@@ -807,7 +810,12 @@ records that a check started. A call outside a contract clause that would start 
 check, whatever its instance, and a first check of an instance that is not
 enforced, fail an assertion. Then the call checks the contract as the first
 call does. This is what CBMC already does for a second top-level call to the
-checked instance itself.
+checked instance itself. The check ends when the check closure returns, before
+the function drops the arguments that the body does not consume. So a call from
+the `Drop` of such an argument, which is a recursive call in the program, is
+reported as a second check. The two-instance compile error only applies to the
+harnesses that Kani compiles, so `--harness` selects the other harnesses of a
+crate that has such a harness.
 
 ### User supplied harnesses
 

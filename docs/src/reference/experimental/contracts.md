@@ -101,10 +101,13 @@ A harness can check the contract of only one instance of a generic function.
 Kani reports a compile-time error if a harness may check two instances, for example if it calls both `f::<u8>` and `f::<u16>`.
 The error stops the compilation of the whole crate, so Kani verifies none of its harnesses, not even the ones that check one instance.
 Check each instance in its own harness.
+To verify the other harnesses of the crate until then, select them with `--harness`: Kani only reports the error for the harnesses that it compiles.
 Kani finds these instances on the call graph of the harness, and enforces the `modifies` clause of the one it finds.
 The call graph can miss a call, for example through a function pointer or a trait object that the first call returned, or through an `extern` declaration of a Rust function.
 So Kani also checks at run time that a harness checks the contract of one call, to the instance whose `modifies` clause it enforces.
 A call outside a contract clause that would start a second check fails verification, whatever its instance, and so does a first check of another instance.
+This includes a call from the `Drop` implementation of an argument that the function takes by value but does not consume.
+The check ends before the function drops such an argument, so Kani reports the call as a second check, although in the program it is a recursive call.
 
 Keep in mind that:
 
@@ -143,6 +146,9 @@ This also holds for a re-entry while Kani evaluates a contract clause, such as t
 A call to the function made while Kani evaluates a contract clause runs the body of the function: it does not check the contract.
 A `proof_for_contract` harness that never checks the contract, for example because it only calls the function in the contract clause of another function, fails as vacuous.
 So does a harness whose inputs never satisfy the precondition of the function, for example a harness that calls `f(0)` when `f` requires `x > 0`.
+As a consequence, a contract whose precondition no input satisfies on purpose, such as `#[kani::requires(false)]` on a function that callers must never call, cannot have a passing `proof_for_contract` harness.
+Neither can a `#[kani::should_panic]` harness whose precondition panics on every input.
+`stub_verified` still accepts such a contract, since it only needs a harness for it, but that harness fails.
 
 The `#[kani::recursion]` attribute is deprecated.
 Kani used to require it on recursive functions with a contract, but it now detects recursion, so the attribute has no effect, and Kani warns when it is used.
