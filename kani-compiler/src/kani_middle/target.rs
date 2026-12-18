@@ -25,6 +25,12 @@ pub fn required_target_features(sess: &EarlySession) -> Vec<Symbol> {
             // AArch64 mandates Neon support
             _ => vec![sym::neon],
         }
+    } else if sess.target.arch == Arch::RiscV64 && sess.target.os != Os::None {
+        // The features of `riscv64gc` (`+m,+a,+f,+d,+c,+zicsr,+zifencei`), with the features
+        // each implies. The LP64D ABI requires `d`, and rustc warns when it is missing.
+        ["a", "c", "d", "f", "m", "zaamo", "zalrsc", "zca", "zicsr", "zifencei", "zmmul"]
+            .map(Symbol::intern)
+            .to_vec()
     } else {
         vec![]
     }
