@@ -192,7 +192,9 @@
 //! is admissible. Violating either results in a compile error. A call from the
 //! checked instance to another instance is allowed: Kani asserts the contract
 //! of that instance and checks its writes against the `modifies` clause of the
-//! checked instance.
+//! checked instance. The harness checks the contract of one call: a call to
+//! `foo` after that check ended fails verification, whatever its instance, for
+//! example a call through a function pointer that the first call returned.
 //!
 //! If any inputs have special invariants you *can* use `kani::assume` to
 //! enforce them but this may introduce unsoundness. In general all restrictions

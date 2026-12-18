@@ -393,6 +393,9 @@ pub struct FunctionWithContractPass {
     /// The check that fails verification when the function under contract verification
     /// re-enters itself through a recursion that Kani did not detect at compile time.
     unsupported_check: Option<CheckType>,
+    /// The check that fails verification when the harness starts a second check of the
+    /// function under contract verification.
+    second_check: Option<CheckType>,
     /// Cache of the `any_modifies` and `write_any` intrinsics, which the contract replacement
     /// uses to havoc the return value and the `modifies` targets.
     kani_any_modifies: Option<FnDef>,
@@ -543,6 +546,7 @@ impl FunctionWithContractPass {
                 unsupported_check: Some(CheckType::new_unsupported_check_assert_assume_false(
                     queries,
                 )),
+                second_check: Some(CheckType::new_safety_check_assert_no_assume(queries)),
                 kani_any_modifies: queries
                     .kani_functions()
                     .get(&KaniIntrinsic::AnyModifies.into())
@@ -821,11 +825,27 @@ impl FunctionWithContractPass {
     /// `SIMPLE_CHECK` for the call that starts the check, `reentry` for a re-entry, `nested`
     /// for a call to another instance, and `ORIGINAL` while evaluating a contract clause.
     ///
+    /// A call that would start a second check, after the first one ended, returns
+    /// [ContractMode::SecondCheck]. The instrumentation enforces the frame of one instance per
+    /// harness. Codegen rejects a harness that may check more than one instance
+    /// (`check_contract_instance`), but only on the static call graph: a harness can still reach
+    /// another instance through a function pointer or a trait object that the first check
+    /// returns, and the frame of that instance would not be checked. So such a call fails a
+    /// check, and then checks the contract like the first call, as the instrumentation does for
+    /// a second call to the checked instance:
+    ///
+    /// ```ignore
+    ///    let kani_contract_mode = kani::internal::contract_check_mode(id, reentry, nested);
+    ///    if kani_contract_mode == SECOND_CHECK {
+    ///        kani_contract_mode = SIMPLE_CHECK;
+    ///        kani::assert(false, "...");
+    ///    }
+    /// ```
+    ///
     /// If `reentry` is [ContractMode::UndetectedRecursion], Kani did not compile the contract
     /// replacement, so a re-entry fails verification with an unsupported-construct check:
     ///
     /// ```ignore
-    ///    let kani_contract_mode = kani::internal::contract_check_mode(id, reentry, nested);
     ///    if kani_contract_mode == UNDETECTED_RECURSION {
     ///        kani::unsupported("...");
     ///    }
@@ -858,15 +878,56 @@ impl FunctionWithContractPass {
             args,
             ret.clone(),
         );
-        let kind = if reentry == ContractMode::UndetectedRecursion {
-            let undetected_bb = new_body.push_raw_bb(BasicBlock {
+        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, instance.def.def_id()));
+        let goto_target = |new_body: &mut MutableBody| {
+            new_body.push_raw_bb(BasicBlock {
                 statements: vec![],
                 terminator: Terminator {
                     kind: TerminatorKind::Goto { target },
                     source_info: synthetic_source_info(span),
                 },
-            });
-            let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, instance.def.def_id()));
+            })
+        };
+
+        let second_bb = goto_target(&mut new_body);
+        let mut second = SourceInstruction::Terminator { bb: second_bb };
+        let simple_check =
+            new_body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
+        new_body.assign_to(
+            ret.clone(),
+            Rvalue::Use(simple_check, WithRetag::No),
+            &mut second,
+            InsertPosition::Before,
+        );
+        let fail = new_body.insert_assignment(
+            Rvalue::Use(
+                Operand::Constant(ConstOperand {
+                    span,
+                    user_ty: None,
+                    const_: MirConst::from_bool(false),
+                }),
+                WithRetag::No,
+            ),
+            &mut second,
+            InsertPosition::Before,
+        );
+        let msg = format!(
+            "The harness calls `{fn_name}` again after the contract check of an earlier call \
+             ended, directly or through a function pointer or a trait object. Kani checks the \
+             contract of only one call to `{fn_name}` per harness, and it may not check the \
+             `modifies` clause of another call"
+        );
+        new_body.insert_check(
+            self.second_check.as_ref().unwrap(),
+            &mut second,
+            InsertPosition::Before,
+            Some(fail),
+            &msg,
+        );
+        let mut branches = vec![(ContractMode::SecondCheck as u128, second_bb)];
+
+        if reentry == ContractMode::UndetectedRecursion {
+            let undetected_bb = goto_target(&mut new_body);
             let msg = format!(
                 "Kani could not detect at compile time that `{fn_name}` is recursive, so it \
                  cannot check the contract of `{fn_name}` by induction. A recursion that Kani \
@@ -880,15 +941,11 @@ impl FunctionWithContractPass {
                 None,
                 &msg,
             );
-            TerminatorKind::SwitchInt {
-                discr: Operand::Copy(ret),
-                targets: SwitchTargets::new(
-                    vec![(ContractMode::UndetectedRecursion as u128, undetected_bb)],
-                    target,
-                ),
-            }
-        } else {
-            TerminatorKind::Goto { target }
+            branches.push((ContractMode::UndetectedRecursion as u128, undetected_bb));
+        }
+        let kind = TerminatorKind::SwitchInt {
+            discr: Operand::Copy(ret),
+            targets: SwitchTargets::new(branches, target),
         };
         new_body.replace_terminator(
             &mode_call,
@@ -996,8 +1053,8 @@ impl FunctionWithContractPass {
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
             }
-            ContractMode::UndetectedRecursion => {
-                unreachable!("only a re-entry of the function under verification has this mode")
+            ContractMode::UndetectedRecursion | ContractMode::SecondCheck => {
+                unreachable!("only a call to the function under verification has this mode")
             }
         }
     }
@@ -1046,6 +1103,11 @@ enum ContractMode {
     /// contract verification that Kani did not detect at compile time, which fails
     /// verification (see [FunctionWithContractPass::set_check_mode]).
     UndetectedRecursion = 5,
+    /// Not a mode of the contract macros: the mode of a call to the function under contract
+    /// verification that would start a second contract check, after the first one ended. It
+    /// fails verification, and then checks the contract (see
+    /// [FunctionWithContractPass::set_check_mode]).
+    SecondCheck = 6,
 }
 
 /// A value that a contract replacement havocs.

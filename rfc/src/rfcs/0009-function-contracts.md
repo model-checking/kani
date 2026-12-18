@@ -514,8 +514,13 @@ fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
         }
     } else if CHECKED_INSTANCE == 0 {
         CHECKED_INSTANCE = instance;
-        kani::cover!(true, "...");  // the harness reaches the check
-        SIMPLE_CHECK          // the first call: check the contract
+        if CHECK_STARTED {
+            SECOND_CHECK      // a call after the check ended: fail, then check
+        } else {
+            CHECK_STARTED = true;
+            kani::cover!(true, "...");  // the harness reaches the check
+            SIMPLE_CHECK      // the first call: check the contract
+        }
     } else if CHECKED_INSTANCE == instance {
         reentry               // a recursive call
     } else {
@@ -524,7 +529,9 @@ fn contract_check_mode(instance: usize, reentry: Mode, nested: Mode) -> Mode {
 }
 ```
 
-The check closure resets `CHECKED_INSTANCE` when it returns. `instance`
+The check closure resets `CHECKED_INSTANCE` when it returns, but not
+`CHECK_STARTED`, so a harness checks the contract of one call (see
+"Polymorphism during contract checking"). `instance`
 identifies the monomorphized instance: a call from `f::<u8>` to `f::<u16>` is
 not a recursive call, so its contract is not assumed. It is asserted around its
 body (`nested` is `ASSERT`), as for any other function with a contract that the
@@ -774,6 +781,17 @@ not check the frame of the others. A call from the checked instance to another
 instance runs inside the check, so CBMC checks its writes against the frame of
 the checked instance, and Kani asserts the contract of the other instance (see
 "Recursion").
+
+The call graph misses some of these instances. It has the edge to a function
+pointer or a trait object where the pointer or object is created. If the
+checked instance creates and returns a pointer to code that calls another
+instance, the harness can call it after the first check ended, and start a
+second check of an instance whose frame CBMC does not check. So Kani also
+checks this at run time: `kani::internal::contract_check_mode` records that a
+check started, and a call that would start a second check, whatever its
+instance, fails an assertion. Then it checks the contract as the first call
+does. This is what CBMC already does for a second top-level call to the checked
+instance itself.
 
 ### User supplied harnesses
 

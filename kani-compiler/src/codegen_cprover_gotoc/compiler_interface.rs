@@ -605,6 +605,11 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
 /// frame of one function per harness, so Kani rejects a harness that may check more than one
 /// instance: the frame of the others would not be checked.
 ///
+/// The call graph has the edge to a function pointer or a trait object where it is created, so
+/// this misses an instance that the harness reaches through a pointer or an object that the
+/// checked instance returns, and calls after the first check ended. `contract_check_mode` fails
+/// verification for such a second check at run time.
+///
 /// Returns `None` if the harness does not reach the function, which `check_reachable_items`
 /// reports.
 fn check_contract_instance(

@@ -862,6 +862,12 @@ macro_rules! kani_intrinsics {
             /// [contract_check_mode]; the compiler checks for this value after the call.
             pub const UNDETECTED_RECURSION: Mode = 5;
 
+            /// Fail verification, and then check the contract as for `SIMPLE_CHECK`: the harness
+            /// called the function under contract verification again after the check of an
+            /// earlier call ended, which starts a second check. Only returned by
+            /// [contract_check_mode]; the compiler checks for this value after the call.
+            pub const SECOND_CHECK: Mode = 6;
+
             /// Identifies the instance of the function under contract verification whose
             /// check is in progress, or `0` if none is. Set by [contract_check_mode] when the
             /// harness calls the function, and cleared by [end_contract_check] when the check
@@ -873,6 +879,22 @@ macro_rules! kani_intrinsics {
             #[unsafe(export_name = "__CPROVER_kani_contract_checked_instance")]
             static mut CONTRACT_CHECKED_INSTANCE: usize = 0;
 
+            /// Whether a contract check started in this run. Set by [contract_check_mode] with
+            /// `CONTRACT_CHECKED_INSTANCE`, and never cleared.
+            ///
+            /// The contract instrumentation enforces the frame of one instance of the function
+            /// under contract verification per harness, which Kani picks on the static call
+            /// graph. A harness can still start a second check after the first one ended, for
+            /// example through a function pointer or a trait object that the first call
+            /// returned, possibly of another instance, whose frame would not be checked. So
+            /// [contract_check_mode] returns `SECOND_CHECK` for any later check, which fails
+            /// verification.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefix, see `CONTRACT_CLAUSE_DEPTH`).
+            #[unsafe(export_name = "__CPROVER_kani_contract_check_started")]
+            static mut CONTRACT_CHECK_STARTED: bool = false;
+
             /// The mode of a call to an instance of the function under contract verification.
             ///
             /// Kani replaces the mode selection of every instance of that function with a call
@@ -881,7 +903,9 @@ macro_rules! kani_intrinsics {
             /// the check is in progress, a call to the same instance is a re-entry and uses
             /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or
             /// `UNDETECTED_RECURSION` if Kani did not detect the recursion at compile time), and
-            /// a call to another instance uses `nested`.
+            /// a call to another instance uses `nested`. A call after the check ended would
+            /// start a second check, and fails verification (`SECOND_CHECK`, see
+            /// `CONTRACT_CHECK_STARTED`).
             ///
             /// Calls made while evaluating a contract clause use the original body, and do not
             /// start a check. The exception is a re-entry that Kani did not detect at compile
@@ -908,11 +932,16 @@ macro_rules! kani_intrinsics {
                         }
                     } else if CONTRACT_CHECKED_INSTANCE == 0 {
                         CONTRACT_CHECKED_INSTANCE = instance;
-                        super::cover(
-                            true,
-                            "proof_for_contract: an execution reaches the contract check",
-                        );
-                        SIMPLE_CHECK
+                        if CONTRACT_CHECK_STARTED {
+                            SECOND_CHECK
+                        } else {
+                            CONTRACT_CHECK_STARTED = true;
+                            super::cover(
+                                true,
+                                "proof_for_contract: an execution reaches the contract check",
+                            );
+                            SIMPLE_CHECK
+                        }
                     } else if CONTRACT_CHECKED_INSTANCE == instance {
                         reentry
                     } else {
