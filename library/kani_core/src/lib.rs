@@ -642,9 +642,8 @@ macro_rules! kani_intrinsics {
 
         /// Whether the function that calls this is the instance of the function under contract
         /// verification whose `modifies` clause the contract instrumentation enforces in this
-        /// harness. Kani picks that instance on the call graph of the harness, after it
-        /// transforms the bodies, so it generates the result when it generates the code of the
-        /// caller (see `internal::contract_check_mode`).
+        /// harness. Kani picks that instance after it transforms the bodies, so it generates the
+        /// result with the code of the caller (see `internal::contract_check_mode`).
         #[doc(hidden)]
         #[allow(dead_code)]
         #[kanitool::fn_marker = "IsEnforcedContractInstanceHook"]
@@ -925,13 +924,9 @@ macro_rules! kani_intrinsics {
             /// Whether a contract check started in this run. Set by [contract_check_mode] with
             /// `CONTRACT_CHECKED_INSTANCE`, and never cleared.
             ///
-            /// The contract instrumentation enforces the frame of one instance of the function
-            /// under contract verification per harness, which Kani picks on the static call
-            /// graph. A harness can still start a second check after the first one ended, for
-            /// example through a function pointer or a trait object that the first call
-            /// returned, possibly of another instance, whose frame would not be checked. So
-            /// [contract_check_mode] returns `SECOND_CHECK` for any later check, which fails
-            /// verification.
+            /// A harness checks the contract of one call, and the instrumentation enforces the
+            /// frame of one instance. So [contract_check_mode] returns `SECOND_CHECK` for any
+            /// later check, which fails verification.
             ///
             /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
             /// `__CPROVER_` symbol prefix, see `CONTRACT_CLAUSE_DEPTH`).
@@ -951,10 +946,9 @@ macro_rules! kani_intrinsics {
             /// `CONTRACT_CHECK_STARTED`).
             ///
             /// `enforced` says whether `instance` is the instance whose `modifies` clause the
-            /// contract instrumentation enforces. Kani picks it on the call graph of the harness,
-            /// which can miss a call, for example through an `extern` declaration of a Rust
-            /// function. A first check that starts on another instance would not have its frame
-            /// checked, so it fails verification (`UNENFORCED_CHECK`).
+            /// contract instrumentation enforces (see `check_contract_instance` in kani-compiler).
+            /// A first check that starts on another instance would not have its frame checked, so
+            /// it fails verification (`UNENFORCED_CHECK`).
             ///
             /// Calls made while evaluating a contract clause use the original body, and do not
             /// start a check. The exception is a re-entry that Kani did not detect at compile

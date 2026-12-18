@@ -717,12 +717,10 @@ fn check_contract_instance(
             ),
         )
         .with_note(format!(
-            "Kani checks the `modifies` clause (the frame) of only one instance of `{fn_name}` \
-             in a harness: `{}`, the nearest one on the call graph of the harness. The call graph \
-             counts every call or reference, also in code that does not run, except most of the \
-             code of the functions replaced with `stub_verified`. If the harness checks another \
-             instance, verification fails, even if that instance respects its frame (see \
-             https://github.com/model-checking/kani/issues/5350).",
+            "Kani enforces the `modifies` clause (the frame) of only one instance of `{fn_name}` \
+             in a harness: `{}`, the nearest one on its call graph. A check of another instance \
+             fails verification, even if that instance respects its frame. See \
+             https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions",
             enforced.trimmed_name()
         ))
         .with_help(format!(
