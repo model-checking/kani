@@ -1,0 +1,17 @@
+warning: the harness `return_value` may check the contract of more than one instance of `set`: `set::<B>`, `set::<A>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<B>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `modifies_target` may check the contract of more than one instance of `set`: `set::<B>`, `set::<A>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<B>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `argument_drop` may check the contract of more than one instance of `set`: `set::<B>`, `set::<A>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<B>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `clause_fn_pointer` may check the contract of more than one instance of `set`: `set::<B>`, `set::<A>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<B>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `two_checks` may check the contract of more than one instance of `set`: `set::<A>`, `set::<B>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<A>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+
+set::<B>.safety_check\
+- Status: FAILURE\
+- Description: "The harness calls `set` again after the contract check of an earlier call ended, directly or through a function pointer or a trait object. Kani checks the contract of only one call to `set` per harness, and it may not check the `modifies` clause of another call"
+
+Verification failed for - two_checks
+Complete - 8 successfully verified harnesses, 1 failures, 9 total.

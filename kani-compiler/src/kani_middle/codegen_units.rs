@@ -533,7 +533,7 @@ fn impl_derived_candidates(tcx: TyCtxt, def: FnDef) -> FxHashMap<usize, Vec<Ty>>
 /// Check whether instantiating the generic parameters of `def` with `args` satisfies all of
 /// `def`'s predicates (trait bounds and where clauses).
 /// `args` must be fully monomorphic.
-fn args_satisfy_predicates(tcx: TyCtxt, def: FnDef, args: &GenericArgs) -> bool {
+pub(crate) fn args_satisfy_predicates(tcx: TyCtxt, def: FnDef, args: &GenericArgs) -> bool {
     let infcx = tcx.infer_ctxt().build(TypingMode::PostAnalysis);
     let ocx = ObligationCtxt::new(&infcx);
     let param_env = ty::ParamEnv::empty();

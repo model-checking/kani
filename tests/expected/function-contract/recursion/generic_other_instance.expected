@@ -1,0 +1,7 @@
+warning: the `kani::recursion` attribute is deprecated and has no effect: Kani now detects recursion when it checks a function contract
+
+assertion\
+- Status: FAILURE\
+- Description: "|r| *r == 0"
+
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

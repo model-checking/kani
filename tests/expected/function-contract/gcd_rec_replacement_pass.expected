@@ -15,3 +15,5 @@ Frac::check_equals.panic\
 - Description: "x != 0 && y != 0"
 
 VERIFICATION:- SUCCESSFUL
+
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.

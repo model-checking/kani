@@ -34,7 +34,7 @@ use rustc_public::ty::{Allocation, ClosureKind, ConstantKind, RigidTy, Ty, TyKin
 use rustc_public::{CrateDef, ItemKind};
 #[cfg(debug_assertions)]
 use rustc_session::config::OutputType;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{Display, Formatter};
 #[cfg(debug_assertions)]
 use std::fs::File;
@@ -72,6 +72,26 @@ pub fn collect_reachable_items(
     let mut sorted_items: Vec<_> = collector.collected.into_iter().collect();
     sorted_items.sort_by_cached_key(|item| to_fingerprint(tcx, item));
     (sorted_items, collector.call_graph)
+}
+
+/// Collect the items that `body` may call or take the address of, as reachability analysis
+/// does: direct calls, drop glue, functions and closures that become function pointers, the
+/// methods of the vtables the body creates, and the items in its constants.
+///
+/// Unlike [`collect_reachable_items`], this does not follow the collected items.
+pub fn collect_body_items(tcx: TyCtxt, body: &Body) -> Vec<MonoItem> {
+    let mut collector = MonoItemsFnCollector { tcx, collected: FxHashSet::default(), body };
+    collector.visit_body(body);
+    collector.collected.into_iter().map(|CollectedItem { item, .. }| item).collect()
+}
+
+/// Collect the items that the initializer of a static refers to, as reachability analysis does.
+pub fn collect_static_items(tcx: TyCtxt, def: StaticDef) -> Vec<MonoItem> {
+    if is_anon_static(tcx, def.def_id()) {
+        return vec![];
+    }
+    let Ok(alloc) = def.eval_initializer() else { return vec![] };
+    alloc.provenance.ptrs.iter().flat_map(|(_, prov)| collect_alloc_items(tcx, prov.0)).collect()
 }
 
 /// Collect all (top-level) items in the crate that matches the given predicate.
@@ -548,6 +568,16 @@ pub struct CallGraph {
     back_edges: HashMap<Node, Vec<CollectedNode>>,
 }
 
+/// How [`CallGraph::first_reached`] reaches an item: in code that may start a contract check
+/// (`Live`), or only in code that runs while Kani evaluates a contract clause, or that never
+/// runs (`ClauseOnly`). A call made there cannot start a check, but a function pointer or a
+/// trait object created there can be called later, in live code.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Reach {
+    Live,
+    ClauseOnly,
+}
+
 /// Newtype around MonoItem.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 struct Node(pub MonoItem);
@@ -557,6 +587,63 @@ struct Node(pub MonoItem);
 struct CollectedNode(pub CollectedItem);
 
 impl CallGraph {
+    /// The items that satisfy `stop` and that are reachable from `roots` along a path whose
+    /// other items do not satisfy `stop`, i.e., the first items on each path that satisfy it,
+    /// and that the search reaches in [`Reach::Live`] code.
+    ///
+    /// The search starts at `roots` in live code. For each edge, `reach` says how the search
+    /// reaches the destination, given the source, how the search reached it, the destination,
+    /// and whether the edge is a direct call (otherwise the source refers to the destination,
+    /// for example by creating a function pointer or a vtable). An item that satisfies `stop` is
+    /// not followed.
+    ///
+    /// The result is sorted by the length of the shortest such path (the number of edges from
+    /// `roots`, whether or not the code that they come from runs), then by name, then by mangled
+    /// name, so that the order does not depend on hashing or on the order of the edges.
+    pub fn first_reached(
+        &self,
+        roots: &[MonoItem],
+        stop: impl Fn(&MonoItem) -> bool,
+        reach: impl Fn(&MonoItem, Reach, &MonoItem, bool) -> Reach,
+    ) -> Vec<MonoItem> {
+        // A breadth-first search finds each item at its shortest distance. An item can be
+        // reached both ways, so the search visits each pair of an item and a `Reach` once.
+        let mut visited: HashSet<(MonoItem, Reach)> = HashSet::new();
+        let mut queue: VecDeque<(MonoItem, Reach, usize)> =
+            roots.iter().map(|item| (item.clone(), Reach::Live, 0)).collect();
+        let mut reached: Vec<(MonoItem, usize)> = vec![];
+        while let Some((item, how, distance)) = queue.pop_front() {
+            if !visited.insert((item.clone(), how)) {
+                continue;
+            }
+            if stop(&item) {
+                // `visited` holds each pair once, so an item is pushed at most once.
+                if how == Reach::Live {
+                    reached.push((item, distance));
+                }
+                continue;
+            }
+            if let Some(edges) = self.edges.get(&Node(item.clone())) {
+                queue.extend(edges.iter().map(|CollectedNode(collected)| {
+                    let direct = collected.reason == CollectionReason::DirectCall;
+                    (
+                        collected.item.clone(),
+                        reach(&item, how, &collected.item, direct),
+                        distance + 1,
+                    )
+                }));
+            }
+        }
+        reached.sort_by_cached_key(|(item, distance)| {
+            let mangled = match item {
+                MonoItem::Fn(instance) => instance.mangled_name(),
+                _ => String::new(),
+            };
+            (*distance, Node(item.clone()).to_string(), mangled)
+        });
+        reached.into_iter().map(|(item, _)| item).collect()
+    }
+
     /// Add a new node into a graph.
     fn add_node(&mut self, item: MonoItem) {
         let node = Node(item);
