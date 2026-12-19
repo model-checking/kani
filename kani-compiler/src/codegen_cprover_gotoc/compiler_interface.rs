@@ -51,7 +51,7 @@ use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
 use std::cmp::min;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::fs::File;
 use std::io::BufWriter;
@@ -90,6 +90,7 @@ impl GotocCodegenBackend {
         check_contract: Option<InternalDefId>,
         mut global_passes: GlobalPasses,
         transformer: &mut BodyTransformation,
+        kani_functions: &HashMap<KaniFunction, FnDef>,
         thread_pool: &ThreadPool,
     ) -> (MinimalGotocCtx, Vec<MonoItem>, Option<AssignsContract>) {
         // This runs reachability analysis before global passes are applied.
@@ -142,8 +143,9 @@ impl GotocCodegenBackend {
 
         // Follow rustc naming convention (cx is abbrev for context).
         // https://rustc-dev-guide.rust-lang.org/conventions.html#naming-conventions
-        let mut gcx =
-            QUERY_DB.with(|db| GotocCtx::new(tcx, db.borrow().clone(), machine_model, transformer));
+        let mut gcx = QUERY_DB.with(|db| {
+            GotocCtx::new(tcx, db.borrow().clone(), machine_model, transformer, kani_functions)
+        });
         gcx.enforced_contract_instance = checked_instance;
         check_reachable_items(gcx.tcx, &gcx.queries, &items);
 
@@ -379,6 +381,11 @@ impl CodegenBackend for GotocCodegenBackend {
                 return codegen_results();
             }
 
+            // The functions of the Kani library, looked up once for the crate. The thread-local
+            // `QUERY_DB` does not cache them, so each `GotocCtx` would otherwise look them up
+            // again (see `QueryDb::kani_functions`).
+            let kani_functions = queries.kani_functions();
+
             // Create an empty thread pool. We will set the size later once we
             // concretely know the # of harnesses we need to analyze.
             let mut export_thread_pool = ThreadPool::empty();
@@ -447,6 +454,7 @@ impl CodegenBackend for GotocCodegenBackend {
                                     .map(|def| rustc_internal::internal(tcx, def.def_id())),
                                 template_passes.clone(),
                                 transformer,
+                                kani_functions,
                                 &export_thread_pool,
                             );
                             if min_gcx.has_loop_contracts {
@@ -488,6 +496,7 @@ impl CodegenBackend for GotocCodegenBackend {
                         Default::default(),
                         GlobalPasses::new(&queries, tcx),
                         &mut transformer,
+                        kani_functions,
                         &export_thread_pool,
                     );
                     assert!(contract_info.is_none());
