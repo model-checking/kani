@@ -16,7 +16,7 @@ use crate::kani_middle::{
 };
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::{
-    MirVisitor, Operand, Place, Rvalue, Statement, Terminator,
+    MirVisitor, Operand, Place, ProjectionElem, Rvalue, Statement, StatementKind, Terminator,
     mono::Instance,
     visit::{Location, PlaceContext},
 };
@@ -77,7 +77,18 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
 
 impl MirVisitor for InstrumentationVisitor<'_, '_> {
     fn visit_statement(&mut self, stmt: &Statement, location: Location) {
-        self.super_statement(stmt, location);
+        if let StatementKind::PlaceMention(place) = &stmt.kind {
+            // `let _ = P;` reads the pointers that `P` dereferences, but nothing of `P` itself.
+            for (idx, elem) in place.projection.iter().enumerate() {
+                if *elem == ProjectionElem::Deref {
+                    let ptr =
+                        Place { local: place.local, projection: place.projection[..idx].to_vec() };
+                    self.instrument_place(&ptr, false);
+                }
+            }
+        } else {
+            self.super_statement(stmt, location);
+        }
         // Switch to the next statement.
         if let SourceInstruction::Statement { idx, bb } = self.current_target.source {
             self.targets.push(self.current_target.clone());
@@ -119,6 +130,14 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
     }
 
     fn visit_place(&mut self, place: &Place, ptx: PlaceContext, location: Location) {
+        self.instrument_place(place, ptx.is_mutating());
+        self.super_place(place, ptx, location)
+    }
+}
+
+impl InstrumentationVisitor<'_, '_> {
+    /// Instrument an access to `place`: a write if `is_mutating`, a read otherwise.
+    fn instrument_place(&mut self, place: &Place, is_mutating: bool) {
         // In order to check whether we should get-instrument the place, see if it resolves to the
         // analysis target.
         let needs_get = {
@@ -186,16 +205,15 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
         };
 
         // If we are mutating the place, initialize it.
-        if ptx.is_mutating() && needs_set {
+        if is_mutating && needs_set {
             self.push_target(MemoryInitOp::SetRef {
                 operand: Operand::Copy(place.clone()),
                 value: true,
                 position: InsertPosition::After,
             });
-        } else if !ptx.is_mutating() && needs_get {
+        } else if !is_mutating && needs_get {
             // Otherwise, check its initialization.
             self.push_target(MemoryInitOp::CheckRef { operand: Operand::Copy(place.clone()) });
         }
-        self.super_place(place, ptx, location)
     }
 }

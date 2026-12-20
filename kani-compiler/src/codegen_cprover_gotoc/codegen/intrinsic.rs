@@ -7,7 +7,9 @@ use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type_stable;
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
 use crate::intrinsics::Intrinsic;
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
-use cbmc::goto_program::{BinaryOperator, BuiltinFn, Expr, Location, Stmt, Type};
+use cbmc::goto_program::{
+    ArithmeticOverflowResult, BinaryOperator, BuiltinFn, Expr, Location, Stmt, Type,
+};
 use rustc_middle::ty::TypingEnv;
 use rustc_middle::ty::layout::ValidityRequirement;
 use rustc_public::mir::mono::Instance;
@@ -1533,6 +1535,97 @@ impl GotocCtx<'_, '_> {
                 SizeAlign { size, align }
             }
         }
+    }
+
+    /// The size and alignment of the value of type `ty` that the pointer `arg` points to, as in
+    /// `size_and_align_of_dst`, for a check that `arg` can be dereferenced, and for an unsized `ty`
+    /// the condition under which that size is valid (a sized type's size always is). The size is
+    /// computed without wrapping around: it is valid only if no step overflows and it is at most
+    /// `isize::MAX`, as rustc requires of the metadata of a pointer to a valid value. So a
+    /// `&[u16]` whose length is `1 << 63` gets no valid size, where `size_and_align_of_dst` gives
+    /// it the size 0.
+    ///
+    /// The size of a sized type, and that of the elements of a slice, is the size of Kani's model
+    /// of the type where that is smaller than rustc's layout: Kani models a `#[repr(simd)]` vector
+    /// with its lanes only (`codegen_vector`), while rustc rounds its size up, for example to 16
+    /// bytes for 10 `u8` lanes. An object of that type then has only the modeled bytes, and a
+    /// read through `arg` accesses only those too.
+    pub fn checked_size_and_align_of_dst(
+        &mut self,
+        ty: Ty,
+        arg: Expr,
+    ) -> (SizeAlign, Option<Expr>) {
+        let layout = self.layout_of_stable(ty);
+        let usizet = Type::size_t();
+        let pointer_width = self.symbol_table.machine_model().pointer_width;
+        let isize_max = Expr::int_constant((1u128 << (pointer_width - 1)) - 1, usizet.clone());
+        if !layout.is_unsized() {
+            let size = Expr::int_constant(self.model_size_of(ty), usizet.clone());
+            let align = Expr::int_constant(layout.align.bytes(), usizet);
+            return (SizeAlign { size, align }, None);
+        }
+        match ty.kind() {
+            TyKind::RigidTy(RigidTy::Dynamic(..)) | TyKind::RigidTy(RigidTy::Foreign(_)) => {
+                let size_align = self.size_and_align_of_dst(ty, arg);
+                let fits = size_align.size.clone().le(isize_max);
+                (size_align, Some(fits))
+            }
+            TyKind::RigidTy(RigidTy::Slice(_)) | TyKind::RigidTy(RigidTy::Str) => {
+                let unit_t = match ty.kind() {
+                    TyKind::RigidTy(RigidTy::Slice(et)) => et,
+                    TyKind::RigidTy(RigidTy::Str) => Ty::unsigned_ty(UintTy::U8),
+                    _ => unreachable!(),
+                };
+                let unit_size = Expr::int_constant(self.model_size_of(unit_t), usizet.clone());
+                let ArithmeticOverflowResult { result: size, overflowed } =
+                    unit_size.mul_overflow(arg.member("len", &self.symbol_table));
+                let fits = overflowed.not().and(size.clone().le(isize_max));
+                let align = Expr::int_constant(layout.align.bytes(), usizet);
+                (SizeAlign { size, align }, Some(fits))
+            }
+            _ => {
+                // A type whose last field is unsized, as in `size_and_align_of_dst`.
+                let n = layout.fields.count() - 1;
+                let sized_size =
+                    Expr::int_constant(layout.fields.offset(n).bytes(), usizet.clone());
+                let sized_align = Expr::int_constant(layout.align.bytes(), usizet.clone());
+                let field_ty = rustc_internal::stable(layout.field(self, n).ty);
+                let (SizeAlign { size: unsized_size, align: mut unsized_align }, unsized_fits) =
+                    self.checked_size_and_align_of_dst(field_ty, arg);
+                if let TyKind::RigidTy(RigidTy::Adt(def, _)) = ty.kind()
+                    && rustc_internal::internal(self.tcx, def).repr().packed()
+                {
+                    unsized_align = sized_align.clone();
+                }
+                let align = sized_align
+                    .clone()
+                    .ge(unsized_align.clone())
+                    .ternary(sized_align, unsized_align);
+                // Round the size up to a multiple of the alignment, which is a power of two.
+                let unpadded = sized_size.add_overflow(unsized_size);
+                let one = Expr::int_constant(1, usizet);
+                let padded = unpadded.result.add_overflow(align.clone().sub(one));
+                let size = padded.result.bitand(align.clone().neg());
+                let fits = unpadded
+                    .overflowed
+                    .not()
+                    .and(padded.overflowed.not())
+                    .and(size.clone().le(isize_max));
+                let fits = match unsized_fits {
+                    Some(unsized_fits) => unsized_fits.and(fits),
+                    None => fits,
+                };
+                (SizeAlign { size, align }, Some(fits))
+            }
+        }
+    }
+
+    /// The number of bytes of a value of the sized type `ty` in Kani's model: rustc's size, or the
+    /// size of the goto type where that is smaller (see `checked_size_and_align_of_dst`).
+    fn model_size_of(&mut self, ty: Ty) -> u64 {
+        let size = self.layout_of_stable(ty).size.bytes();
+        let model_size = self.codegen_ty_stable(ty).sizeof(&self.symbol_table);
+        size.min(model_size)
     }
 
     /// `simd_extract(vector, n)` returns the `n`-th element of `vector`

@@ -46,12 +46,12 @@ pub struct CheckUninitVisitor<'tcx> {
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
     current_target: InitRelevantInstruction,
-    /// While visiting the place `P` of `&raw const P` or `&raw mut P`: the index in `P`'s
-    /// projection from which on its elements only compute an address, which is the index of its
-    /// last dereference, or 0 if it has none. Taking the address of `P` reads none of the memory
-    /// that these elements reach, so `visit_place` must not check it. A dereference before the
-    /// last one, as in `&raw const (*(*pp).f)`, reads the pointer it goes through, and that read
-    /// is still checked.
+    /// While visiting the place `P` of `&raw const P`, `&raw mut P` or `let _ = P`
+    /// (`PlaceMention`): the index in `P`'s projection from which on its elements only compute an
+    /// address, which is the index of its last dereference, or 0 if it has none. Taking the
+    /// address of `P` or mentioning it reads none of the memory that these elements reach, so
+    /// `visit_place` must not check it. A dereference before the last one, as in
+    /// `&raw const (*(*pp).f)`, reads the pointer it goes through, and that read is still checked.
     address_only_from: Option<usize>,
 }
 
@@ -618,11 +618,17 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                     }
                 }
             }
+            StatementKind::PlaceMention(place) => {
+                // `let _ = P;` reads the pointers that `P` goes through, but nothing of `P`
+                // itself: visit `P` as the place of `&raw const P`.
+                self.address_only_from = Some(address_only_start(place));
+                self.super_statement(stmt, location);
+                self.address_only_from = None;
+            }
             StatementKind::FakeRead(_, _)
             | StatementKind::SetDiscriminant { .. }
             | StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_)
-            | StatementKind::PlaceMention(_)
             | StatementKind::AscribeUserType { .. }
             | StatementKind::Coverage(_)
             | StatementKind::ConstEvalCounter
@@ -1086,13 +1092,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             }
         };
         if let Rvalue::AddressOf(_, place) = rvalue {
-            self.address_only_from = Some(
-                place
-                    .projection
-                    .iter()
-                    .rposition(|elem| *elem == ProjectionElem::Deref)
-                    .unwrap_or(0),
-            );
+            self.address_only_from = Some(address_only_start(place));
             self.super_rvalue(rvalue, location);
             self.address_only_from = None;
         } else {
@@ -1369,4 +1369,10 @@ fn single_field_ty(ty: Ty) -> Option<Ty> {
         TyKind::RigidTy(RigidTy::Pat(base_ty, _)) => Some(base_ty),
         _ => None,
     }
+}
+
+/// The index in the projection of `place` from which on its elements only compute an address when
+/// `place` is not read (see `CheckUninitVisitor::address_only_from`).
+fn address_only_start(place: &Place) -> usize {
+    place.projection.iter().rposition(|elem| *elem == ProjectionElem::Deref).unwrap_or(0)
 }

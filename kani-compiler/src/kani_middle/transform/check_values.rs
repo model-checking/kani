@@ -867,11 +867,14 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                     }
                     self.record_store(place);
                 }
+                // `let _ = P;` reads no value of `P`, only the pointers that `P` dereferences.
+                // Those have no validity requirement here: codegen checks that a reference or a
+                // `Box` that `P` goes through is non-null, aligned and dereferenceable.
+                StatementKind::PlaceMention(_) => {}
                 StatementKind::FakeRead(_, _)
                 | StatementKind::SetDiscriminant { .. }
                 | StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
-                | StatementKind::PlaceMention(_)
                 | StatementKind::AscribeUserType { .. }
                 | StatementKind::Coverage(_)
                 | StatementKind::ConstEvalCounter
