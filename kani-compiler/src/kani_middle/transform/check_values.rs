@@ -1794,7 +1794,7 @@ fn is_harness(instance: Instance, tcx: TyCtxt) -> bool {
 /// Whether `instance` belongs to the state Kani's checks keep (`kani_core::kani_mem_init!` and
 /// `kani_core::kani_valid_value!`), which is in the `kani` crate, or in `core` for the standard
 /// library.
-fn is_instrumentation_model(instance: Instance) -> bool {
+pub(super) fn is_instrumentation_model(instance: Instance) -> bool {
     let name = instance.name();
     name.contains("kani::mem_init::") || name.contains("kani::valid_value::")
 }
