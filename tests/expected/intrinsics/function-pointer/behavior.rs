@@ -17,6 +17,13 @@ fn assume_false_through_function_pointer() {
 }
 
 #[kani::proof]
+fn assume_true_through_function_pointer() {
+    let f: fn(bool) = kani::assume;
+    f(true);
+    kani::cover!(true, "code after indirect assume(true) is reachable");
+}
+
+#[kani::proof]
 fn direct_assert_does_not_regress() {
     kani::assert(true, "direct call must still pass");
 }
