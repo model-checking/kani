@@ -211,7 +211,7 @@ impl<'a> ContractConditionsHandler<'a> {
                     #remembers
                     #(#rest_of_before)*
                     #(#after)*
-                    kani::assume(#ensures_bracketed);
+                    kani::internal::contract_assume(#ensures_bracketed);
                     #consume
                     #result
                 })

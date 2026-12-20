@@ -27,9 +27,19 @@ impl<'a> ContractConditionsHandler<'a> {
         let Self { attr_copy, .. } = self;
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
-                let assume_bracketed = bracket_clause_stmt(quote!(kani::assume(#attr);));
+                // Evaluate the clause in its bracket, and assume its value after the bracket: an
+                // assumption inside a clause evaluation is checked (see `contract_assume`). The
+                // type annotation keeps the span of a non-`bool` clause on the clause.
                 quote!({
-                    #assume_bracketed
+                    {
+                        let __kani_requires: bool = {
+                            let __kani_clause_guard =
+                                kani::internal::enter_contract_clause_guard();
+                            let __kani_clause_value: bool = #attr;
+                            kani::internal::clause_effects_check(__kani_clause_value)
+                        };
+                        kani::internal::contract_assume(__kani_requires);
+                    }
                     #(#body_stmts)*
                 })
             }

@@ -201,6 +201,12 @@ macro_rules! assert_spanned_err {
 /// kani_core clause-depth counter is incremented around it and its value is
 /// returned.
 ///
+/// The bracket ends with `kani::internal::clause_effects_check(value)`, which checks that the
+/// evaluation left the memory of the program unchanged (see `clause_effects_enter` in
+/// `kani_core`) and returns the value. It comes after the clause's temporaries are dropped, so
+/// that a write that their destructor undoes (e.g. the borrow flag of a `RefCell`) is not an
+/// effect.
+///
 /// While a clause is being evaluated, calls to the function whose contract is
 /// currently under verification are dispatched to its *original body* instead
 /// of its contract *check* (see `FunctionWithContractPass::set_mode` in the
@@ -225,7 +231,7 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
     quote::quote!({
         let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
         let __kani_clause_value = #expr;
-        __kani_clause_value
+        kani::internal::clause_effects_check(__kani_clause_value)
     })
 }
 
@@ -244,5 +250,6 @@ pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::Token
     quote::quote!({
         let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
         #stmt
+        kani::internal::clause_effects_check(());
     })
 }

@@ -327,8 +327,11 @@ impl GotocHook for ClauseHook {
     ) -> Stmt {
         let loc = gcx.codegen_span_stable(span);
         let target = target.unwrap();
-        // `clause_effects_check(value)` returns its argument.
-        let result = if let ClauseHook::Check = self {
+        // `clause_effects_check(value)` returns its argument (codegen omits an argument of a
+        // zero-sized type, which needs no assignment).
+        let result = if let ClauseHook::Check = self
+            && !fargs.is_empty()
+        {
             let value = fargs.remove(0);
             let place = unwrap_or_return_codegen_unimplemented_stmt!(
                 gcx,

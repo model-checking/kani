@@ -67,9 +67,10 @@ fn is_kani_check_call(expr: &Expr, check_str: &str) -> bool {
     if let Expr::Call(ExprCall { func, .. }) = expr
         && let Expr::Path(ExprPath { path: Path { segments, .. }, .. }) = func.as_ref()
     {
-        let first_two_idents =
-            segments.iter().take(2).map(|sgmt| sgmt.ident.to_string()).collect::<Vec<_>>();
-        first_two_idents == vec!["kani", check_str]
+        let idents = segments.iter().map(|sgmt| sgmt.ident.to_string()).collect::<Vec<_>>();
+        // A check closure assumes its preconditions with `kani::internal::contract_assume`.
+        idents.iter().take(2).eq(["kani", check_str].iter())
+            || (check_str == "assume" && idents == ["kani", "internal", "contract_assume"])
     } else {
         false
     }
