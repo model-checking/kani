@@ -143,7 +143,12 @@ function pointer, fails as unsupported.
 - so do the references and `Box`es of every value that Miri validates under its default retag
   mode, without a protector: copies with a retag, aggregates, repeats, transmutes, unsizing and
   subtyping casts, reborrow rvalues, typed swaps (`mem::swap`), and the returned value, before
-  the function's protectors end.
+  the function's protectors end;
+- where Miri retags an argument at the caller's type as well as at the callee's, because the two
+  types may differ (a closure called through `FnMut::call_mut`, any call through a function
+  pointer), the caller first retags the argument at its own type, protected for the call. The
+  result of a call through a function pointer is retagged at the caller's type too, and a
+  variadic call retags only its fixed parameters.
 
 Only a `Box` with the global allocator is retagged (`Ty::is_box_global`, the test Miri uses); the
 pointer of any other `Box` keeps its tag, like a raw pointer. A retag the checks cannot perform
