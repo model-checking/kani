@@ -208,7 +208,7 @@ shortcut is off where a panic need not be a failure, or where bodies are replace
 
 **The monitor is proved against Tree Borrows' rules.** The monitor's functions are plain Rust in
 macros that a Verus crate (`library/kani_core/verus`) also expands, so the proof is about the code
-Kani compiles. Verus 0.2026.10.04 verifies 3151 obligations with no errors, and 3170 with
+Kani compiles. Verus 0.2026.10.04 verifies 3153 obligations with no errors, and 3172 with
 `--cfg watched_annot`, which adds the completeness theorems for the mask code's own runs; both
 counts include the stub soundness proof of footprint contracts (below), and nothing is assumed or
 admitted. The specification is Tree Borrows' semantics at one location, transcribed from Miri: the
@@ -256,17 +256,29 @@ and a scan of the functions it calls:
 A root counts only where its pointer may reach the tracked byte: a reference's at the bytes of its
 pointee, a raw pointer's there too if every use of it in the loop is an exact access inside its
 pointee, and otherwise at every byte of its allocation, so a pointer into another allocation adds
-nothing. A tag that the loop loads from a local's own memory, which the loop does not write, is a
-root as well.
+nothing. If every use is exact and at fields of the pointee or at elements of an array with
+constant indices, such as `x[0]`, the root counts only at those parts. A tag that the loop loads
+from a local's own memory, which the loop does not write, is a root as well. In the proof of a
+contract, the function's body runs in a closure that may reach an argument through a shared
+reference to the local that holds it, and a tag loaded through such a reference is a root in the
+same way.
 
 The functions a loop calls access memory through the pointers the loop passes them and through the
 globals they name, which are roots of their own. A pointer a call returns derives from these,
 unless the callee may reach memory the scan cannot name or loads a pointer from memory: such a
-callee makes the allocation's root tag, the parent of every tag, a root too. These roots are
-written through only if some function the loop runs may write memory, or, for the root tag, if the
-loop writes through a pointer a call returned; a written root tag keeps no slot valid at the head.
-In a loop that calls a function or drops a value, the pointers the loop stores in memory count as
-written through too, since that code may load them and write through them.
+callee makes the allocation's root tag, the parent of every tag, a root too, and so does a constant
+pointer that the loop passes to a call, such as a string literal. The scan follows each pointer a
+function writes through back to where it comes from: an argument, one of the function's own
+locals, or anything else (a load from memory, a global, a call's result). A call or a drop is a
+write use of the pointers the loop passes it only if its callee may write through them, and a
+callee's writes to its own locals count for nothing, since no access reaches them after it
+returns. A raw borrow of a local that the loop passes to a call is a use of that local, as a
+reference to it is. The globals' roots are written through only if some function the loop runs may
+write memory, and the root tag only if some callee may write through a pointer it did not get from
+the loop; either is also written through if the loop writes through a pointer a call returned. A
+written root tag keeps no slot valid at the head. When a callee may write through a pointer it did
+not get from the loop, the pointers the loop stores in memory count as written through too, since
+that code may load them and write through them.
 
 This refinement is what lets a loop write through a reborrow of `&mut x` and the code use `x`
 after the loop. The compiler's account is checked, not trusted: where each iteration ends, the
@@ -279,12 +291,17 @@ again at the head, the tag locals of pointers the loop assigns are set to the un
 (and added to the loop's write set), and the tags stored in the objects the loop may write are
 forgotten: the objects of its written roots and of its `loop_modifies` targets, the globals its
 callees may write, and the locals in memory it changes. Where the compiler cannot name these
-objects (a write through an unknown tag, calls that may allocate, or a harness that replaces
-function bodies), the head forgets every stored tag. So a reference an earlier iteration created is
-inconclusive if used, never unchecked, as is one stored before the loop in memory the loop may
-write. The invariant itself is evaluated in *spec mode*:
-monitor operations are no-ops while it runs, so reading through a reference in an invariant doesn't
-change the borrow state.
+objects (a write through an unknown tag or through a pointer a callee did not get from the loop,
+calls that may allocate, or a harness that replaces function bodies), the head forgets every stored
+tag. So a reference an earlier iteration created is inconclusive if used, never unchecked, as is
+one stored before the loop in memory the loop may write.
+
+The invariant is a specification, which the program does not run. It is evaluated in *spec mode*,
+where monitor operations are no-ops, so reading through a reference in an invariant doesn't change
+the borrow state. As a quantifier's predicate does, it calls copies of the functions it reaches
+that neither the checks nor CBMC's checks of the loop's write set instrument. An invariant that
+calls a predicate of `kani::alias` (see "Footprint contracts"), whose value depends on the borrow
+state, calls the program's own functions instead.
 
 Both iterations start from the slot choices made before the loop, and the head resets the exposure
 slots that the first iteration filled or exposed. So after the head of a loop with a contract, an
@@ -341,9 +358,12 @@ to a release that contains both:
   that leaves a clause (`?`, `return`, and `break` or `continue` out of it) is a compile error,
   also where a macro expands to it, as in the open upstream fix
   [#5324](https://github.com/model-checking/kani/pull/5324).
-- Function contracts detect recursion themselves, as the open upstream PR
-  [#5337](https://github.com/model-checking/kani/pull/5337) does, so `#[kani::recursion]` is
-  deprecated.
+- Function contracts work as in the open upstream PR
+  [#5337](https://github.com/model-checking/kani/pull/5337): Kani detects recursion itself, so
+  `#[kani::recursion]` is deprecated; a contract proof fails as vacuous if no execution reaches
+  the contract's check or no input satisfies its precondition (SARIF and the JSON export give the
+  reason); and a function outside the Kani library that carries the marker of a Kani hook is an
+  ordinary function.
 - With the checks, a `kanitool` attribute that no expansion of Kani's macros wrote is a compile
   error, and a call of the contract-clause guard that the contract macros did not write fails as
   unsupported, so a harness cannot turn the checks off with Kani's own markers. Code that copies
@@ -425,9 +445,16 @@ and where each iteration ends, each carried pointer must have a tag the head can
 borrow above it must allow the accesses the program may make through it, and the relations
 between the loop's pointers must still hold; otherwise the check fails as unsupported. With a
 `loop_modifies` clause, the head forgets only the tags stored in the clause's targets and in the
-locals in memory that the loop assigns, unless the loop's callees may allocate. The proof of a
-function whose body runs a loop with a contract does not pass yet: it reports failures that the
-body does not have.
+locals in memory that the loop assigns, unless the loop's callees may allocate.
+
+The end check of a proof compares initialization only for the references that a protector covers,
+the only ones for which it matters, so the head of a loop in the body, which may initialize any
+other reference, does not fail it. With a footprint that holds, the proof of a function whose body
+runs a loop with a contract verifies when the loop accesses memory through reference arguments, or
+through pointers that it derives from them in each iteration. A raw pointer argument that the loop
+reads, or a pointer made before the loop and read at offsets in it, is a root at every byte of its
+allocation, and the proof then reports a failure that the body does not have; an argument that the
+body assigns in the loop makes the proof fail closed.
 
 **Predicates for loop invariants.** With footprints and `-Z loop-contracts`, `kani::alias`
 describes the borrow state in a loop invariant: `usable_rd(&r)` and `usable_wr(&r)` (every tag
@@ -452,9 +479,11 @@ failure of the program with the function's footprint stub. It covers any number 
 harness, the monitor code that Kani runs, the proof's own harness, and the entry retags of the
 proof's arguments. Its theorems about the proof's own harness, the call of the function and the
 harness's code after it, back the verdicts of footprint proofs in this version. Scripts that the
-tests run check, on Kani's source, where the verified functions are called. With both cfgs
+tests run check, on Kani's source, where the verified functions are called, and the structure of
+the shortcut by which the monitor skips the footprint hooks while no footprint is in use, so that
+they cost nothing in harnesses without footprints. With both cfgs
 (`--cfg watched_annot --cfg fp_annot`) and the crate's patch that annotates the footprint model's
-functions, Verus verifies 3313 obligations. The theorem is for footprints whose items are accesses
+functions, Verus verifies 3315 obligations. The theorem is for footprints whose items are accesses
 through arguments, and does not cover yet:
 - keeps: proved for one kept new borrow, with the code around the verified keep functions checked
   by review only, and not for several kept pointers below one reference or for `same` keeps;
@@ -618,7 +647,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 166,000 lines: 34,400 of code, 29,300 of tests and 102,700 of Verus proof.
+The branch adds about 172,000 lines: 37,000 of code, 32,400 of tests and 102,800 of Verus proof.
 It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -626,7 +655,7 @@ It would land as a series of PRs, each reviewable and testable on its own:
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (527 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (548 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -635,7 +664,7 @@ It would land as a series of PRs, each reviewable and testable on its own:
 4. **Footprint contracts** (`-Z aliasing-footprints`), first without loops and recursion, then
    with them: the attribute and the generated pointer harness in the macros, the footprint
    actions of the MIR pass, the footprint model in `library/kani_core`, the GATED status in
-   `kani-driver`, the stub soundness proof, and the tests (323 in
+   `kani-driver`, the stub soundness proof, and the tests (333 in
    `tests/expected/aliasing-contracts`). They build on the open upstream PR #5337.
 5. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
 
