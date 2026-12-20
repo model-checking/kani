@@ -50,9 +50,10 @@ use rustc_public::mir::{
     StatementKind, TerminatorKind, WithRetag,
 };
 use rustc_public::rustc_internal;
-use rustc_public::ty::{ClosureKind, FnDef, GenericArgs, RigidTy, Ty, TyKind};
+use rustc_public::ty::{Abi, ClosureKind, FnDef, GenericArgs, RigidTy, Ty, TyKind};
 use rustc_public::{CrateDef, CrateDefType};
 use rustc_span::hygiene::{ExpnKind, MacroKind};
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tracing::debug;
 
@@ -84,11 +85,29 @@ impl ClauseCode {
 #[derive(Debug, Clone)]
 pub struct ClauseEffectPass {
     kani_functions: HashMap<KaniFunction, FnDef>,
+    /// The symbols of the functions of the local crate, computed when needed.
+    rust_symbols: OnceCell<HashSet<String>>,
 }
 
 impl ClauseEffectPass {
     pub fn new(queries: &QueryDb) -> Self {
-        ClauseEffectPass { kani_functions: queries.kani_functions().clone() }
+        ClauseEffectPass {
+            kani_functions: queries.kani_functions().clone(),
+            rust_symbols: OnceCell::new(),
+        }
+    }
+
+    /// The symbols of the non-generic functions of the local crate, which include the symbols
+    /// that `#[no_mangle]` and `#[export_name]` give.
+    fn rust_symbols(&self) -> &HashSet<String> {
+        self.rust_symbols.get_or_init(|| {
+            rustc_public::all_local_items()
+                .into_iter()
+                .filter(|item| matches!(item.kind(), rustc_public::ItemKind::Fn))
+                .filter_map(|item| Instance::try_from(item).ok())
+                .map(|instance| instance.mangled_name())
+                .collect()
+        })
     }
 
     fn function(&self, function: impl Into<KaniFunction>) -> Instance {
@@ -920,7 +939,17 @@ impl ClauseEffectPass {
                     ops.push(Op::WritePlace(destination.clone()));
                 }
                 let Callee::Direct(instance) = callee else {
-                    // The body of the callee is instrumented.
+                    // The body of the callee is instrumented, unless it is a foreign function,
+                    // which a function pointer with a foreign ABI may point to.
+                    if let TyKind::RigidTy(RigidTy::FnPtr(sig)) = func.ty(locals).unwrap().kind()
+                        && !matches!(sig.value.abi, Abi::Rust | Abi::RustCall | Abi::RustCold)
+                    {
+                        ops.push(Op::Forbid(
+                            "contract clause calls a function pointer with a foreign ABI, which \
+                             may point to a foreign function"
+                                .to_string(),
+                        ));
+                    }
                     return ops;
                 };
                 if instance.kind == InstanceKind::Intrinsic {
@@ -1076,7 +1105,20 @@ impl ClauseEffectPass {
                 } else if instance.is_foreign_item() {
                     let name = instance.name();
                     let short = name.rsplit("::").next().unwrap_or(&name);
-                    match short {
+                    // Classify a foreign function by the symbol that it links to, not by its Rust
+                    // name, which `#[link_name]` can change: only the allocator shims of `alloc`
+                    // are known by their Rust name. A symbol that a Rust function of the crate
+                    // defines (`#[no_mangle]`, `#[export_name]`) runs that Rust body, which the
+                    // pass does not see from here.
+                    let symbol = instance.mangled_name();
+                    let kind = if instance.def.krate().name == "alloc" {
+                        short
+                    } else if self.rust_symbols().contains(&symbol) {
+                        ""
+                    } else {
+                        symbol.as_str()
+                    };
+                    match kind {
                         "__rust_alloc" | "__rust_alloc_zeroed" | "malloc" | "calloc" => {
                             ops.push(Op::MarkPtr(destination.clone()))
                         }
