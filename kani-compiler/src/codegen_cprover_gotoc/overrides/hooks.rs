@@ -223,10 +223,13 @@ impl GotocHook for Assume {
         let loc = gcx.codegen_span_stable(span);
         let mut stmts = vec![];
         // An assumption during a clause evaluation would remove executions of the program, in
-        // particular of the caller of a contract replacement. So it must hold. The assumptions
-        // of the Kani library constrain only the nondeterministic values that it creates, such
-        // as in `kani::any_where`, and the contract's own assumptions use `contract_assume`.
-        if gcx.current_fn().instance_stable().def.krate() != instance.def.krate()
+        // particular of the caller of a contract replacement. So it must hold. Only the
+        // assumptions of the `Arbitrary` implementations and value generators of the Kani library
+        // are exempt: they constrain a fresh nondeterministic value with a fixed condition that
+        // some value satisfies. The predicate of `kani::any_where` or of a derived `Arbitrary`
+        // is user code, which may depend on the state or never hold. The contract's own
+        // assumptions use `contract_assume`.
+        if !fresh_value_assumption(gcx, gcx.current_fn().instance_stable(), instance)
             && let Some(depth) = gcx.clause_depth_in_clause_code()
         {
             let zero = Expr::int_constant(0, depth.typ().clone());
@@ -252,6 +255,33 @@ impl GotocHook for Assume {
         let cond = args.remove(0).cast_to(Type::bool());
         Some(gcx.codegen_assume(cond, gcx.codegen_span_stable(span)))
     }
+}
+
+/// Whether `function`, which calls the `kani::assume` hook `assume`, is a function of the Kani
+/// library that only constrains a fresh nondeterministic value with a fixed condition: a method
+/// of an `Arbitrary` or `BoundedArbitrary` implementation of the Kani library, or one of its
+/// value generators. User code cannot add functions to the Kani library.
+fn fresh_value_assumption(gcx: &GotocCtx, function: Instance, assume: Instance) -> bool {
+    if function.def.krate() != assume.def.krate() {
+        return false;
+    }
+    let tcx = gcx.tcx;
+    let def_id = rustc_internal::internal(tcx, function.def.def_id());
+    let generator = matches!(
+        tcx.item_name(def_id).as_str(),
+        "any_range"
+            | "any_slice_ref"
+            | "any_char_slice_searcher"
+            | "any_slice_ref_unbounded"
+            | "any_slice_mut_unbounded"
+            | "any_vec_unbounded"
+    );
+    let arbitrary = tcx.trait_impl_of_assoc(def_id).is_some_and(|impl_id| {
+        let trait_id = tcx.impl_trait_ref(impl_id).skip_binder().def_id;
+        trait_id.krate == def_id.krate
+            && matches!(tcx.item_name(trait_id).as_str(), "Arbitrary" | "BoundedArbitrary")
+    });
+    generator || arbitrary
 }
 
 /// The depth of contract clause evaluation (`CONTRACT_CLAUSE_DEPTH` in `kani_core`), if the
