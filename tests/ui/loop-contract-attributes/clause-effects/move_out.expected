@@ -1,0 +1,2 @@
+error[E0507]: cannot move out of value, a captured variable in an `Fn` closure
+move_out.rs:25:67

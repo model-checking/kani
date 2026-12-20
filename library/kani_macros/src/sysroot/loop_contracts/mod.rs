@@ -113,6 +113,22 @@ fn bracket_clause(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     })
 }
 
+/// A statement that type-checks `expr` as the body of an `Fn` closure, in a branch that never
+/// runs, so that the borrow checker rejects a move out of a variable of the program, which would
+/// remove the drop of the value at the end of its scope (e.g. `on_entry({ mem::forget(d); 0 })`).
+/// The expressions of loop contracts are evaluated in the enclosing function, where such a move
+/// compiles, and optimized MIR may not show it. The closures of function contracts already have
+/// this property.
+fn reject_moves(expr: proc_macro2::TokenStream) -> Stmt {
+    parse_quote!(
+        if false {
+            let _: &dyn Fn() = &|| {
+                let _ = #expr;
+            };
+        }
+    )
+}
+
 /// Evaluate the `let` statement `binding` as a clause, keeping the binding in the enclosing scope:
 /// the loop contract pass of the compiler and codegen find the assignment of the bindings of the
 /// `loop_modifies` and `loop_decreases` clauses (`kani_loop_modifies`, `kani_loop_decreases`).
@@ -209,7 +225,10 @@ fn transform_function_calls(
     // `move_storagelive_assign_to_loophead`).
     let declarations: Vec<Stmt> = newreplace
         .iter()
-        .flat_map(|(call, var)| bracket_clause_binding(parse_quote!(let mut #var = #call.clone();)))
+        .flat_map(|(call, var)| {
+            std::iter::once(reject_moves(quote!((#call).clone())))
+                .chain(bracket_clause_binding(parse_quote!(let mut #var = #call.clone();)))
+        })
         .collect();
     let declarations_block: Block = syn::parse_quote!({
         #(#declarations)*
@@ -1169,9 +1188,11 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
     let loop_decreases_ident = format_ident!("{}", loop_decreases_name);
     // The measure is evaluated as a clause, keeping the binding in the enclosing scope, where
     // codegen finds its assignment.
-    let loop_decreases_stmt: Vec<Stmt> = bracket_clause_binding(parse_quote! {
-        let #loop_decreases_ident = (#(#decreases),*);
-    });
+    let loop_decreases_stmt: Vec<Stmt> = std::iter::once(reject_moves(quote!((#(#decreases),*))))
+        .chain(bracket_clause_binding(parse_quote! {
+            let #loop_decreases_ident = (#(#decreases),*);
+        }))
+        .collect();
     // Pass a reference to the binding to a function, so that the MIR optimizations of rustc keep
     // the assignment of the binding, which codegen needs to find the measure. Otherwise, if the
     // measure is a variable that is assigned only once, copy propagation replaces the binding by
