@@ -52,6 +52,7 @@ use rustc_public::mir::{
 use rustc_public::rustc_internal;
 use rustc_public::ty::{ClosureKind, FnDef, GenericArgs, RigidTy, Ty, TyKind};
 use rustc_public::{CrateDef, CrateDefType};
+use rustc_span::hygiene::{ExpnKind, MacroKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tracing::debug;
 
@@ -135,11 +136,12 @@ impl GlobalPass for ClauseEffectPass {
                 continue;
             }
             let mut body = transformer.body(tcx, *instance);
+            let saved = saved_values(tcx, &body);
+            let mut removed = leak_saved_values(&mut body, &saved);
             for region in &regions {
                 reject_early_exit(tcx, &body, region);
             }
             let mut root = RootInfo::default();
-            let mut removed = false;
             let mut unbracket = vec![];
             for region in &regions {
                 if let Some(closures) = self.trivial_region(tcx, &body, region, transformer) {
@@ -172,7 +174,7 @@ impl GlobalPass for ClauseEffectPass {
                     let (callees, indirect) = region_callees(&body, region);
                     root.seeds.extend(callees);
                     root.indirect |= indirect;
-                    let starts = fresh_locals(&body, &region.blocks);
+                    let starts = fresh_locals(&body, &region.blocks, &saved);
                     for bb in &region.blocks {
                         // A block in two regions: a local is fresh only if both regions start it.
                         root.fresh
@@ -809,7 +811,7 @@ impl ClauseEffectPass {
         region: &Region,
         transformer: &mut BodyTransformation,
     ) -> Option<Vec<Instance>> {
-        let fresh = fresh_locals(body, &region.blocks);
+        let fresh = fresh_locals(body, &region.blocks, &saved_values(tcx, body));
         let mut closures = vec![];
         trivial_blocks(tcx, body, &region.blocks, Some(&fresh), transformer, &mut closures, 0)
             .then_some(closures)
@@ -1455,6 +1457,49 @@ fn trivial_blocks(
     true
 }
 
+/// The locals in which the contract macros save values: `remember_kani_internal_*` for `old`, and
+/// the variables of `on_entry` and `prev`. A local counts only if a Kani attribute macro created
+/// its name: user code cannot produce a variable whose name comes from that expansion, even when
+/// it spells the same name, or passes it to the macro (its tokens keep their own span).
+fn saved_values(tcx: TyCtxt, body: &Body) -> HashSet<Local> {
+    body.var_debug_info
+        .iter()
+        .filter(|info| {
+            let name = info.name.as_str();
+            name.starts_with("remember_kani_internal_")
+                || name.starts_with("__kani_onentry_var")
+                || name.starts_with("__kani_prev_var")
+        })
+        .filter(|info| {
+            let span = rustc_internal::internal(tcx, info.source_info.span);
+            let expansion = span.ctxt().outer_expn_data();
+            matches!(expansion.kind, ExpnKind::Macro(MacroKind::Attr, _))
+                && expansion
+                    .macro_def_id
+                    .is_some_and(|def| tcx.crate_name(def.krate).as_str() == "kani_macros")
+        })
+        .filter_map(|info| info.local())
+        .collect()
+}
+
+/// Remove the drops of the values that the contract macros save (`saved`), so that they leak:
+/// they do not exist in the program, so their destructors are not part of its behavior. The
+/// clause evaluation that creates such a value is checked; a destructor that runs later would
+/// change the state of the program outside of any evaluation. Returns whether it changed `body`.
+fn leak_saved_values(body: &mut Body, saved: &HashSet<Local>) -> bool {
+    let mut changed = false;
+    for block in &mut body.blocks {
+        if let TerminatorKind::Drop { place, target, .. } = &block.terminator.kind
+            && place.projection.is_empty()
+            && saved.contains(&place.local)
+        {
+            block.terminator.kind = TerminatorKind::Goto { target: *target };
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Report an evaluation without a guard (a bracket of the loop contract macros) that the code can
 /// leave without ending it: a `return`, a `?`, or a `break` or `continue` that leaves the clause,
 /// possibly hidden in a macro, which the check of the contract macros cannot see. Leaving the
@@ -1481,9 +1526,9 @@ fn reject_early_exit(tcx: TyCtxt, body: &Body, region: &Region) {
 /// The locals of a clause region (`blocks`) that the evaluation creates, so that a write to them
 /// is not an effect: those whose storage starts in the region, those that only the region uses,
 /// such as the temporaries of an expression, the return place, whose value is the result of the
-/// function, not a part of the state of the program, and the variables of the loop contract
-/// macros for `on_entry` and `prev`. The arguments exist before the region.
-fn fresh_locals(body: &Body, blocks: &[BasicBlockIdx]) -> HashSet<Local> {
+/// function, not a part of the state of the program, and the variables in which the contract
+/// macros save values (`saved`, see [`saved_values`]). The arguments exist before the region.
+fn fresh_locals(body: &Body, blocks: &[BasicBlockIdx], saved: &HashSet<Local>) -> HashSet<Local> {
     struct Mentions(HashSet<Local>);
     impl MirVisitor for Mentions {
         fn visit_local(&mut self, local: &Local, _: PlaceContext, _: Location) {
@@ -1511,14 +1556,9 @@ fn fresh_locals(body: &Body, blocks: &[BasicBlockIdx]) -> HashSet<Local> {
             _ => None,
         }
     });
-    // The variables in which the loop contract macros save the values of `on_entry` and `prev`
-    // expressions: only the macros write them, and the program cannot observe them. The loop
-    // contract pass moves their storage markers out of the region.
-    let history = body.var_debug_info.iter().filter_map(|info| {
-        (info.name.starts_with("__kani_onentry_var") || info.name.starts_with("__kani_prev_var"))
-            .then(|| info.local())
-            .flatten()
-    });
+    // Only the contract macros write the variables in which they save values, and the program
+    // cannot observe them. The loop contract pass moves their storage markers out of the region.
+    let history = saved.iter().copied();
     let args = body.arg_locals().len();
     inside
         .0
