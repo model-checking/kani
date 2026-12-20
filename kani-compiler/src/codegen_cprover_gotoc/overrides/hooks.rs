@@ -139,6 +139,20 @@ impl GotocHook for Cover {
             caller_loc,
         )
     }
+
+    fn codegen_function_entry(
+        &self,
+        gcx: &mut GotocCtx,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Stmt> {
+        assert_eq!(args.len(), 2);
+        let cond = args.remove(0).cast_to(Type::bool());
+        let msg = "kani::cover called through a function pointer".to_string();
+        let (msg, reach_stmt) = gcx.codegen_reachability_check(msg, span);
+        let loc = gcx.codegen_caller_span_stable(span);
+        Some(Stmt::block(vec![reach_stmt, gcx.codegen_cover(cond, &msg, span)], loc))
+    }
 }
 
 struct Assume;
