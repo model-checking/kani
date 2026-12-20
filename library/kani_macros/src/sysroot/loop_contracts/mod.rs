@@ -101,8 +101,8 @@ use syn::{
 /// Unlike the clauses of function contracts, a loop contract expression is evaluated in the body
 /// of the enclosing function, often inside the body of an outer loop, so it uses no guard: a
 /// value with drop glue in the body of a loop with a contract makes the loop contract
-/// instrumentation of CBMC very costly. The guard only catches an early exit from the clause,
-/// which the macros reject.
+/// instrumentation of CBMC very costly. Instead of the guard, `ClauseEffectPass` rejects an early
+/// exit from the bracket in MIR, which also sees the exits that macros produce.
 fn bracket_clause(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     quote!({
         kani::internal::enter_contract_clause();

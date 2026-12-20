@@ -872,9 +872,11 @@ macro_rules! kani_intrinsics {
             #[allow(dead_code)]
             #[kanitool::fn_marker = "RunLoopContractModel"]
             fn run_loop_contract_fn<F: Fn() -> bool>(func: &F, _transformed: usize) -> bool {
-                // The evaluation of a loop invariant is a clause evaluation.
+                // The evaluation of a loop invariant is a clause evaluation. The closure ends
+                // with the check, which reports a failure at the invariant. The check here also
+                // runs after a `return` from the closure, e.g. one that a macro hides.
                 enter_contract_clause();
-                let result = func();
+                let result = clause_effects_check(func());
                 exit_contract_clause();
                 result
             }

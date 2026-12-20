@@ -120,8 +120,10 @@ impl GlobalPass for ClauseEffectPass {
         // 1. Find the clause regions of the bodies that this harness reaches for the first
         //    time. The check of a trivial region cannot fail: remove it.
         for instance in &instances {
+            // `enter_contract_clause_guard` starts the evaluation of its caller.
             if !instance.has_body()
                 || skip_body(*instance)
+                || is_enter_guard(*instance)
                 || transformer.clause_state.analyzed.contains(instance)
             {
                 continue;
@@ -133,6 +135,9 @@ impl GlobalPass for ClauseEffectPass {
                 continue;
             }
             let mut body = transformer.body(tcx, *instance);
+            for region in &regions {
+                reject_early_exit(tcx, &body, region);
+            }
             let mut root = RootInfo::default();
             let mut removed = false;
             let mut unbracket = vec![];
@@ -335,6 +340,9 @@ fn update(transformer: &mut BodyTransformation, instance: Instance, body: Body) 
 struct Region {
     /// The block whose terminator starts the evaluation.
     enter: BasicBlockIdx,
+    /// A block of the region that leaves the evaluation without ending it: a `Return`, or the
+    /// block that starts the evaluation again (a jump back before the clause).
+    exit: Option<BasicBlockIdx>,
     /// Whether the evaluation uses a clause guard, which ends it when it is dropped.
     guarded: bool,
     blocks: Vec<BasicBlockIdx>,
@@ -429,6 +437,7 @@ fn region_from(
     let locals = body.locals();
     let mut blocks = vec![];
     let mut checks = vec![];
+    let mut exit = None;
     let mut visited = HashSet::new();
     let mut queue = VecDeque::from([start]);
     while let Some(bb) = queue.pop_front() {
@@ -436,6 +445,9 @@ fn region_from(
             continue;
         }
         blocks.push(bb);
+        if bb == enter || matches!(body.blocks[bb].terminator.kind, TerminatorKind::Return) {
+            exit.get_or_insert(bb);
+        }
         // `guard.done = true` follows the end of the evaluation. It ends the region also when the
         // fast path removed the check.
         let done = guard.is_some_and(|guard| {
@@ -467,7 +479,7 @@ fn region_from(
         }
     }
     blocks.sort();
-    Region { enter, guarded: guard.is_some(), blocks, checks }
+    Region { enter, exit, guarded: guard.is_some(), blocks, checks }
 }
 
 /// Whether the terminator of `block` calls `enter_contract_clause` or `exit_contract_clause`.
@@ -1441,6 +1453,29 @@ fn trivial_blocks(
         }
     }
     true
+}
+
+/// Report an evaluation without a guard (a bracket of the loop contract macros) that the code can
+/// leave without ending it: a `return`, a `?`, or a `break` or `continue` that leaves the clause,
+/// possibly hidden in a macro, which the check of the contract macros cannot see. Leaving the
+/// evaluation would skip its check, and leave the depth of evaluation raised, so that the
+/// following evaluations would check nothing.
+fn reject_early_exit(tcx: TyCtxt, body: &Body, region: &Region) {
+    if region.guarded || region.exit.is_none() {
+        return;
+    }
+    // The call that starts the evaluation has the span of the clause.
+    let span = body.blocks[region.enter].terminator.source_info.span;
+    tcx.dcx()
+        .struct_span_err(
+            rustc_internal::internal(tcx, span),
+            "a contract clause must not exit early with `return`, `?`, `break` or `continue`",
+        )
+        .with_note(
+            "Kani checks the code of a loop contract expression after macro expansion, so this \
+             also applies to an exit that a macro produces",
+        )
+        .emit();
 }
 
 /// The locals of a clause region (`blocks`) that the evaluation creates, so that a write to them
