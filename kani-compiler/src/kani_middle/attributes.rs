@@ -79,8 +79,9 @@ fn normal_item(attr: &Attribute) -> &AttrItem {
 /// rust-lang/rust#165201, so read them from the delimited arguments, as it used to.
 pub fn attr_meta_item_list(attr: &Attribute) -> Option<Vec<MetaItemInner>> {
     match &normal_item(attr).args {
-        AttrArgs::Delimited(args) => MetaItemKind::list_from_tokens(args.tokens.clone())
-            .map(|items| items.into_iter().collect()),
+        AttrArgs::Delimited(args) => {
+            MetaItemKind::list_from_tokens(&args.tokens).map(|items| items.into_iter().collect())
+        }
         _ => None,
     }
 }

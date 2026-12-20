@@ -33,7 +33,7 @@ use rustc_public::rustc_internal;
 use rustc_public::ty::{Allocation, ClosureKind, ConstantKind, RigidTy, Ty, TyKind};
 use rustc_public::{CrateDef, ItemKind};
 #[cfg(debug_assertions)]
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 #[cfg(debug_assertions)]
@@ -237,7 +237,8 @@ impl MonoItemsFnCollector<'_, '_> {
             let trait_ref = self.tcx.instantiate_bound_regions_with_erased(trait_ref);
 
             // Walk all methods of the trait, including those of its supertraits
-            let entries = self.tcx.vtable_entries(trait_ref);
+            let entries =
+                self.tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal());
             let methods = entries.iter().filter_map(|entry| match entry {
                 VtblEntry::MetadataAlign
                 | VtblEntry::MetadataDropInPlace
