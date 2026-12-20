@@ -265,8 +265,9 @@ same way.
 
 The functions a loop calls access memory through the pointers the loop passes them and through the
 globals they name, which are roots of their own. A pointer a call returns derives from these,
-unless the callee may reach memory the scan cannot name or loads a pointer from memory: such a
-callee makes the allocation's root tag, the parent of every tag, a root too, and so does a constant
+unless the callee may reach memory the scan cannot name or loads a pointer from memory, directly or
+by copying it into one of its own locals (with `ptr::copy`, for example): such a callee makes the
+allocation's root tag, the parent of every tag, a root too, and so does a constant
 pointer that the loop passes to a call, such as a string literal. The scan follows each pointer a
 function writes through back to where it comes from: an argument, one of the function's own
 locals, or anything else (a load from memory, a global, a call's result). A call or a drop is a
