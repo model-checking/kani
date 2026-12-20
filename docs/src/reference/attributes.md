@@ -9,6 +9,7 @@ At present, the available Kani attributes are the following:
  - [`#[kani::unwind(<number>)]`](#kaniunwindnumber)
  - [`#[kani::solver(<solver>)]`](#kanisolversolver)
  - [`#[kani::stub(<original>, <replacement>)]`](#kanistuboriginal-replacement)
+ - [Contract-related attributes](#contract-attributes)
 
 ## `#[kani::proof]`
 
@@ -54,9 +55,11 @@ In particular, using the `#[kani::should_panic]` attribute will return one of th
   - `VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)` if there were failed checks but not all them were related to panics.
   - `VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)` otherwise.
 
-At the moment, to determine if a check is related to a panic, we check if its class is `assertion`.
+To determine if a check is related to a panic, we check if its class is `panic`.
 The class is the second member in the property name, the triple that's printed after `Check X: `: `<function>.<class>.<number>`.
-For example, the class in `Check 1: my_harness.assertion.1` is `assertion`, so this check is considered to be related to a panic.
+For example, the class in `Check 1: my_harness.panic.1` is `panic`, so this check is considered to be related to a panic.
+Panics include `panic!`, `assert!`, `assert_eq!` and the other panicking macros, panicking library functions such as `Option::unwrap`, and the panics that Rust inserts for out-of-bounds indexing, arithmetic overflow and division by zero.
+Kani's own checks are not panics: a failed `kani::assert`, `kani::check` or contract postcondition (class `assertion`) makes a `#[kani::should_panic]` harness fail.
 
 > **NOTE**: The `#[kani::should_panic]` is only recommended for writing
 > harnesses which complement existing harnesses that don't use the same
@@ -206,6 +209,9 @@ At present, `<solver>` can be one of:
  - `minisat`: [MiniSat](http://minisat.se/).
  - `cadical` (default): [CaDiCaL](https://github.com/arminbiere/cadical).
  - `kissat`: [kissat](https://github.com/arminbiere/kissat).
+ - `z3`: [Z3](https://github.com/Z3Prover/z3/).
+ - `bitwuzla`: [Bitwuzla](https://github.com/bitwuzla/bitwuzla).
+ - `cvc5`: [cvc5](https://github.com/cvc5/cvc5).
  - `bin="<SAT_SOLVER_BINARY>"`: A custom solver binary, `"<SAT_SOLVER_BINARY>"`, that must be in path.
 
 ### Example
@@ -235,4 +241,15 @@ default one.
 
 **Replaces the function/method with name <original> with the function/method with name <replacement> during compilation**
 
-Check the [*Stubbing* section](../reference/stubbing.md) for more information about stubbing.
+Check the [*Stubbing* section](../reference/experimental/stubbing.md) for more information about stubbing.
+
+## Contract Attributes
+
+There are numerous attributes for function and loop contracts. At present, these are:
+
+- Proof harness for contracts: `#[kani::proof_for_contract(name-of-function)]`
+- Verified stubbing: `#[kani::stub_verified]`
+- Function contract specification: `#[kani::requires]`, `#[kani::modifies]`, `#[kani::ensures]`, `#[kani::recursion]`
+- Loop contract specification: `#[kani::loop_invariant]`, `#[kani::loop_modifies]`, `#[kani::loop_decreases]`.
+
+See the documentation on [function contracts](./experimental/contracts.md) and [loop contracts](./experimental/loop-contracts.md) for details.

@@ -29,25 +29,39 @@ use crate::{
     kani_middle::{
         points_to::{MemLoc, PointsToGraph},
         reachability::CallGraph,
-        transform::RustcInternalMir,
+        transform::{RustcInternalMir, instance_body, is_adt_constructor},
     },
 };
 use rustc_middle::{
     mir::{
         BasicBlock, BinOp, Body, CallReturnPlaces, Location, NonDivergingIntrinsic, Operand, Place,
-        ProjectionElem, Rvalue, Statement, StatementKind, Terminator, TerminatorEdges,
-        TerminatorKind,
+        ProjectionElem, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
     },
-    ty::{Instance, InstanceKind, List, TyCtxt, TyKind, TypingEnv},
+    ty::{Instance, InstanceKind, List, TyCtxt},
 };
 use rustc_mir_dataflow::{Analysis, Forward, JoinSemiLattice};
-use rustc_smir::rustc_internal;
-use rustc_span::{DUMMY_SP, source_map::Spanned};
-use stable_mir::mir::{Body as StableBody, mono::Instance as StableInstance};
-use std::collections::HashSet;
+use rustc_public::mir::{
+    Body as StableBody,
+    mono::{Instance as StableInstance, InstanceKind as StableInstanceKind},
+};
+use rustc_public::rustc_internal;
+use rustc_public::ty::{RigidTy as StableRigidTy, Ty as StableTy, TyKind as StableTyKind};
+use rustc_span::Spanned;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Constructor bodies loaded during one points-to analysis run, converted to internal MIR.
+type CtorBodies<'tcx> = RefCell<HashMap<StableInstance, Rc<Body<'tcx>>>>;
 
 /// Main points-to analysis object.
 struct PointsToAnalysis<'a, 'tcx> {
+    /// Function instances whose points-to analysis is currently in progress.
+    active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
+    /// Constructor bodies shared by every function analyzed in this run. A constructor from
+    /// another crate has no body in `rustc_public`, so `build_missing_body` builds one, and the
+    /// fixpoint solver visits each call terminator several times.
+    ctor_bodies: &'a CtorBodies<'tcx>,
     instance: Instance<'tcx>,
     body: &'a Body<'tcx>,
     tcx: TyCtxt<'tcx>,
@@ -72,12 +86,16 @@ pub fn run_points_to_analysis<'tcx>(
     // conversion.
     let internal_instance = rustc_internal::internal(tcx, instance);
     let internal_body = body.internal_mir(tcx);
+    let active_calls = RefCell::new(HashSet::new());
+    let ctor_bodies = RefCell::new(HashMap::new());
     PointsToAnalysis::run(
         &internal_body,
         tcx,
         internal_instance,
         call_graph,
         PointsToGraph::empty(),
+        &active_calls,
+        &ctor_bodies,
     )
 }
 
@@ -90,8 +108,12 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
         instance: Instance<'tcx>,
         call_graph: &'a CallGraph,
         initial_graph: PointsToGraph<'tcx>,
+        active_calls: &'a RefCell<HashSet<Instance<'tcx>>>,
+        ctor_bodies: &'a CtorBodies<'tcx>,
     ) -> PointsToGraph<'tcx> {
-        let analysis = Self { body, tcx, instance, call_graph, initial_graph };
+        active_calls.borrow_mut().insert(instance);
+        let analysis =
+            Self { active_calls, ctor_bodies, body, tcx, instance, call_graph, initial_graph };
         // This creates a fixpoint solver using the initial graph, the body, and extra information
         // and solves the dataflow problem, producing the cursor, which contains dataflow state for
         // each instruction in the body.
@@ -110,6 +132,7 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
                 results.join(&cursor.get().clone());
             }
         }
+        active_calls.borrow_mut().remove(&instance);
         results
     }
 }
@@ -137,7 +160,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     /// Update current dataflow state based on the information we can infer from the given
     /// statement.
     fn apply_primary_statement_effect(
-        &mut self,
+        &self,
         state: &mut Self::Domain,
         statement: &Statement<'tcx>,
         _location: Location,
@@ -171,10 +194,8 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
             }
             StatementKind::FakeRead(..)
             | StatementKind::SetDiscriminant { .. }
-            | StatementKind::Deinit(..)
             | StatementKind::StorageLive(..)
             | StatementKind::StorageDead(..)
-            | StatementKind::Retag(..)
             | StatementKind::PlaceMention(..)
             | StatementKind::AscribeUserType(..)
             | StatementKind::Coverage(..)
@@ -184,22 +205,20 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
         }
     }
 
-    fn apply_primary_terminator_effect<'mir>(
-        &mut self,
+    fn apply_primary_terminator_effect(
+        &self,
         state: &mut Self::Domain,
-        terminator: &'mir Terminator<'tcx>,
+        terminator: &Terminator<'tcx>,
         location: Location,
-    ) -> TerminatorEdges<'mir, 'tcx> {
+    ) {
         if let TerminatorKind::Call { func, args, destination, .. } = &terminator.kind {
-            // Attempt to resolve callee. For now, we panic if the callee cannot be resolved (e.g.,
-            // if a function pointer call is used), but we could leverage the call graph to resolve
-            // it.
-            let instance = match try_resolve_instance(self.body, func, self.tcx) {
-                Ok(instance) => instance,
-                Err(reason) => {
-                    unimplemented!("{reason}")
-                }
+            // Instrumentation stops execution at unsupported calls before their effects occur.
+            let Ok(callee) =
+                resolve_callee(self.tcx, rustc_internal::stable(func.ty(self.body, self.tcx)))
+            else {
+                return;
             };
+            let instance = rustc_internal::internal(self.tcx, callee);
             match instance.def {
                 // Intrinsics could introduce aliasing edges we care about, so need to handle them.
                 InstanceKind::Intrinsic(_) => {
@@ -218,7 +237,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                         }
                         // All `atomic_cxchg` intrinsics take `dst, old, src` as arguments.
                         // This is equivalent to `destination = *dst; *dst = src`.
-                        Intrinsic::AtomicCxchg(_) | Intrinsic::AtomicCxchgWeak(_) => {
+                        Intrinsic::AtomicCxchg | Intrinsic::AtomicCxchgWeak => {
                             let src_set = self.successors_for_operand(state, args[2].node.clone());
                             let dst_set = self.successors_for_deref(state, args[0].node.clone());
                             let destination_set = state.resolve_place(*destination, self.instance);
@@ -227,31 +246,31 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                         }
                         // All `atomic_load` intrinsics take `src` as an argument.
                         // This is equivalent to `destination = *src`.
-                        Intrinsic::AtomicLoad(_) => {
+                        Intrinsic::AtomicLoad => {
                             let src_set = self.successors_for_deref(state, args[0].node.clone());
                             let destination_set = state.resolve_place(*destination, self.instance);
                             state.extend(&destination_set, &state.successors(&src_set));
                         }
                         // All `atomic_store` intrinsics take `dst, val` as arguments.
                         // This is equivalent to `*dst = val`.
-                        Intrinsic::AtomicStore(_) => {
+                        Intrinsic::AtomicStore => {
                             let dst_set = self.successors_for_deref(state, args[0].node.clone());
                             let val_set = self.successors_for_operand(state, args[1].node.clone());
                             state.extend(&dst_set, &val_set);
                         }
                         // All other `atomic` intrinsics take `dst, src` as arguments.
                         // This is equivalent to `destination = *dst; *dst = src`.
-                        Intrinsic::AtomicAnd(_)
-                        | Intrinsic::AtomicMax(_)
-                        | Intrinsic::AtomicMin(_)
-                        | Intrinsic::AtomicNand(_)
-                        | Intrinsic::AtomicOr(_)
-                        | Intrinsic::AtomicUmax(_)
-                        | Intrinsic::AtomicUmin(_)
-                        | Intrinsic::AtomicXadd(_)
-                        | Intrinsic::AtomicXchg(_)
-                        | Intrinsic::AtomicXor(_)
-                        | Intrinsic::AtomicXsub(_) => {
+                        Intrinsic::AtomicAnd
+                        | Intrinsic::AtomicMax
+                        | Intrinsic::AtomicMin
+                        | Intrinsic::AtomicNand
+                        | Intrinsic::AtomicOr
+                        | Intrinsic::AtomicUmax
+                        | Intrinsic::AtomicUmin
+                        | Intrinsic::AtomicXadd
+                        | Intrinsic::AtomicXchg
+                        | Intrinsic::AtomicXor
+                        | Intrinsic::AtomicXsub => {
                             let src_set = self.successors_for_operand(state, args[1].node.clone());
                             let dst_set = self.successors_for_deref(state, args[0].node.clone());
                             let destination_set = state.resolve_place(*destination, self.instance);
@@ -291,7 +310,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                             state.extend(&lvalue_set, &state.successors(&rvalue_set));
                         }
                         // Semantically equivalent *a = b.
-                        Intrinsic::VolatileStore => {
+                        Intrinsic::VolatileStore | Intrinsic::UnalignedVolatileStore => {
                             let lvalue_set = self.successors_for_deref(state, args[0].node.clone());
                             let rvalue_set =
                                 self.successors_for_operand(state, args[1].node.clone());
@@ -328,17 +347,31 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
                         }
                     } else {
                         // Otherwise, handle this as a regular function call.
-                        self.apply_regular_call_effect(state, instance, args, destination);
+                        let Some(body) = self.callee_internal_body(callee, instance) else {
+                            // If MIR availability and loading ever disagree, stop before
+                            // analyzing the caller without the callee's memory effects.
+                            self.tcx.dcx().span_fatal(
+                                terminator.source_info.span,
+                                bodyless_call_reason(callee),
+                            );
+                        };
+                        if self.active_calls.borrow().contains(&instance) {
+                            self.tcx.dcx().span_err(
+                                terminator.source_info.span,
+                                "Kani does not support memory initialization checks across recursive calls.",
+                            );
+                            self.tcx.dcx().abort_if_errors();
+                        }
+                        self.apply_regular_call_effect(state, instance, &body, args, destination);
                     }
                 }
             }
         };
-        terminator.edges()
     }
 
     /// We don't care about this and just need to implement this to implement the trait.
     fn apply_call_return_effect(
-        &mut self,
+        &self,
         _state: &mut Self::Domain,
         _block: BasicBlock,
         _return_places: CallReturnPlaces<'_, 'tcx>,
@@ -346,29 +379,40 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
     }
 }
 
-/// Try retrieving instance for the given function operand.
-fn try_resolve_instance<'tcx>(
-    body: &Body<'tcx>,
-    func: &Operand<'tcx>,
-    tcx: TyCtxt<'tcx>,
-) -> Result<Instance<'tcx>, String> {
-    let ty = func.ty(body, tcx);
-    match ty.kind() {
-        TyKind::FnDef(def, args) => {
-            // Span here is used for error-reporting, which we don't expect to encounter anyway, so
-            // it is ok to use a dummy.
-            Ok(Instance::expect_resolve(
-                tcx,
-                TypingEnv::fully_monomorphized(),
-                *def,
-                &args,
-                DUMMY_SP,
-            ))
+/// Resolve a supported direct callee without loading its body.
+pub(crate) fn resolve_callee(tcx: TyCtxt, func_ty: StableTy) -> Result<StableInstance, String> {
+    let StableTyKind::RigidTy(StableRigidTy::FnDef(def, args)) = func_ty.kind() else {
+        return Err(unsupported_call_reason("calls through function pointers"));
+    };
+    let instance = StableInstance::resolve(def, &args).map_err(|err| {
+        format!("Kani could not resolve function item `{func_ty:?}` for memory initialization checks: {err:?}.")
+    })?;
+    let reason = match instance.kind {
+        // rustc generates MIR for shims even when their definitions have no item body.
+        StableInstanceKind::Intrinsic | StableInstanceKind::Shim => return Ok(instance),
+        StableInstanceKind::Item
+            if instance.is_foreign_item()
+                || instance.has_body()
+                || is_adt_constructor(tcx, rustc_internal::internal(tcx, instance).def_id()) =>
+        {
+            // instance_body also builds MIR for constructors whose item MIR is missing.
+            return Ok(instance);
         }
-        _ => Err(format!(
-            "Kani was not able to resolve the instance of the function operand `{ty:?}`. Currently, memory initialization checks in presence of function pointers and vtable calls are not supported. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
-        )),
-    }
+        StableInstanceKind::Item => return Err(bodyless_call_reason(instance)),
+        StableInstanceKind::Virtual { .. } => "trait object method calls".to_string(),
+        StableInstanceKind::LlvmIntrinsic => "calls to LlvmIntrinsic instances".to_string(),
+    };
+    Err(unsupported_call_reason(&reason))
+}
+
+fn bodyless_call_reason(instance: StableInstance) -> String {
+    unsupported_call_reason(&format!("calls to bodyless {:?} instances", instance.kind))
+}
+
+pub(crate) fn unsupported_call_reason(kind: &str) -> String {
+    format!(
+        "Kani does not support memory initialization checks across {kind}. For more information about planned support, see https://github.com/model-checking/kani/issues/3300."
+    )
 }
 
 impl<'tcx> PointsToAnalysis<'_, 'tcx> {
@@ -403,6 +447,8 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
                     HashSet::new()
                 }
             }
+            // Runtime-check operands (rust-lang/rust#148766) reference no place or static.
+            Operand::RuntimeChecks(..) => HashSet::new(),
         }
     }
 
@@ -425,24 +471,38 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
                     HashSet::new()
                 }
             }
+            // Runtime-check operands (rust-lang/rust#148766) reference no place or static.
+            Operand::RuntimeChecks(..) => HashSet::new(),
         }
+    }
+
+    /// Load a regular callee's internal MIR. A constructor's body is loaded at most once per
+    /// analysis run.
+    fn callee_internal_body(
+        &self,
+        callee: StableInstance,
+        instance: Instance<'tcx>,
+    ) -> Option<Rc<Body<'tcx>>> {
+        if let Some(body) = self.ctor_bodies.borrow().get(&callee) {
+            return Some(body.clone());
+        }
+        let body = instance_body(self.tcx, callee)?;
+        let body = Rc::new(body.internal_mir(self.tcx));
+        if is_adt_constructor(self.tcx, instance.def_id()) {
+            self.ctor_bodies.borrow_mut().insert(callee, body.clone());
+        }
+        Some(body)
     }
 
     /// Update the analysis state according to the regular function call.
     fn apply_regular_call_effect(
-        &mut self,
+        &self,
         state: &mut PointsToGraph<'tcx>,
         instance: Instance<'tcx>,
+        new_body: &Body<'tcx>,
         args: &[Spanned<Operand<'tcx>>],
         destination: &Place<'tcx>,
     ) {
-        // Here we simply call another function, so need to retrieve internal body for it.
-        let new_body = {
-            let stable_instance = rustc_internal::stable(instance);
-            let stable_body = stable_instance.body().unwrap();
-            stable_body.internal_mir(self.tcx)
-        };
-
         // In order to be efficient, create a new graph for the function call analysis, which only
         // contains arguments and statics and anything transitively reachable from them.
         let mut initial_graph = PointsToGraph::empty();
@@ -453,12 +513,16 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
                         .join(&state.transitive_closure(state.resolve_place(place, self.instance)));
                 }
                 Operand::Constant(_) => {}
+                Operand::RuntimeChecks(_) => {}
             }
         }
 
         // A missing link is the connections between the arguments in the caller and parameters in
-        // the callee, add it to the graph.
-        if self.tcx.is_closure_like(instance.def.def_id()) {
+        // the callee, add it to the graph. A coroutine is closure-like, but its body takes its
+        // arguments one by one, like a function's (the `next` of a `gen` block passes only the
+        // coroutine), so it is connected as a regular call.
+        let def_id = instance.def.def_id();
+        if self.tcx.is_closure_like(def_id) && !self.tcx.is_coroutine(def_id) {
             // This means we encountered a closure call.
             // Sanity check. The first argument is the closure itself and the second argument is the tupled arguments from the caller.
             assert!(args.len() == 2);
@@ -499,8 +563,15 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
 
         // Run the analysis.
-        let new_result =
-            PointsToAnalysis::run(&new_body, self.tcx, instance, self.call_graph, initial_graph);
+        let new_result = PointsToAnalysis::run(
+            new_body,
+            self.tcx,
+            instance,
+            self.call_graph,
+            initial_graph,
+            self.active_calls,
+            self.ctor_bodies,
+        );
         // Merge the results into the current state.
         state.join(&new_result);
 
@@ -522,12 +593,14 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         match rvalue {
             // Using the operand unchanged requires determining where it could point, which
             // `successors_for_operand` does.
-            Rvalue::Use(operand)
-            | Rvalue::ShallowInitBox(operand, _)
+            Rvalue::Use(operand, _)
             | Rvalue::Cast(_, operand, _)
             | Rvalue::Repeat(operand, ..)
             | Rvalue::WrapUnsafeBinder(operand, _) => self.successors_for_operand(state, operand),
-            Rvalue::Ref(_, _, ref_place) | Rvalue::RawPtr(_, ref_place) => {
+            // A `Reborrow` bitwise-copies the place, so it can point wherever that place does.
+            Rvalue::Reborrow(_, _, ref_place)
+            | Rvalue::Ref(_, _, ref_place)
+            | Rvalue::RawPtr(_, ref_place) => {
                 // Here, a reference to a place is created, which leaves the place
                 // unchanged.
                 state.resolve_place(ref_place, self.instance)
@@ -582,7 +655,7 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
                 // The same story from BinOp applies here, too. Need to track those things.
                 self.successors_for_operand(state, operand)
             }
-            Rvalue::NullaryOp(..) | Rvalue::Discriminant(..) | Rvalue::Len(_) => {
+            Rvalue::Discriminant(..) => {
                 // All of those should yield a constant.
                 HashSet::new()
             }
@@ -611,6 +684,7 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
 fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
     match intrinsic {
         Intrinsic::AddWithOverflow
+        | Intrinsic::AlignOfVal
         | Intrinsic::ArithOffset
         | Intrinsic::AssertInhabited
         | Intrinsic::AssertMemUninitializedValid
@@ -638,6 +712,8 @@ fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
         | Intrinsic::Exp2F64
         | Intrinsic::ExpF32
         | Intrinsic::ExpF64
+        | Intrinsic::FabsF128
+        | Intrinsic::FabsF16
         | Intrinsic::FabsF32
         | Intrinsic::FabsF64
         | Intrinsic::FaddFast
@@ -659,30 +735,24 @@ fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
         | Intrinsic::LogF64
         | Intrinsic::MaxNumF32
         | Intrinsic::MaxNumF64
-        | Intrinsic::MinAlignOf
-        | Intrinsic::MinAlignOfVal
         | Intrinsic::MinNumF32
         | Intrinsic::MinNumF64
         | Intrinsic::MulWithOverflow
-        | Intrinsic::NearbyIntF32
-        | Intrinsic::NearbyIntF64
-        | Intrinsic::NeedsDrop
         | Intrinsic::PowF32
         | Intrinsic::PowF64
         | Intrinsic::PowIF32
         | Intrinsic::PowIF64
-        | Intrinsic::PrefAlignOf
         | Intrinsic::PtrGuaranteedCmp
         | Intrinsic::PtrOffsetFrom
         | Intrinsic::PtrOffsetFromUnsigned
         | Intrinsic::RawEq
         | Intrinsic::RetagBoxToRaw
-        | Intrinsic::RintF32
-        | Intrinsic::RintF64
         | Intrinsic::RotateLeft
         | Intrinsic::RotateRight
         | Intrinsic::RoundF32
         | Intrinsic::RoundF64
+        | Intrinsic::RoundTiesEvenF32
+        | Intrinsic::RoundTiesEvenF64
         | Intrinsic::SaturatingAdd
         | Intrinsic::SaturatingSub
         | Intrinsic::SinF32
@@ -694,11 +764,12 @@ fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
         | Intrinsic::Transmute
         | Intrinsic::TruncF32
         | Intrinsic::TruncF64
-        | Intrinsic::TypeId
-        | Intrinsic::TypeName
         | Intrinsic::UncheckedDiv
         | Intrinsic::UncheckedRem
         | Intrinsic::Unlikely
+        // Same argument shape/semantics as `WriteBytes` below (volatility is not
+        // an aliasing concern), so it is likewise identity-aliasing.
+        | Intrinsic::VolatileSetMemory
         | Intrinsic::VtableSize
         | Intrinsic::VtableAlign
         | Intrinsic::WrappingAdd
@@ -712,6 +783,9 @@ fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
         | Intrinsic::SimdAnd
         | Intrinsic::SimdDiv
         | Intrinsic::SimdRem
+        | Intrinsic::SimdReduceAll
+        | Intrinsic::SimdReduceMax
+        | Intrinsic::SimdReduceMin
         | Intrinsic::SimdEq
         | Intrinsic::SimdExtract
         | Intrinsic::SimdGe
@@ -725,12 +799,13 @@ fn is_identity_aliasing_intrinsic(intrinsic: Intrinsic) -> bool {
         | Intrinsic::SimdShl
         | Intrinsic::SimdShr
         | Intrinsic::SimdShuffle(_)
+        | Intrinsic::SimdSplat
         | Intrinsic::SimdSub
         | Intrinsic::SimdXor => {
             /* SIMD operations */
             true
         }
-        Intrinsic::AtomicFence(_) | Intrinsic::AtomicSingleThreadFence(_) => {
+        Intrinsic::AtomicFence | Intrinsic::AtomicSingleThreadFence => {
             /* Atomic fences */
             true
         }

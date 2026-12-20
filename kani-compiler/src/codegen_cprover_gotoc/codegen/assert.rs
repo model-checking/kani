@@ -22,8 +22,8 @@ use super::source_region::SourceRegion;
 use crate::codegen_cprover_gotoc::GotocCtx;
 use cbmc::InternedString;
 use cbmc::goto_program::{Expr, Location, Stmt, Type};
-use stable_mir::mir::{Place, ProjectionElem};
-use stable_mir::ty::{Span as SpanStable, Ty};
+use rustc_public::mir::{Place, ProjectionElem};
+use rustc_public::ty::{Span as SpanStable, Ty};
 use strum_macros::{AsRefStr, EnumString};
 use tracing::debug;
 
@@ -61,16 +61,24 @@ pub enum PropertyClass {
     ///
     /// SPECIAL BEHAVIOR: "Errors" for this type of assertion just mean "reachable" not failure.
     CodeCoverage,
-    /// Ordinary (Rust) assertions and panics.
+    /// Kani's own checks: `kani::assert`, `kani::check` and contract conditions.
     ///
-    /// SPECIAL BEHAVIOR: These assertion failures should be observable during normal execution of Rust code.
-    /// That is, they do not depend on special instrumentation that Kani performs that wouldn't
-    /// otherwise be observable.
+    /// SPECIAL BEHAVIOR: None. Unlike [`PropertyClass::Panic`], a failure is never an expected
+    /// panic and is never assumed away.
     Assertion,
     /// Another intrinsic check.
     ///
     /// SPECIAL BEHAVIOR: Same as SafetyCheck. TODO: Replace this with `SafetyCheck`.
     ExactDiv,
+    /// Rust panics: `panic!`, `assert!` and the other panicking macros, panicking library
+    /// functions such as `Option::unwrap`, and the panics rustc inserts for bounds checks,
+    /// arithmetic overflow and division by zero. Aborts are reported like panics, since Kani
+    /// compiles code with `-C panic=abort`.
+    ///
+    /// SPECIAL BEHAVIOR: These failures are observable during normal execution of Rust code.
+    /// `#[kani::should_panic]` accepts them as expected failures, and `--prove-safety-only`
+    /// assumes they do not occur.
+    Panic,
     /// Another intrinsic check.
     ///
     /// SPECIAL BEHAVIOR: Same as SafetyCheck. TODO: Replace this with `SafetyCheck`.
@@ -101,14 +109,13 @@ pub enum PropertyClass {
     Unreachable,
 }
 
-#[allow(dead_code)]
 impl PropertyClass {
     pub fn as_str(&self) -> &str {
         self.as_ref()
     }
 }
 
-impl GotocCtx<'_> {
+impl GotocCtx<'_, '_> {
     /// Generates a CBMC assertion. Note: Does _NOT_ assume.
     pub fn codegen_assert(
         &self,
@@ -134,11 +141,62 @@ impl GotocCtx<'_> {
         message: &str,
         loc: Location,
     ) -> Stmt {
-        let property_name = property_class.as_str();
-        Stmt::block(
-            vec![Stmt::assert(cond.clone(), property_name, message, loc), Stmt::assume(cond, loc)],
-            loc,
-        )
+        if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {
+            Stmt::assume(cond, loc)
+        } else if property_class == PropertyClass::Panic
+            && let Some(permitted) = self.panic_permitted_flag()
+        {
+            // The function under contract verification has a `panics_only_if` or `panics_if`
+            // clause: the panic is a failure only if those clauses do not permit it. The path
+            // ends at the panic either way.
+            let message = format!("{message} (not permitted by the contract)");
+            Stmt::block(
+                vec![
+                    Stmt::assert(
+                        cond.clone().or(permitted),
+                        property_class.as_str(),
+                        &message,
+                        loc,
+                    ),
+                    Stmt::assume(cond, loc),
+                ],
+                loc,
+            )
+        } else {
+            let property_name = property_class.as_str();
+            Stmt::block(
+                vec![
+                    Stmt::assert(cond.clone(), property_name, message, loc),
+                    Stmt::assume(cond, loc),
+                ],
+                loc,
+            )
+        }
+    }
+
+    /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the function
+    /// under contract verification (see `kani::internal`), if this codegen unit uses those
+    /// clauses, i.e., if the functions that record them are reachable.
+    ///
+    /// A panic while a contract clause is evaluated (a postcondition, or the other panic clause's
+    /// condition) is a panic of the contract, not of the function, so it is never permitted.
+    fn panic_permitted_flag(&self) -> Option<Expr> {
+        const SETTERS: [&str; 2] =
+            ["__VERIFIER_kani_set_panics_only_if", "__VERIFIER_kani_set_panics_if"];
+        const FLAG: &str = "__CPROVER_kani_panic_permitted";
+        const CLAUSE_DEPTH: &str = "__CPROVER_kani_contract_clause_depth";
+        if !SETTERS.iter().any(|setter| self.symbol_table.contains((*setter).into())) {
+            return None;
+        }
+        let permitted = self.symbol_table.lookup(FLAG)?.to_expr().cast_to(Type::bool());
+        Some(match self.symbol_table.lookup(CLAUSE_DEPTH) {
+            Some(depth) => {
+                let depth = depth.to_expr();
+                let zero = Expr::int_constant(0, depth.typ().clone());
+                permitted.and(depth.eq(zero))
+            }
+            None => permitted,
+        })
     }
 
     /// Generate code to cover the given condition at the current location
@@ -225,7 +283,7 @@ impl GotocCtx<'_> {
         self.codegen_assert_assume_false(property_class, msg, loc)
     }
 
-    /// Kani hooks function calls to `panic` and calls this intead.
+    /// Emit the panic property after evaluating the original call operands.
     pub fn codegen_panic(&self, span: SpanStable, fargs: Vec<Expr>) -> Stmt {
         // CBMC requires that the argument to the assertion must be a string constant.
         // If there is one in the MIR, use it; otherwise, explain that we can't.
@@ -233,7 +291,11 @@ impl GotocCtx<'_> {
         let msg = self.extract_const_message(&fargs[0]).unwrap_or(String::from(
             "This is a placeholder message; Kani doesn't support message formatted at runtime",
         ));
-        self.codegen_fatal_error(PropertyClass::Assertion, &msg, span)
+        let loc = self.codegen_caller_span_stable(span);
+        // A projected operand can read memory even when the panic never uses its value.
+        let mut statements: Vec<_> = fargs.into_iter().map(|arg| arg.as_stmt(loc)).collect();
+        statements.push(self.codegen_assert_assume_false(PropertyClass::Panic, &msg, loc));
+        Stmt::block(statements, loc)
     }
 
     /// Kani does not currently support all MIR constructs.
@@ -339,6 +401,7 @@ impl GotocCtx<'_> {
         place: &Place,
         place_ref: Expr,
         place_ref_ty: Ty,
+        is_reference: bool,
         loc: &Location,
     ) -> Option<(Stmt, Stmt)> {
         if let Some(ProjectionElem::Deref) = place.projection.last() {
@@ -375,11 +438,18 @@ impl GotocCtx<'_> {
 
                 // Then, generate a __CPROVER_r_ok check.
                 let raw_ptr_read_ok_expr =
-                    Expr::read_ok(ptr.cast_to(Type::void_pointer()), sz.clone())
+                    Expr::read_ok(ptr.clone().cast_to(Type::void_pointer()), sz.clone())
                         .cast_to(Type::Bool);
-                // __CPROVER_r_ok fails if size == 0, so need to explicitly avoid the check.
+                // __CPROVER_r_ok fails if size == 0, so need to explicitly avoid the check. A
+                // reference must still be non-null when nothing behind it can be read (a ZST, or
+                // a struct that is only an `extern type`); a raw pointer need not be.
                 let sz_typ = sz.typ().clone();
-                let raw_ptr_read_ok_expr = sz.eq(sz_typ.zero()).or(raw_ptr_read_ok_expr);
+                let zero_size_ok = if is_reference {
+                    sz.eq(sz_typ.zero()).and(ptr.is_nonnull())
+                } else {
+                    sz.eq(sz_typ.zero())
+                };
+                let raw_ptr_read_ok_expr = zero_size_ok.or(raw_ptr_read_ok_expr);
                 // Finally, assert that the pointer points to a valid memory location.
                 let raw_ptr_read_ok = self.codegen_assert(
                     raw_ptr_read_ok_expr,

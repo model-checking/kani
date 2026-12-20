@@ -1,0 +1,19 @@
+main.panic.1\
+         - Status: SUCCESS\
+         - Description: "assertion failed: quan1"
+
+main.panic.2\
+         - Status: SUCCESS\
+         - Description: "assertion failed: quan2"
+
+main.panic.3\
+         - Status: SUCCESS\
+         - Description: "assertion failed: quan3"
+
+
+main.panic.4\
+         - Status: SUCCESS\
+         - Description: "assertion failed: quan4"
+
+VERIFICATION:- SUCCESSFUL
+

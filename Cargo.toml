@@ -3,8 +3,8 @@
 
 [package]
 name = "kani-verifier"
-version = "0.59.0"
-edition = "2021"
+version = "0.68.0"
+edition = "2024"
 description = "A bit-precise model checker for Rust."
 readme = "README.md"
 keywords = ["model-checking", "verification"]
@@ -12,7 +12,6 @@ categories = ["development-tools"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/model-checking/kani"
 documentation = "https://model-checking.github.io/kani/"
-homepage = "https://github.com/model-checking/kani"
 # N.B. Cargo.* is included automatically:
 include = ["/src", "/build.rs", "/rust-toolchain.toml", "/LICENSE-*", "/README.md", "/CHANGELOG.md"]
 
@@ -32,6 +31,15 @@ path = "src/bin/cargo_kani.rs"
 [profile.release]
 strip = "debuginfo"
 
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
+lto = "off"
+
+[lints]
+workspace = true
+
 # Below is the workspace (vs above is "kani-verifier" crate) config:
 
 [workspace]
@@ -42,6 +50,7 @@ members = [
   "tools/build-kani",
   "tools/kani-cov",
   "tools/scanner",
+  "tools/compile-timer",
   "kani-driver",
   "kani-compiler",
   "kani_metadata",
@@ -65,14 +74,16 @@ exclude = [
   "tests/cargo-kani",
   "tests/perf",
   "tests/cargo-ui",
+  "tests/llbc-cargo",
   "tests/slow",
   "tests/std-checks",
-  "tests/assess-scan-test-scaffold",
   "tests/script-based-pre",
   "tests/script-based-pre/build-cache-bin/target/new_dep",
   "tests/script-based-pre/build-cache-dirty/target/new_dep",
   "tests/script-based-pre/verify_std_cmd/tmp_dir/target/kani_verify_std",
   "tests/script-based-pre/kani_lib_dep",
+  "tests/script-based-pre/no_codegen",
+  "tests/script-based-pre/no_codegen_error",
 ]
 
 [workspace.lints.clippy]

@@ -1,0 +1,25 @@
+- Status: FAILURE\
+- Description: "Check that t is assignable"\
+in function both_loops_with_clause
+
+- Status: FAILURE\
+- Description: "Check that t is assignable"\
+in function outer_loop_with_clause
+
+- Status: FAILURE\
+- Description: "Check that t is assignable"\
+in function join_before_outer_loop
+
+- Status: FAILURE\
+- Description: "Check that t is assignable"\
+in function sequential_loops
+
+- Status: FAILURE\
+- Description: "Check that t is assignable"\
+in function three_levels
+
+- Status: FAILURE\
+- Description: "Check assigns clause inclusion for loop kani_named_variable.0"\
+in function kani_named_variable
+
+Complete - 0 successfully verified harnesses, 6 failures, 6 total.

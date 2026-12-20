@@ -21,12 +21,53 @@ impl<'a> ContractConditionsHandler<'a> {
     ///
     /// Wraps the conditions from this attribute around `self.body`.
     pub fn make_check_body(&self, mut body_stmts: Vec<Stmt>) -> TokenStream2 {
+        if let Some(error) = duplicate_panic_clause(&self.condition_type, &body_stmts) {
+            return error;
+        }
         let Self { attr_copy, .. } = self;
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
+                let assume_bracketed = bracket_clause_stmt(quote!(kani::assume(#attr);));
                 quote!({
-                    kani::assume(#attr);
+                    #assume_bracketed
                     #(#body_stmts)*
+                })
+            }
+            ContractConditionsData::PanicsOnlyIf { attr } => {
+                // Record on entry, after the preconditions are assumed, whether a panic is
+                // permitted, so that Kani checks every panic of the body against it. The
+                // permission is restored when the function returns.
+                let cond = bracket_clause_expr(quote!(#attr));
+                let return_expr = body_stmts.pop();
+                let (assumes, rest_of_body) =
+                    split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
+                quote!({
+                    #(#assumes)*
+                    let __kani_panics_only_if_prev = kani::internal::set_panics_only_if(#cond);
+                    #(#rest_of_body)*
+                    kani::internal::restore_panic_permission(__kani_panics_only_if_prev);
+                    #return_expr
+                })
+            }
+            ContractConditionsData::PanicsIf { attr } => {
+                // As for `panics_only_if`, and additionally check on return that the condition
+                // did not hold: if it held, the function must have panicked.
+                let cond = bracket_clause_expr(quote!(#attr));
+                let return_expr = body_stmts.pop();
+                let (assumes, rest_of_body) =
+                    split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
+                quote!({
+                    #(#assumes)*
+                    let __kani_panics_if_cond: bool = #cond;
+                    let __kani_panics_if_prev =
+                        kani::internal::set_panics_if(__kani_panics_if_cond);
+                    #(#rest_of_body)*
+                    kani::assert(
+                        !__kani_panics_if_cond,
+                        concat!("returned although `panics_if(", stringify!(#attr_copy), ")` held"),
+                    );
+                    kani::internal::restore_panic_permission(__kani_panics_if_prev);
+                    #return_expr
                 })
             }
             ContractConditionsData::Ensures { attr } => {
@@ -34,8 +75,9 @@ impl<'a> ContractConditionsHandler<'a> {
 
                 // The code that enforces the postconditions and cleans up the shallow
                 // argument copies (with `mem::forget`).
+                let ensures_bracketed = bracket_clause_expr(quote!(#ensures_clause));
                 let exec_postconditions = quote!(
-                    kani::assert(#ensures_clause, stringify!(#attr_copy));
+                    kani::assert(#ensures_bracketed, stringify!(#attr_copy));
                 );
 
                 let return_expr = body_stmts.pop();
@@ -67,8 +109,8 @@ impl<'a> ContractConditionsHandler<'a> {
                 });
                 if let Some(Expr::Tuple(values)) = wrapper_tuple {
                     values.elems.extend(attr.iter().map(|attr| {
-                        let expr: Expr = parse_quote!(#attr
-                        as *const _);
+                        let bracketed = bracket_clause_expr(quote!(#attr as *const _));
+                        let expr: Expr = parse_quote!(#bracketed);
                         expr
                     }));
                 } else {
@@ -114,7 +156,7 @@ impl<'a> ContractConditionsHandler<'a> {
         quote!(
             #[kanitool::is_contract_generated(check)]
             #[allow(dead_code, unused_variables, unused_mut)]
-            let mut #check_ident = || #output #body;
+            let mut #check_ident = kani_force_fn_once(|| #output #body);
         )
     }
 
@@ -123,9 +165,10 @@ impl<'a> ContractConditionsHandler<'a> {
     /// First find the modifies body and expand that. Then expand the rest of the body.
     pub fn expand_check(&self, closure: &mut Stmt) {
         let body = closure_body(closure);
-        self.expand_modifies(find_contract_closure(&mut body.block.stmts, "wrapper").expect(
-            &format!("Internal Failure: Expected to find `wrapper` closure, but found none"),
-        ));
+        self.expand_modifies(
+            find_contract_closure(&mut body.block.stmts, "wrapper")
+                .expect("Internal Failure: Expected to find `wrapper` closure, but found none"),
+        );
         *body = syn::parse2(self.make_check_body(mem::take(&mut body.block.stmts))).unwrap();
     }
 
@@ -143,10 +186,10 @@ impl<'a> ContractConditionsHandler<'a> {
         quote!(
             #[kanitool::is_contract_generated(wrapper)]
             #[allow(dead_code, unused_variables, unused_mut)]
-            let mut #modifies_ident = |#wrapper_ident: _| #output {
+            let mut #modifies_ident = kani_force_fn_once_with_args(|#wrapper_ident: _| #output {
                 #redefs
                 #(#stmts)*
-            };
+            });
         )
     }
 
@@ -156,7 +199,13 @@ impl<'a> ContractConditionsHandler<'a> {
             let Stmt::Local(Local { init: Some(LocalInit { expr, .. }), .. }) = closure_stmt else {
                 unreachable!()
             };
-            let Expr::Closure(closure) = expr.as_ref() else { unreachable!() };
+            // The closure is wrapped into `kani_force_fn_once_with_args`
+            let Expr::Call(call) = expr.as_ref() else { unreachable!() };
+            if call.args.len() != 1 {
+                unreachable!()
+            }
+            let expr = call.args.first().unwrap();
+            let Expr::Closure(closure) = expr else { unreachable!() };
             let Expr::Block(body) = closure.body.as_ref() else { unreachable!() };
             let stream = self.modifies_closure(&closure.output, &body.block, TokenStream2::new());
             *closure_stmt = syn::parse2(stream).unwrap();
@@ -173,6 +222,15 @@ impl<'a> ContractConditionsHandler<'a> {
                     FnArg::Receiver(syn::Receiver { mutability: Some(_), reference: None, .. },)
                 )
             })
+            .unwrap_or(false)
+    }
+
+    /// Return whether the original function takes `self` by value (an owned
+    /// receiver), e.g. `fn into_inner(self)`.
+    pub fn has_owned_receiver(&self) -> bool {
+        let first_arg = self.annotated_fn.sig.inputs.first();
+        first_arg
+            .map(|arg| matches!(arg, FnArg::Receiver(syn::Receiver { reference: None, .. },)))
             .unwrap_or(false)
     }
 
@@ -198,5 +256,41 @@ impl<'a> ContractConditionsHandler<'a> {
             FnArg::Receiver(_) => vec![],
             FnArg::Typed(typed) => pat_to_bindings(typed.pat.as_ref()),
         })
+    }
+}
+
+/// A compile error if `body` already records a clause of the same panic kind as `condition`.
+///
+/// `contract_main` rejects a second clause by its attribute name, but a renamed import (`use
+/// kani::panics_if as p;`) escapes that check. The expansion of the first clause stays in the
+/// check closure, so look for its call to the matching `set_*` function instead.
+fn duplicate_panic_clause(
+    condition: &ContractConditionsData,
+    body: &[Stmt],
+) -> Option<TokenStream2> {
+    let (setter, clause) = match condition {
+        ContractConditionsData::PanicsOnlyIf { .. } => ("set_panics_only_if", "panics_only_if"),
+        ContractConditionsData::PanicsIf { .. } => ("set_panics_if", "panics_if"),
+        _ => return None,
+    };
+    let records_clause = body
+        .iter()
+        .any(|stmt| quote!(#stmt).into_iter().any(|token| token_mentions(&token, setter)));
+    records_clause.then(|| {
+        let message = format!("a function may have at most one `#[kani::{clause}]` clause");
+        let error = syn::Error::new(Span::call_site(), message).into_compile_error();
+        // The result replaces the check closure's body, which must be a block.
+        quote!({ #error })
+    })
+}
+
+/// Whether `token`, or any token nested in it, is the identifier `name`.
+fn token_mentions(token: &proc_macro2::TokenTree, name: &str) -> bool {
+    match token {
+        proc_macro2::TokenTree::Ident(ident) => ident == name,
+        proc_macro2::TokenTree::Group(group) => {
+            group.stream().into_iter().any(|token| token_mentions(&token, name))
+        }
+        _ => false,
     }
 }

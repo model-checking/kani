@@ -10,25 +10,16 @@ void *memcpy(void *dst, const void *src, size_t n);
 void *calloc(size_t nmemb, size_t size);
 void *malloc(size_t size);
 
-typedef __CPROVER_bool bool;
-
-/// Mapping unit to `void` works for functions with no return type but not for
-/// variables with type unit. We treat both uniformly by declaring an empty
-/// struct type: `struct Unit {}` and a global variable `struct Unit VoidUnit`
-/// returned by all void functions (both declared by the Kani compiler).
-struct Unit;
-extern struct Unit VoidUnit;
-
 // `assert` then `assume`
 #define __KANI_assert(cond, msg)            \
     do {                                    \
-        bool __KANI_temp = (cond);          \
+        __CPROVER_bool __KANI_temp = (cond);          \
         __CPROVER_assert(__KANI_temp, msg); \
         __CPROVER_assume(__KANI_temp);      \
     } while (0)
 
 // Check that the input is either a power of 2, or 0. Algorithm from Hackers Delight.
-bool __KANI_is_nonzero_power_of_two(size_t i) { return (i != 0) && (i & (i - 1)) == 0; }
+__CPROVER_bool __KANI_is_nonzero_power_of_two(size_t i) { return (i != 0) && (i & (i - 1)) == 0; }
 
 // This is a C implementation of the __rust_alloc function.
 // https://stdrs.dev/nightly/x86_64-unknown-linux-gnu/alloc/alloc/fn.__rust_alloc.html
@@ -78,7 +69,7 @@ uint8_t *__rust_alloc_zeroed(size_t size, size_t align)
 // definition.
 // For safety, refer to the documentation of GlobalAlloc::dealloc:
 // https://doc.rust-lang.org/std/alloc/trait.GlobalAlloc.html#tymethod.dealloc
-struct Unit __rust_dealloc(uint8_t *ptr, size_t size, size_t align)
+void __rust_dealloc(uint8_t *ptr, size_t size, size_t align)
 {
     // TODO: Ensure we are doing the right thing with align
     // https://github.com/model-checking/kani/issues/1168
@@ -87,7 +78,6 @@ struct Unit __rust_dealloc(uint8_t *ptr, size_t size, size_t align)
     __KANI_assert(__CPROVER_OBJECT_SIZE(ptr) == size,
                   "rust_dealloc must be called on an object whose allocated size matches its layout");
     free(ptr);
-    return VoidUnit;
 }
 
 // This is a C implementation of the __rust_realloc function that has the following signature:
@@ -110,6 +100,10 @@ uint8_t *__rust_realloc(uint8_t *ptr, size_t old_size, size_t align, size_t new_
     // https://github.com/model-checking/kani/issues/1168
     __KANI_assert(__KANI_is_nonzero_power_of_two(align), "Alignment is power of two");
 
+    // The layout passed to realloc must be the one the memory was allocated with.
+    __KANI_assert(__CPROVER_OBJECT_SIZE(ptr) == old_size,
+                  "rust_realloc must be called on an object whose allocated size matches its layout");
+
     uint8_t *result = malloc(new_size);
     if (result) {
         size_t bytes_to_copy = new_size < old_size ? new_size : old_size;
@@ -119,3 +113,6 @@ uint8_t *__rust_realloc(uint8_t *ptr, size_t old_size, size_t align, size_t new_
 
     return result;
 }
+
+// Function required by the linker, see https://github.com/rust-lang/rust/pull/141061
+void __rust_no_alloc_shim_is_unstable_v2(void) {}

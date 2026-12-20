@@ -10,8 +10,19 @@
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! kani_mem {
+    // Concrete playback runs these predicates as ordinary Rust, which can only compute the size
+    // and alignment of a value whose size is known at run time.
     ($core:tt) => {
+        #[cfg(feature = "concrete_playback")]
+        kani_core::kani_mem!(@impl $core, MetaSized);
+        #[cfg(not(feature = "concrete_playback"))]
+        kani_core::kani_mem!(@impl $core, PointeeSized);
+    };
+    (@impl $core:tt, $size_bound:ident) => {
         use super::kani_intrinsic;
+        #[cfg(feature = "concrete_playback")]
+        use $core::marker::MetaSized;
+        use $core::marker::PointeeSized;
         use $core::ptr::{DynMetadata, NonNull, Pointee};
 
         /// Check if the pointer is valid for write access according to [crate::mem] conditions 1, 2
@@ -23,6 +34,9 @@ macro_rules! kani_mem {
         /// This function does not check if the value stored is valid for the given type. Use
         /// [self::can_dereference] for that.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -31,7 +45,7 @@ macro_rules! kani_mem {
             issue = 2690,
             reason = "experimental memory predicate API"
         )]
-        pub fn can_write<T: ?Sized>(ptr: *mut T) -> bool {
+        pub fn can_write<T: $size_bound>(ptr: *mut T) -> bool {
             is_ptr_aligned(ptr) && is_inbounds(ptr)
         }
 
@@ -41,6 +55,9 @@ macro_rules! kani_mem {
         /// Note this function succeeds for unaligned pointers. See [self::can_write] if you also
         /// want to check pointer alignment.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -49,7 +66,7 @@ macro_rules! kani_mem {
             issue = 2690,
             reason = "experimental memory predicate API"
         )]
-        pub fn can_write_unaligned<T: ?Sized>(ptr: *const T) -> bool {
+        pub fn can_write_unaligned<T: $size_bound>(ptr: *const T) -> bool {
             let (thin_ptr, metadata) = ptr.to_raw_parts();
             is_inbounds(ptr)
         }
@@ -60,8 +77,8 @@ macro_rules! kani_mem {
         /// and 3,
         /// and the value stored must respect the validity invariants for type `T`.
         ///
-        /// TODO: Kani should automatically add those checks when a de-reference happens.
-        /// <https://github.com/model-checking/kani/issues/2975>
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
         ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
@@ -72,7 +89,7 @@ macro_rules! kani_mem {
             reason = "experimental memory predicate API"
         )]
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub fn can_dereference<T: ?Sized>(ptr: *const T) -> bool {
+        pub fn can_dereference<T: $size_bound>(ptr: *const T) -> bool {
             // Need to assert `is_initialized` because non-determinism is used under the hood, so it
             // does not make sense to use it inside assumption context.
             is_ptr_aligned(ptr)
@@ -90,6 +107,9 @@ macro_rules! kani_mem {
         /// Note this function succeeds for unaligned pointers. See [self::can_dereference] if you also
         /// want to check pointer alignment.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -99,7 +119,7 @@ macro_rules! kani_mem {
             reason = "experimental memory predicate API"
         )]
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub fn can_read_unaligned<T: ?Sized>(ptr: *const T) -> bool {
+        pub fn can_read_unaligned<T: $size_bound>(ptr: *const T) -> bool {
             let (thin_ptr, metadata) = ptr.to_raw_parts();
             // Need to assert `is_initialized` because non-determinism is used under the hood, so it
             // does not make sense to use it inside assumption context.
@@ -116,12 +136,15 @@ macro_rules! kani_mem {
             reason = "experimental memory predicate API"
         )]
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub fn same_allocation<T: ?Sized>(ptr1: *const T, ptr2: *const T) -> bool {
+        pub fn same_allocation<T: PointeeSized>(ptr1: *const T, ptr2: *const T) -> bool {
             same_allocation_internal(ptr1, ptr2)
         }
 
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub(super) fn same_allocation_internal<T: ?Sized>(ptr1: *const T, ptr2: *const T) -> bool {
+        pub(super) fn same_allocation_internal<T: PointeeSized>(
+            ptr1: *const T,
+            ptr2: *const T,
+        ) -> bool {
             let addr1 = ptr1 as *const ();
             let addr2 = ptr2 as *const ();
             cbmc::same_allocation(addr1, addr2)
@@ -129,10 +152,16 @@ macro_rules! kani_mem {
 
         /// Compute the size of the val pointed to if it is safe to do so.
         ///
-        /// Return `None` if an overflow would occur, or if alignment is not power of two.
+        /// Returns `None` if:
+        /// - An overflow occurs during the size computation.
+        /// - The pointer’s alignment is not a power of two.
+        /// - The computed size exceeds `isize::MAX` (the maximum safe Rust allocation size).
+        /// - `T` has no known size, such as an `extern type`.
+        ///
+        /// See the module documentation for concrete playback.
         /// TODO: Optimize this if T is sized.
         #[kanitool::fn_marker = "CheckedSizeOfIntrinsic"]
-        pub fn checked_size_of_raw<T: ?Sized>(ptr: *const T) -> Option<usize> {
+        pub fn checked_size_of_raw<T: $size_bound>(ptr: *const T) -> Option<usize> {
             #[cfg(not(feature = "concrete_playback"))]
             return kani_intrinsic();
 
@@ -149,8 +178,9 @@ macro_rules! kani_mem {
         ///
         /// Return `None` if alignment information cannot be retrieved (foreign types), or if value
         /// is not power-of-two.
+        /// See the module documentation for concrete playback.
         #[kanitool::fn_marker = "CheckedAlignOfIntrinsic"]
-        pub fn checked_align_of_raw<T: ?Sized>(ptr: *const T) -> Option<usize> {
+        pub fn checked_align_of_raw<T: $size_bound>(ptr: *const T) -> Option<usize> {
             #[cfg(not(feature = "concrete_playback"))]
             return kani_intrinsic();
 
@@ -165,8 +195,22 @@ macro_rules! kani_mem {
 
         /// Checks that `ptr` points to an allocation that can hold data of size calculated from `T`.
         ///
-        /// This will panic if `ptr` points to an invalid `non_null`
-        fn is_inbounds<T: ?Sized>(ptr: *const T) -> bool {
+        /// This function always returns `true` for ZSTs, since every pointer to a ZST is valid.
+        /// For non-ZSTs, this function will return `false` if `ptr` is null
+        /// or the size of the val pointed to exceeds `isize::MAX`.
+        /// Otherwise, it will return `true` if and only if `ptr` points to allocated memory
+        /// that can hold data of size calculated from `T`.
+        /// Note that Kani does not support reasoning about pointers to unallocated memory,
+        /// so if `ptr` does not point to allocated memory, verification will fail.
+        ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        #[crate::kani::unstable_feature(
+            feature = "mem-predicates",
+            issue = 3946,
+            reason = "experimental memory predicate API"
+        )]
+        pub fn is_inbounds<T: $size_bound>(ptr: *const T) -> bool {
             // If size overflows, then pointer cannot be inbounds.
             let Some(sz) = checked_size_of_raw(ptr) else { return false };
             if sz == 0 {
@@ -176,7 +220,7 @@ macro_rules! kani_mem {
             } else {
                 // Note that this branch can't be tested in concrete execution as `is_read_ok` needs to be
                 // stubbed.
-                // We first assert that the data_ptr
+                // We first assert that the data_ptr points to a valid allocation.
                 let data_ptr = ptr as *const ();
                 if !unsafe { is_allocated(data_ptr, 0) } {
                     crate::kani::unsupported(
@@ -187,9 +231,10 @@ macro_rules! kani_mem {
             }
         }
 
-        // Return whether the pointer is aligned
+        // Return whether the pointer is aligned. Returns `false` for a pointer to a type with no
+        // known alignment, such as an `extern type`.
         #[allow(clippy::manual_is_power_of_two)]
-        fn is_ptr_aligned<T: ?Sized>(ptr: *const T) -> bool {
+        fn is_ptr_aligned<T: $size_bound>(ptr: *const T) -> bool {
             // Cannot be aligned if pointer alignment cannot be computed.
             let Some(align) = checked_align_of_raw(ptr) else { return false };
             if align > 0 && (align & (align - 1)) == 0 {
@@ -212,7 +257,7 @@ macro_rules! kani_mem {
         /// Otherwise, it returns non-det boolean.
         #[kanitool::fn_marker = "IsAllocatedHook"]
         #[inline(never)]
-        unsafe fn is_allocated(_ptr: *const (), _size: usize) -> bool {
+        pub(crate) unsafe fn is_allocated(_ptr: *const (), _size: usize) -> bool {
             kani_intrinsic()
         }
 
@@ -223,19 +268,19 @@ macro_rules! kani_mem {
         /// - Users have to ensure that the pointed to memory is allocated.
         #[kanitool::fn_marker = "ValidValueIntrinsic"]
         #[inline(never)]
-        unsafe fn has_valid_value<T: ?Sized>(_ptr: *const T) -> bool {
+        unsafe fn has_valid_value<T: PointeeSized>(_ptr: *const T) -> bool {
             kani_intrinsic()
         }
 
         /// Check whether `len * size_of::<T>()` bytes are initialized starting from `ptr`.
         #[kanitool::fn_marker = "IsInitializedIntrinsic"]
         #[inline(never)]
-        pub(crate) fn is_initialized<T: ?Sized>(_ptr: *const T) -> bool {
+        pub(crate) fn is_initialized<T: PointeeSized>(_ptr: *const T) -> bool {
             kani_intrinsic()
         }
 
         /// A helper to assert `is_initialized` to use it as a part of other predicates.
-        fn assert_is_initialized<T: ?Sized>(ptr: *const T) -> bool {
+        fn assert_is_initialized<T: PointeeSized>(ptr: *const T) -> bool {
             super::internal::check(
                 is_initialized(ptr),
                 "Undefined Behavior: Reading from an uninitialized pointer",
@@ -263,20 +308,15 @@ macro_rules! kani_mem {
         #[doc(hidden)]
         #[kanitool::fn_marker = "PointerObjectHook"]
         #[inline(never)]
-        pub(crate) fn pointer_object<T: ?Sized>(_ptr: *const T) -> usize {
+        pub(crate) fn pointer_object<T: PointeeSized>(_ptr: *const T) -> usize {
             kani_intrinsic()
         }
 
         /// Get the object offset of the given pointer.
         #[doc(hidden)]
-        #[crate::kani::unstable_feature(
-            feature = "ghost-state",
-            issue = 3184,
-            reason = "experimental ghost state/shadow memory API"
-        )]
         #[kanitool::fn_marker = "PointerOffsetHook"]
         #[inline(never)]
-        pub fn pointer_offset<T: ?Sized>(_ptr: *const T) -> usize {
+        pub(crate) fn pointer_offset<T: PointeeSized>(_ptr: *const T) -> usize {
             kani_intrinsic()
         }
     };
