@@ -211,7 +211,7 @@ impl GotocHook for Assume {
     fn handle(
         &self,
         gcx: &mut GotocCtx,
-        _instance: Instance,
+        instance: Instance,
         mut fargs: Vec<Expr>,
         _assign_to: &Place,
         target: Option<BasicBlockIdx>,
@@ -221,8 +221,25 @@ impl GotocHook for Assume {
         let cond = fargs.remove(0).cast_to(Type::bool());
         let target = target.unwrap();
         let loc = gcx.codegen_span_stable(span);
-
-        Stmt::block(vec![gcx.codegen_assume(cond, loc), Stmt::goto(bb_label(target), loc)], loc)
+        let mut stmts = vec![];
+        // An assumption during a clause evaluation would remove executions of the program, in
+        // particular of the caller of a contract replacement. So it must hold. The assumptions
+        // of the Kani library constrain only the nondeterministic values that it creates, such
+        // as in `kani::any_where`, and the contract's own assumptions use `contract_assume`.
+        if gcx.current_fn().instance_stable().def.krate() != instance.def.krate()
+            && let Some(depth) = gcx.clause_depth_in_clause_code()
+        {
+            let zero = Expr::int_constant(0, depth.typ().clone());
+            stmts.push(gcx.codegen_assert(
+                depth.eq(zero).or(cond.clone()),
+                PropertyClass::ContractClause,
+                "contract clause assumes a condition that does not always hold",
+                loc,
+            ));
+        }
+        stmts.push(gcx.codegen_assume(cond, loc));
+        stmts.push(Stmt::goto(bb_label(target), loc));
+        Stmt::block(stmts, loc)
     }
 
     fn codegen_function_entry(

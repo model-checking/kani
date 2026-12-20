@@ -147,7 +147,11 @@ impl GotocCtx<'_, '_> {
         message: &str,
         loc: Location,
     ) -> Stmt {
-        if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {
+        if property_class == PropertyClass::Panic
+            && let Some(depth) = self.clause_depth_in_clause_code()
+        {
+            self.codegen_panic_in_clause_code(cond, depth, message, loc)
+        } else if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {
             Stmt::assume(cond, loc)
         } else if property_class == PropertyClass::Panic
             && let Some(permitted) = self.panic_permitted_flag()
@@ -178,6 +182,56 @@ impl GotocCtx<'_, '_> {
                 loc,
             )
         }
+    }
+
+    /// The depth of contract clause evaluation, if the code being generated may run while a
+    /// clause is evaluated (see `ClauseCode`). It is a nonzero constant in code that only runs in
+    /// an evaluation whose bracket the fast path of `ClauseEffectPass` removed.
+    pub(crate) fn clause_depth_in_clause_code(&self) -> Option<Expr> {
+        let current_fn = self.current_fn.as_ref()?;
+        if current_fn.always_in_clause() {
+            return Some(Expr::int_constant(1, Type::size_t()));
+        }
+        if !current_fn.in_clause_code() {
+            return None;
+        }
+        let symbol = crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
+        self.symbol_table.lookup(symbol).map(|depth| depth.to_expr())
+    }
+
+    /// A panic in code that may run while a contract clause is evaluated. During an evaluation,
+    /// the panic is a failure of the clause (class [`PropertyClass::ContractClause`]): a clause
+    /// must be defined wherever it is evaluated. So it is never assumed away, not even with
+    /// `--prove-safety-only`, never permitted by `panics_if` or `panics_only_if`, and never the
+    /// expected panic of a `#[kani::should_panic]` harness. Outside of an evaluation, it is a
+    /// panic of the program, as usual.
+    fn codegen_panic_in_clause_code(
+        &self,
+        cond: Expr,
+        depth: Expr,
+        message: &str,
+        loc: Location,
+    ) -> Stmt {
+        let zero = Expr::int_constant(0, depth.typ().clone());
+        let in_clause = depth.clone().neq(zero.clone());
+        let mut stmts = vec![Stmt::assert(
+            cond.clone().or(depth.eq(zero)),
+            PropertyClass::ContractClause.as_str(),
+            &format!("contract clause panics: {message}"),
+            loc,
+        )];
+        if !self.queries.args().prove_safety_only {
+            let (program_ok, message) = match self.panic_permitted_flag() {
+                Some(permitted) => (
+                    cond.clone().or(in_clause).or(permitted),
+                    format!("{message} (not permitted by the contract)"),
+                ),
+                None => (cond.clone().or(in_clause), message.to_string()),
+            };
+            stmts.push(Stmt::assert(program_ok, PropertyClass::Panic.as_str(), &message, loc));
+        }
+        stmts.push(Stmt::assume(cond, loc));
+        Stmt::block(stmts, loc)
     }
 
     /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the function
