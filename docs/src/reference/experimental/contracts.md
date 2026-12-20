@@ -102,7 +102,7 @@ A clause may:
 - create and drop values, for example a `Vec` or a `String`;
 - write memory that existed before the clause, if it restores the value before the clause ends.
   For example, `RefCell::borrow` and `Rc::clone` write a counter and restore it when their result is dropped.
-- create nondeterministic values with `kani::any()`.
+- create nondeterministic values with `kani::any()`, for types whose `Arbitrary` implementation comes from Kani or is derived without `#[safety_constraint]`.
 
 Kani checks at run time that a clause does none of the following:
 
@@ -111,11 +111,13 @@ Kani checks at run time that a clause does none of the following:
 | A write to memory that existed before the clause, without the original value at the end | `contract clause changes memory that it did not allocate` |
 | A deallocation of memory that the clause did not allocate | `contract clause deallocates memory that it did not allocate` |
 | A call to a foreign function, such as a C function | ``contract clause calls the foreign function `f` `` |
+| A call through a function pointer with a foreign ABI, such as `extern "C" fn` | `contract clause calls a function pointer with a foreign ABI, which may point to a foreign function` |
 | Inline assembly | `contract clause runs inline assembly` |
 | A `kani::assume` whose condition does not always hold | `contract clause assumes a condition that does not always hold` |
 | A panic | `contract clause panics: ...` |
 
 These checks have the property class `contract_clause`.
+`kani::any_where` and a derived `Arbitrary` with `#[safety_constraint]` assume a user predicate, which may never hold, so they count as assumptions in a clause.
 Kani allows a few foreign functions that only read memory: `memcmp`, `bcmp`, `strlen` and `memchr`, and the allocator functions.
 
 A clause must also be defined on every input on which Kani evaluates it.

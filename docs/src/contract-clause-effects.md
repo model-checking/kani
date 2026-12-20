@@ -44,12 +44,24 @@ Function contracts use a guard, `ContractClauseGuard`, whose drop calls `exit_co
 The macros mark the guard as done once the clause has produced its value, and a guard dropped before that fails verification.
 Loop contracts call `enter_contract_clause` and `exit_contract_clause` directly.
 Their expressions are often in the body of a loop with a contract, where a value with drop glue makes the loop contract instrumentation of CBMC very costly.
+The loop invariant is evaluated in a closure, which ends with the check. `run_loop_contract_fn` calls the closure and checks again, so that a `return` from the closure also ends at a check.
 
 The macros also reject at compile time a `return`, a `?` or a `break` or `continue` that leaves a clause (`library/kani_macros/src/sysroot/early_exit.rs`).
 Such an exit would skip the end of the evaluation ([#5364](https://github.com/model-checking/kani/issues/5364)).
-The check is syntactic.
+The check is syntactic, so it cannot see an exit that a user macro produces.
 For a macro call, it parses the arguments as expressions, or else looks for `return` and `?` in the tokens.
-The guard is the run-time backstop for function contracts.
+There are two backstops:
+
+- For function contracts, the guard: dropping it before the clause produced its value fails verification.
+- For the brackets without a guard, `ClauseEffectPass`: it rejects at compile time a region that contains a `Return`, or that jumps back to the block that starts it (`reject_early_exit`). Without this, an exit would skip the check, and it would leave the depth raised, so that every later evaluation of the harness would be nested and check nothing.
+
+The loop contract macros also type-check each expression of `on_entry`, `prev` and `loop_decreases` as the body of an `Fn` closure, in a branch that never runs (`reject_moves`). The borrow checker then rejects a move out of a variable of the program, such as `on_entry({ core::mem::forget(d); 0 })`, which changes no byte but removes the drop of `d`. Optimized MIR may not show such a move, and the clauses of function contracts are closures already.
+
+### Saved values
+
+`old`, `on_entry` and `prev` save values that the program does not have. The evaluation that creates a value is checked, but its destructor runs later, outside of any evaluation. So the pass removes the drops of these values (`leak_saved_values`): they leak, as they never exist when the program runs. Running the destructor in an evaluation of its own would not work: that evaluation did not allocate the memory that the value owns, so freeing it would be reported.
+
+The pass recognizes the variables of saved values (`remember_kani_internal_*`, `__kani_onentry_var*`, `__kani_prev_var*`) by the expansion of a Kani attribute macro that declares them (`saved_values`), not by the name alone, which user code can spell. The pass also treats direct writes to them in a region as writes to memory that the evaluation created.
 
 ### The state
 
@@ -81,6 +93,7 @@ Every choice that it makes is demonic, so an assumption that mentions the chosen
 For the same reason, Kani does not assume that a clause is defined or pure.
 In particular, the clauses of a verified stub are checked in the caller, and a failure there is a failure of the caller's harness.
 A `kani::assume` that a clause runs becomes an assertion of class `contract_clause`, since an assumption there would remove executions of the program.
+This includes the assumptions of the Kani library that check a user predicate: `kani::any_where`, `kani::assume_safe`, and the assumptions of a derived `Arbitrary` with `#[safety_constraint]`, which is in the user's crate. A predicate may never hold, or depend on the state, and then remove executions. Only the `Arbitrary` and `BoundedArbitrary` implementations of the Kani library and its value generators are exempt (`fresh_value_assumption` in `hooks.rs`): they constrain a fresh value with a fixed condition that some value satisfies.
 The contract macros assume the preconditions and postconditions themselves with `kani::internal::contract_assume`, which is not checked.
 
 ### The instrumentation
@@ -95,7 +108,7 @@ It runs after the passes that add instrumentation, so that their code is checked
    - `clause_mark_owned` on the objects that the evaluation creates: the address-taken locals when their storage starts, the address-taken arguments and the locals without storage markers at function entry, and the result of every allocation;
    - `clause_write` before every write through a pointer, every intrinsic that writes memory, and, in a region, every write to a local that may exist before the region starts;
    - `clause_dealloc` before every deallocation;
-   - `clause_forbid` before inline assembly and calls to foreign functions, except the allocator functions and `memcmp`, `bcmp`, `strlen` and `memchr`.
+   - `clause_forbid` before inline assembly, calls to foreign functions, except the allocator functions and `memcmp`, `bcmp`, `strlen` and `memchr`, and calls through a function pointer with a foreign ABI, which may point to a foreign function. A foreign function is classified by the symbol that it links to, not by its Rust name, which `#[link_name]` can change, and a symbol that a Rust function of the crate defines is never allowed: the call runs that body, which the pass does not see from the call.
 
    A write to a local of a function of the clause code needs no check: such a function was called by the evaluation, so its frame is newer than the evaluation.
    All these calls do nothing outside of an evaluation, and codegen guards them with the depth.
@@ -132,14 +145,15 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
   Their writes are not effects of the program.
 - The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
   Each match is exhaustive, so a new variant does not compile until it is classified.
-- The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+- The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory. A symbol that a Rust function of another crate defines with `#[no_mangle]` is not detected.
 - The call graph of reachability.
   A function that a clause reaches but that the call graph misses is not instrumented.
   The pass adds every indirect call target as soon as the clause code makes one indirect call.
 - That every allocation goes through `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc`, `exchange_malloc`, `malloc`, `calloc` or `realloc`.
   A missed allocation makes the check report a false failure, not miss one.
 - The shape of the code that the contract macros generate, which the pass and the loop contract pass match.
-  The loop contract pass does not move the locals of a bracket to the loop head, and the pass treats the variables of `on_entry` and `prev`, which only the macros write, as part of the evaluation.
+  The loop contract pass does not move the locals of a bracket to the loop head, and the pass treats the saved values, which only the macros write, as part of the evaluation.
+- That a move out of a variable of the program in a loop contract expression is rejected by the borrow checker (see the brackets above). A zero-sized value whose type has a destructor is the reason this check is not in MIR: its moves leave no trace there.
 
 ## Updating Kani
 
@@ -153,4 +167,4 @@ On a toolchain upgrade:
 - A new allocator shim or marker that the standard library calls makes every clause that allocates fail with `contract clause calls the foreign function`.
   Add it to the match of foreign functions in `terminator_ops`.
 
-On a change to the contract macros, keep the bracket shape that `find_regions` and `bracket_exit` match, and run the tests in `tests/expected/function-contract/side-effects`, `tests/expected/loop-contract/side-effects`, `tests/ui/function-contracts/early-exit` and `tests/ui/loop-contract-attributes/early-exit`.
+On a change to the contract macros, keep the bracket shape that `find_regions` and `bracket_exit` match, and run the tests in `tests/expected/function-contract/side-effects`, `tests/expected/loop-contract/side-effects`, `tests/ui/function-contracts/early-exit`, `tests/ui/function-contracts/clause-effects`, `tests/ui/loop-contract-attributes/early-exit` and `tests/ui/loop-contract-attributes/clause-effects`.
