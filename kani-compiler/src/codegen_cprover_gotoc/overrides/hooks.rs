@@ -237,6 +237,257 @@ impl GotocHook for Assume {
     }
 }
 
+/// The depth of contract clause evaluation (`CONTRACT_CLAUSE_DEPTH` in `kani_core`), if the
+/// harness evaluates clauses.
+fn clause_depth(gcx: &GotocCtx) -> Option<Expr> {
+    gcx.symbol_table.lookup(CLAUSE_DEPTH_SYMBOL).map(|s| s.to_expr())
+}
+
+/// The symbol of `CONTRACT_CLAUSE_DEPTH` in `kani_core`.
+pub(crate) const CLAUSE_DEPTH_SYMBOL: &str = "__CPROVER_kani_contract_clause_depth";
+
+/// A global of the state of the clause effect check (see `clause_effects_enter` in `kani_core`).
+/// The `__CPROVER_` prefix keeps `--nondet-static` from havocking it. Only the hooks of
+/// `__VERIFIER` functions write it, which DFCC does not instrument.
+fn clause_global(gcx: &mut GotocCtx, name: &str, typ: Type, init: Expr, loc: Location) -> Expr {
+    gcx.ensure_global_var_init(name, false, false, typ, loc, move |_, _| init.clone()).to_expr()
+}
+
+/// The object that the current clause evaluation tracks, chosen on entry.
+fn clause_target(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let zero = Expr::int_constant(0, Type::size_t());
+    clause_global(gcx, "__CPROVER_kani_clause_target", Type::size_t(), zero, loc)
+}
+
+/// Whether the current clause evaluation created the tracked object.
+fn clause_target_owned(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    clause_global(gcx, "__CPROVER_kani_clause_target_owned", Type::bool(), Expr::bool_false(), loc)
+}
+
+/// Whether the current clause evaluation saved a byte of the tracked object.
+fn clause_tracking(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    clause_global(gcx, "__CPROVER_kani_clause_tracking", Type::bool(), Expr::bool_false(), loc)
+}
+
+/// The address of the saved byte.
+fn clause_tracked(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let typ = Type::unsigned_int(8).to_pointer();
+    let null = typ.null();
+    clause_global(gcx, "__CPROVER_kani_clause_tracked", typ, null, loc)
+}
+
+/// The value of the saved byte at the first write to the tracked object.
+fn clause_tracked_value(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let typ = Type::unsigned_int(8);
+    let zero = Expr::int_constant(0, typ.clone());
+    clause_global(gcx, "__CPROVER_kani_clause_tracked_value", typ, zero, loc)
+}
+
+/// The hooks of the clause effect check (see `clause_effects_enter` in `kani_core`, and
+/// `ClauseEffectPass`, which inserts the calls).
+///
+/// Each outermost clause evaluation chooses one object (`target`). The first write to it, if the
+/// evaluation did not create it, saves one of its bytes, also chosen nondeterministically. The
+/// end of the clause checks that the byte has its saved value. A failure on one choice is a
+/// failure of the check, so over all choices this checks every byte of every object that existed
+/// when the evaluation started, without per-object state. A write that is undone before the end,
+/// such as the borrow flag of a `RefCell`, is not an effect.
+///
+/// The choices are demonic: the check only asserts, it never assumes anything about the program.
+#[derive(Clone, Copy)]
+enum ClauseHook {
+    Enter,
+    Exit,
+    Check,
+    MarkOwned,
+    Write,
+    Dealloc,
+    Forbid,
+}
+
+impl GotocHook for ClauseHook {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        let loc = gcx.codegen_span_stable(span);
+        let target = target.unwrap();
+        // `clause_effects_check(value)` returns its argument.
+        let result = if let ClauseHook::Check = self {
+            let value = fargs.remove(0);
+            let place = unwrap_or_return_codegen_unimplemented_stmt!(
+                gcx,
+                gcx.codegen_place_stable(assign_to, loc)
+            );
+            Some(place.goto_expr.assign(value, loc))
+        } else {
+            None
+        };
+        let Some(depth) = clause_depth(gcx) else {
+            // The harness never evaluates a clause.
+            return Stmt::block(
+                result.into_iter().chain([Stmt::goto(bb_label(target), loc)]).collect(),
+                loc,
+            );
+        };
+        let zero = Expr::int_constant(0, depth.typ().clone());
+        let in_clause = depth.clone().neq(zero.clone());
+        let body = match self {
+            ClauseHook::Enter => {
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let tracking = clause_tracking(gcx, loc);
+                Stmt::block(
+                    vec![
+                        obj.assign(Expr::nondet(Type::size_t()), loc),
+                        owned.assign(Expr::bool_false(), loc),
+                        tracking.assign(Expr::bool_false(), loc),
+                    ],
+                    loc,
+                )
+            }
+            ClauseHook::Exit => clause_tracking(gcx, loc).assign(Expr::bool_false(), loc),
+            ClauseHook::Check => {
+                // The tracked pointer is valid whenever the check reads it: it points into an
+                // object that the evaluation wrote and that is still alive (a deallocation of it
+                // fails `Dealloc`, and only an outermost evaluation, whose callees' frames are
+                // gone, is checked). So CBMC's pointer checks would only add properties.
+                let loc = gcx.codegen_span_stable_with_pragmas(span, &["disable:pointer-check"]);
+                let tracking = clause_tracking(gcx, loc);
+                let tracked = clause_tracked(gcx, loc);
+                let value = clause_tracked_value(gcx, loc);
+                let outermost = depth.clone().eq(Expr::int_constant(1, depth.typ().clone()));
+                gcx.codegen_assert(
+                    outermost.and(tracking).not().or(tracked.dereference().eq(value)),
+                    PropertyClass::ContractClause,
+                    "contract clause changes memory that it did not allocate",
+                    loc,
+                )
+            }
+            ClauseHook::MarkOwned => {
+                let ptr = fargs.remove(0).cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                in_clause.and(ptr.pointer_object().eq(obj)).if_then_else(
+                    owned.assign(Expr::bool_true(), loc),
+                    None,
+                    loc,
+                )
+            }
+            ClauseHook::Dealloc => {
+                let ptr = fargs.remove(0).cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let loc = gcx.codegen_caller_span_stable(span);
+                let ok = depth
+                    .eq(zero)
+                    .or(ptr.clone().is_nonnull().not())
+                    .or(ptr.pointer_object().neq(obj))
+                    .or(owned);
+                gcx.codegen_assert(
+                    ok,
+                    PropertyClass::ContractClause,
+                    "contract clause deallocates memory that it did not allocate",
+                    loc,
+                )
+            }
+            ClauseHook::Forbid => {
+                let msg = fargs.remove(0);
+                let msg = extract_msg_or_err(gcx, &msg, span, "clause_forbid");
+                let loc = gcx.codegen_caller_span_stable(span);
+                gcx.codegen_assert(depth.eq(zero), PropertyClass::ContractClause, &msg, loc)
+            }
+            ClauseHook::Write => {
+                let ptr = fargs.remove(0).cast_to(Type::unsigned_int(8).to_pointer());
+                let void_ptr = ptr.clone().cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let tracking = clause_tracking(gcx, loc);
+                let tracked = clause_tracked(gcx, loc);
+                let value = clause_tracked_value(gcx, loc);
+                let first_write = in_clause
+                    .and(void_ptr.clone().pointer_object().eq(obj))
+                    .and(owned.not())
+                    .and(tracking.clone().not());
+                let (offset, offset_decl) =
+                    gcx.decl_temp_variable(Type::size_t(), Some(Expr::nondet(Type::size_t())), loc);
+                let ssize = Type::ssize_t();
+                let delta = offset
+                    .clone()
+                    .cast_to(ssize.clone())
+                    .sub(void_ptr.clone().pointer_offset().cast_to(ssize));
+                // The offset is a fresh value: the assumption constrains nothing else.
+                first_write.if_then_else(
+                    Stmt::block(
+                        vec![
+                            offset_decl,
+                            Stmt::assume(offset.lt(void_ptr.object_size()), loc),
+                            tracking.assign(Expr::bool_true(), loc),
+                            tracked.clone().assign(ptr.plus(delta), loc),
+                            value.assign(tracked.dereference(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
+                    loc,
+                )
+            }
+        };
+        Stmt::block(
+            [body].into_iter().chain(result).chain([Stmt::goto(bb_label(target), loc)]).collect(),
+            loc,
+        )
+    }
+}
+
+/// `kani::internal::contract_assume(cond)`: an assumption of the contract itself (see
+/// `contract_assume` in `kani_core`). Unlike `kani::assume`, it is not checked in clause code.
+struct ContractAssume;
+impl GotocHook for ContractAssume {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let cond = fargs.remove(0).cast_to(Type::bool());
+        let loc = gcx.codegen_span_stable(span);
+        Stmt::block(
+            vec![gcx.codegen_assume(cond, loc), Stmt::goto(bb_label(target.unwrap()), loc)],
+            loc,
+        )
+    }
+}
+
 /// `kani::assert(cond, msg)`: a Kani check of class [`PropertyClass::Assertion`].
 struct Assert;
 impl GotocHook for Assert {
@@ -1868,6 +2119,14 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
         (KaniHook::UntrackedDeref, Rc::new(UntrackedDeref)),
         (KaniHook::InitContracts, Rc::new(InitContracts)),
         (KaniHook::FloatToIntInRange, Rc::new(FloatToIntInRange)),
+        (KaniHook::ClauseEffectsEnter, Rc::new(ClauseHook::Enter)),
+        (KaniHook::ClauseEffectsExit, Rc::new(ClauseHook::Exit)),
+        (KaniHook::ClauseEffectsCheck, Rc::new(ClauseHook::Check)),
+        (KaniHook::ClauseMarkOwned, Rc::new(ClauseHook::MarkOwned)),
+        (KaniHook::ClauseWrite, Rc::new(ClauseHook::Write)),
+        (KaniHook::ClauseDealloc, Rc::new(ClauseHook::Dealloc)),
+        (KaniHook::ClauseForbid, Rc::new(ClauseHook::Forbid)),
+        (KaniHook::ContractAssume, Rc::new(ContractAssume)),
     ];
     let kani_lib_hook_defs = kani_functions
         .iter()

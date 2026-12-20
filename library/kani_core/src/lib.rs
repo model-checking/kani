@@ -872,7 +872,11 @@ macro_rules! kani_intrinsics {
             #[allow(dead_code)]
             #[kanitool::fn_marker = "RunLoopContractModel"]
             fn run_loop_contract_fn<F: Fn() -> bool>(func: &F, _transformed: usize) -> bool {
-                func()
+                // The evaluation of a loop invariant is a clause evaluation.
+                enter_contract_clause();
+                let result = func();
+                exit_contract_clause();
+                result
             }
 
             /// This is used by contracts to select which version of the contract to use during codegen.
@@ -1188,6 +1192,9 @@ macro_rules! kani_intrinsics {
                 // value.
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
+                    if depth == 0 {
+                        clause_effects_enter();
+                    }
                     if depth < usize::MAX {
                         CONTRACT_CLAUSE_DEPTH = depth + 1;
                     }
@@ -1207,8 +1214,102 @@ macro_rules! kani_intrinsics {
                     if depth > 0 {
                         CONTRACT_CLAUSE_DEPTH = depth - 1;
                     }
+                    if depth == 1 {
+                        clause_effects_exit();
+                    }
                 }
             }
+
+            // The clause effect check: a clause evaluation must leave every object that existed
+            // when it started as it found it. The outermost evaluation chooses one object
+            // nondeterministically. The first write to that object, if the evaluation did not
+            // create it, saves one of its bytes, also chosen nondeterministically, and the end of
+            // the evaluation checks that the byte has its saved value. Over all choices, this
+            // checks every byte of every object. The `ClauseEffectPass` of the compiler inserts
+            // the calls to these functions, and codegen implements the hooks. See
+            // `docs/src/dev-documentation/contract-clause-effects.md`.
+            //
+            // The state is verifier-internal (`__CPROVER_kani_clause_*` symbols, created by
+            // codegen), like `CONTRACT_CLAUSE_DEPTH`. Only the `__VERIFIER` functions below and
+            // `enter_contract_clause` / `exit_contract_clause` write it, so that DFCC does not
+            // check those writes against the frame of the function under contract.
+
+            /// Start the effect tracking of an outermost clause evaluation: choose the object.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsEnterHook"]
+            fn clause_effects_enter() {}
+
+            /// Stop the effect tracking at the end of an outermost clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsExitHook"]
+            fn clause_effects_exit() {}
+
+            /// Check, at the end of a clause, that its evaluation left the byte that it tracks
+            /// unchanged, and return `value`, the value of the clause. The contract macros call
+            /// it after the value of the clause is computed and its temporaries are dropped,
+            /// before the clause guard is dropped. The value goes through the call, so that the
+            /// code that uses it writes it after the evaluation. It only reads the state, so
+            /// codegen inlines it, and a failure points at the clause.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsCheckHook"]
+            pub fn clause_effects_check<T>(value: T) -> T {
+                value
+            }
+
+            /// Record that the object of `ptr` was created during the clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_mark_owned")]
+            pub fn clause_mark_owned(ptr: *const ()) {
+                clause_mark_owned_hook(ptr)
+            }
+
+            /// Record a write to the object of `ptr` during a clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_write")]
+            pub fn clause_write(ptr: *const ()) {
+                clause_write_hook(ptr)
+            }
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedHook"]
+            fn clause_mark_owned_hook(_ptr: *const ()) {}
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteHook"]
+            fn clause_write_hook(_ptr: *const ()) {}
+
+            /// Check that a deallocation of the object of `ptr` during a clause evaluation is of
+            /// an object that the evaluation created. It only reads the state, so codegen inlines
+            /// it at the deallocation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseDeallocHook"]
+            pub fn clause_dealloc(_ptr: *const ()) {}
+
+            /// Fail verification with `msg` if a clause is being evaluated: an operation that a
+            /// clause must not perform, such as a call to a foreign function.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseForbidHook"]
+            pub fn clause_forbid(_msg: &'static str) {}
+
+            /// Assume `cond`, for the assumptions of the contract itself: the precondition in a
+            /// contract check, and the postcondition in a contract replacement. Unlike
+            /// `kani::assume`, it is not checked when a clause is being evaluated, so that a
+            /// clause can call a function that is replaced by its contract.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ContractAssumeHook"]
+            pub fn contract_assume(_cond: bool) {}
 
             /// RAII guard returned by [enter_contract_clause_guard]. Its
             /// `Drop` impl calls [exit_contract_clause] so the counter is

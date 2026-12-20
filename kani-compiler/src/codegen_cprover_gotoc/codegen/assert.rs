@@ -66,6 +66,12 @@ pub enum PropertyClass {
     /// SPECIAL BEHAVIOR: None. Unlike [`PropertyClass::Panic`], a failure is never an expected
     /// panic and is never assumed away.
     Assertion,
+    /// The evaluation of a contract clause or a loop contract expression: it changed the
+    /// memory of the program, called a foreign function, made an assumption, or panicked.
+    ///
+    /// SPECIAL BEHAVIOR: None. Like [`PropertyClass::Assertion`], a failure is never an expected
+    /// panic and is never assumed away.
+    ContractClause,
     /// Another intrinsic check.
     ///
     /// SPECIAL BEHAVIOR: Same as SafetyCheck. TODO: Replace this with `SafetyCheck`.
@@ -184,7 +190,7 @@ impl GotocCtx<'_, '_> {
         const SETTERS: [&str; 2] =
             ["__VERIFIER_kani_set_panics_only_if", "__VERIFIER_kani_set_panics_if"];
         const FLAG: &str = "__CPROVER_kani_panic_permitted";
-        const CLAUSE_DEPTH: &str = "__CPROVER_kani_contract_clause_depth";
+        const CLAUSE_DEPTH: &str = crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
         if !SETTERS.iter().any(|setter| self.symbol_table.contains((*setter).into())) {
             return None;
         }

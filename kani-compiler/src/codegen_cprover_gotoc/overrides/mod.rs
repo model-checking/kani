@@ -10,4 +10,6 @@ mod hooks;
 
 pub use hooks::{GotocHooks, fn_hooks};
 
-pub(crate) use hooks::{QUANTIFIER_SAFETY_CHECK_ERROR, has_quantifier_safety_check};
+pub(crate) use hooks::{
+    CLAUSE_DEPTH_SYMBOL, QUANTIFIER_SAFETY_CHECK_ERROR, has_quantifier_safety_check,
+};

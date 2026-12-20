@@ -6,7 +6,9 @@ use super::typ::TypeExt;
 use super::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::codegen::function::rustc_public_bridge::region_from_coverage_opaque;
 use crate::codegen_cprover_gotoc::context::LoopDecreases;
+use crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
 use crate::codegen_cprover_gotoc::{GotocCtx, VtableCtx};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniModel};
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
 use cbmc::goto_program::{Expr, Location, Stmt, Type};
 use rustc_abi::Size;
@@ -891,6 +893,24 @@ impl GotocCtx<'_, '_> {
         fargs
     }
 
+    /// Call the models of the clause effect check (`clause_mark_owned`, `clause_write`) only
+    /// while a clause is evaluated, so that symex skips the call everywhere else: the depth is a
+    /// constant on every path outside of a clause. Other calls are unchanged.
+    fn guard_clause_effect_call(&self, instance: Instance, call: Stmt, loc: Location) -> Stmt {
+        let is_clause_model = matches!(
+            KaniFunction::try_from(instance),
+            Ok(KaniFunction::Model(KaniModel::ClauseMarkOwned | KaniModel::ClauseWrite))
+        );
+        match self.symbol_table.lookup(CLAUSE_DEPTH_SYMBOL) {
+            Some(depth) if is_clause_model => {
+                let depth = depth.to_expr();
+                let zero = Expr::int_constant(0, depth.typ().clone());
+                depth.neq(zero).if_then_else(call, None, loc)
+            }
+            _ => call,
+        }
+    }
+
     /// Generates Goto-C for a MIR [TerminatorKind::Call] statement.
     ///
     /// This calls either:
@@ -1002,11 +1022,12 @@ impl GotocCtx<'_, '_> {
                         if instance.is_foreign_item() {
                             vec![self.codegen_foreign_call(func_exp, fargs, destination, loc)]
                         } else {
-                            vec![self.codegen_expr_to_place_stable(
+                            let call = self.codegen_expr_to_place_stable(
                                 destination,
                                 func_exp.call(fargs),
                                 loc,
-                            )]
+                            );
+                            vec![self.guard_clause_effect_call(instance, call, loc)]
                         }
                     }
                 };
