@@ -72,6 +72,26 @@ macro_rules! kani_valid_value {
             }
         }
 
+        /// Whether `vtable` is the address of a vtable that the program can create for the trait
+        /// object type `T` (or the trait object at the tail of `T`): one Kani generated for the
+        /// trait, or for a trait whose vtables the program casts to it. The compiler generates
+        /// the body once all the vtables are known.
+        #[kanitool::fn_marker = "ValidVtableHook"]
+        #[inline(never)]
+        fn valid_vtable<T: ?Sized>(_vtable: *const u8) -> bool {
+            super::kani_intrinsic()
+        }
+
+        /// Whether the trait object at the tail of the `T` at `ptr` is a valid value of its
+        /// dynamic type, which the vtable in the metadata of `ptr` determines. The trait object
+        /// is at `tail_offset` from `ptr`, rounded up to the alignment of its dynamic type. It is
+        /// invalid if the vtable is not one `valid_vtable` accepts.
+        #[kanitool::fn_marker = "ValidDynValueHook"]
+        #[inline(never)]
+        fn valid_dyn_value<T: ?Sized>(_ptr: *const T, _tail_offset: usize) -> bool {
+            super::kani_intrinsic()
+        }
+
         /// Whether one of the `size` bytes at `ptr` was written untyped.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "IsUntypedWriteModel"]

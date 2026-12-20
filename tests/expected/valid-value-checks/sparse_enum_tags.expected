@@ -1,0 +1,14 @@
+Checking harness last_gap_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `Evens`
+VERIFICATION:- FAILED
+
+Checking harness gap_should_fail...
+Failed Checks: Undefined Behavior: Invalid value of type `Evens`
+VERIFICATION:- FAILED
+
+Checking harness discriminant_valid...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - last_gap_should_fail
+Verification failed for - gap_should_fail
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
