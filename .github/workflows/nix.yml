@@ -1,0 +1,180 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Nix CI
+permissions:
+  contents: read
+on:
+  pull_request:
+  merge_group:
+  push:
+    # Not just any push, as that includes tags.
+    # We don't want to re-trigger this workflow when tagging an existing commit.
+    branches:
+      - '**'
+  schedule:
+    - cron: "45 5 * * *" # Run this every day at 05:45 UTC
+  workflow_dispatch:
+
+jobs:
+  changes:
+    name: Detect flake changes
+    runs-on: ubuntu-26.04
+    outputs:
+      flake_changed: ${{ steps.diff.outputs.flake_changed }}
+    steps:
+      - name: Checkout Kani
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether flake-related files changed
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          pattern='^(flake\.nix|flake\.lock|kani-dependencies|\.github/workflows/nix\.yml)$'
+          changed=false
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            if git diff --name-only "$BASE_SHA...$HEAD_SHA" | grep -Eq "$pattern"; then
+              changed=true
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ ! "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] || [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+              changed=true
+            elif files=$(git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" 2>/dev/null); then
+              if echo "$files" | grep -Eq "$pattern"; then
+                changed=true
+              fi
+            else
+              changed=true
+            fi
+          fi
+          echo "flake_changed=$changed" >> "$GITHUB_OUTPUT"
+
+  nix-check-pr:
+    name: Nix flake check (ubuntu-26.04)
+    needs: changes
+    if: (github.event_name != 'schedule' && github.event_name != 'workflow_dispatch') && ((github.event_name != 'pull_request' && github.event_name != 'push') || needs.changes.outputs.flake_changed != 'true')
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: ./.github/actions/setup
+        with:
+          os: ubuntu-26.04
+          package_manager: 'nix'
+
+      - name: Check Charon input matches the submodule revision
+        run: |
+          flake_rev=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes."charon-src".locked.rev')
+          submodule_rev=$(git rev-parse --verify HEAD:charon)
+          if [[ "$flake_rev" != "$submodule_rev" ]]; then
+            echo "::error::Charon revision mismatch: charon-src rev=$flake_rev, submodule=$submodule_rev"
+            exit 1
+          fi
+
+      - name: Check flake.nix formatting
+        run: nix fmt --no-update-lock-file -- --check flake.nix
+
+      - name: Check flake
+        run: nix flake check --no-update-lock-file --keep-going -L
+
+  nix-check:
+    name: Nix check (${{ matrix.os }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'push') && needs.changes.outputs.flake_changed == 'true')
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: ./.github/actions/setup
+        with:
+          os: ${{ matrix.os }}
+          package_manager: 'nix'
+
+      - name: Check Charon input matches the submodule revision
+        run: |
+          flake_rev=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes."charon-src".locked.rev')
+          submodule_rev=$(git rev-parse --verify HEAD:charon)
+          if [[ "$flake_rev" != "$submodule_rev" ]]; then
+            echo "::error::Charon revision mismatch: charon-src rev=$flake_rev, submodule=$submodule_rev"
+            exit 1
+          fi
+
+      - name: Check flake.nix formatting
+        run: nix fmt --no-update-lock-file -- --check flake.nix
+
+      - name: Check flake and build baselines
+        run: nix flake check --no-update-lock-file --keep-going -L
+
+      - name: Rebuild and compare outputs byte for byte
+        run: |
+          nix build --no-update-lock-file --no-link --rebuild --keep-going -L .#kani
+
+  nix-regression:
+    name: Nix regression (${{ matrix.os }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'push') && needs.changes.outputs.flake_changed == 'true')
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: ./.github/actions/setup
+        with:
+          os: ${{ matrix.os }}
+          package_manager: 'nix'
+
+      - name: Execute Kani regression
+        run: nix develop --ignore-environment --command -- ./scripts/kani-regression.sh
+
+  nix-llbc-regression:
+    name: Nix LLBC regression (${{ matrix.os }})
+    needs: changes
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'pull_request' || github.event_name == 'push') && needs.changes.outputs.flake_changed == 'true')
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: ./.github/actions/setup
+        with:
+          os: ${{ matrix.os }}
+          package_manager: 'nix'
+
+      - name: Execute Kani LLBC regression
+        run: nix develop --ignore-environment --command -- ./scripts/kani-llbc-regression.sh

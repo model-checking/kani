@@ -36,6 +36,18 @@ jobs:
         run: |
           source scripts/toolchain_update.sh
 
+      - name: Install Nix
+        if: env.next_step == 'create_pr'
+        uses: cachix/install-nix-action@v32.1.0
+
+      - name: Ensure the flake resolves the updated Rust nightly
+        if: env.next_step == 'create_pr'
+        run: |
+          if ! nix eval --raw --no-update-lock-file .#kani.drvPath; then
+            nix flake update rust-overlay
+            nix eval --raw --no-update-lock-file .#kani.drvPath
+          fi
+
       - name: Clean untracked files
         run: git clean -f
 
@@ -50,7 +62,7 @@ jobs:
           title: 'Automatic toolchain upgrade to nightly-${{ env.next_toolchain_date }}'
           body: >
             Update Rust toolchain from nightly-${{ env.current_toolchain_date }} to
-            nightly-${{ env.next_toolchain_date }} without any other source changes.
+            nightly-${{ env.next_toolchain_date }}, refreshing the Nix rust-overlay pin if needed.
 
       - name: Add debugging hints
         if: ${{ steps.create_pr.outputs.pull-request-number }}

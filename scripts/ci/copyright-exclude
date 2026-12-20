@@ -1,3 +1,5 @@
+^\.envrc$
+^flake\.lock$
 .clang-format
 .diff
 .ico
