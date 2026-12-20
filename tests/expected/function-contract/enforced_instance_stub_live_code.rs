@@ -151,6 +151,10 @@ fn argument_drop() {
 }
 
 // A function pointer that the precondition of a verified stub stores, and the harness calls.
+// Storing it is a side effect of the precondition, which fails the clause effect check (#3213):
+// `store_check` and `clause_fn_pointer` fail for it. The store still happens, so
+// `clause_fn_pointer` still checks that Kani picks `set::<B>`, which the harness calls through
+// the stored pointer.
 static mut SET_FP: Option<fn(&mut u8)> = None;
 
 fn stash_set() -> bool {

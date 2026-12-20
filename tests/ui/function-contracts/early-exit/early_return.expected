@@ -1,0 +1,2 @@
+error: `return` cannot be used in a `requires` clause
+early_return.rs:14:47

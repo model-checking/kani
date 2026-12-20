@@ -1,0 +1,17 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+callees.rs:9:1 in function poke::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+callees.rs:21:1 in function outer::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+callees.rs:49:1 in function uses_bump::
+
+Verification failed for - poke_check
+Verification failed for - nested_clause_check
+Verification failed for - replaced_callee_modifies
+Verification failed for - replaced_callee_modifies_check
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.

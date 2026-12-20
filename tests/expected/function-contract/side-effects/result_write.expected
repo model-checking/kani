@@ -1,0 +1,7 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+result_write.rs:9:1 in function seven::
+
+Verification failed for - result_check
+Verification failed for - result_replace
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

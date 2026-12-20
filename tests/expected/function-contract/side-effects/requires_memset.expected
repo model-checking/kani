@@ -1,0 +1,7 @@
+- Status: FAILURE\
+- Description: "contract clause calls the foreign function `memset`"\
+requires_memset.rs:16:29 in function read::
+
+Verification failed for - caller
+Verification failed for - check_read
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

@@ -1,0 +1,11 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+invariant_effects.rs:17:28 in function cell_invariant::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+invariant_effects.rs:28:28 in function static_invariant::
+
+Verification failed for - cell_invariant
+Verification failed for - static_invariant
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.
