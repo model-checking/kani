@@ -1227,7 +1227,7 @@ macro_rules! kani_intrinsics {
             // the evaluation checks that the byte has its saved value. Over all choices, this
             // checks every byte of every object. The `ClauseEffectPass` of the compiler inserts
             // the calls to these functions, and codegen implements the hooks. See
-            // `docs/src/dev-documentation/contract-clause-effects.md`.
+            // `docs/src/contract-clause-effects.md`.
             //
             // The state is verifier-internal (`__CPROVER_kani_clause_*` symbols, created by
             // codegen), like `CONTRACT_CLAUSE_DEPTH`. Only the `__VERIFIER` functions below and

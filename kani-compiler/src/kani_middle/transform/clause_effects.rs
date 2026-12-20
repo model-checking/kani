@@ -29,7 +29,7 @@
 //! simple clause costs nothing (the *fast path*).
 //!
 //! For soundness, every MIR construct that writes memory must be classified here. See
-//! `docs/src/dev-documentation/contract-clause-effects.md` for the assumptions of the check and
+//! `docs/src/contract-clause-effects.md` for the assumptions of the check and
 //! for what to update on a toolchain upgrade.
 
 use crate::intrinsics::Intrinsic;

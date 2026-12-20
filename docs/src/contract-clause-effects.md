@@ -1,0 +1,156 @@
+# The contract clause effect check
+
+Kani evaluates the clauses of function contracts and the expressions of loop contracts as part of the program that it verifies.
+A clause that changes the state of the program can make verification unsound: the caller of a verified stub sees a state that the real function never produces, and an invariant with an effect changes the loop that it describes ([#3213](https://github.com/model-checking/kani/issues/3213)).
+This page describes how Kani checks that clauses have no effects, and what the check assumes.
+For the rules that users see, see [What a contract clause may do](./reference/experimental/contracts.md#what-a-contract-clause-may-do).
+
+## What the check enforces
+
+A clause evaluation must:
+
+- leave every byte of every object that existed when it started with the value that it had then;
+- not deallocate an object that existed when it started;
+- not call foreign code or run inline assembly, whose effects Kani cannot see;
+- not assume a condition that may not hold;
+- not panic.
+
+The first rule is observational: a clause may write an object that existed before it, if the object has its original value when the clause ends.
+So `RefCell::borrow`, `Rc::clone` and `Cell` writes that the clause undoes are allowed.
+
+The check applies to every evaluation:
+
+| Clause | Where Kani evaluates it |
+|---|---|
+| `requires` | Before the body in a check, before the replacement in a stub |
+| `ensures`, `old` | After the body, or after the replacement. `old` before the body |
+| `modifies` targets | Before the body, or before the replacement |
+| `panics_if`, `panics_only_if` | Before the body |
+| `loop_invariant` | By the loop contract instrumentation, and in the first iteration of a loop with `prev` |
+| `on_entry`, `prev` | Before the loop, and for `prev` at the start of each iteration |
+| `loop_modifies`, `loop_decreases` | Where the loop contract binds them, before the loop |
+
+The code that a clause runs is part of the evaluation: the functions that it calls, the contracts and the replacements of the functions with contracts that it calls, including the havoc of their `modifies` targets (`kani::internal::write_any`), and the drop glue of its temporaries.
+
+## How it works
+
+### The brackets
+
+The contract macros evaluate every clause between `kani::internal::enter_contract_clause` and `kani::internal::exit_contract_clause`, which keep `CONTRACT_CLAUSE_DEPTH` (`__CPROVER_kani_contract_clause_depth`).
+The depth is nonzero during an evaluation, and an evaluation inside another one is nested.
+At the end of the clause, after its temporaries are dropped, the macros call `kani::internal::clause_effects_check(value)`, which checks the evaluation and returns the value of the clause.
+
+Function contracts use a guard, `ContractClauseGuard`, whose drop calls `exit_contract_clause`.
+The macros mark the guard as done once the clause has produced its value, and a guard dropped before that fails verification.
+Loop contracts call `enter_contract_clause` and `exit_contract_clause` directly.
+Their expressions are often in the body of a loop with a contract, where a value with drop glue makes the loop contract instrumentation of CBMC very costly.
+
+The macros also reject at compile time a `return`, a `?` or a `break` or `continue` that leaves a clause (`library/kani_macros/src/sysroot/early_exit.rs`).
+Such an exit would skip the end of the evaluation ([#5364](https://github.com/model-checking/kani/issues/5364)).
+The check is syntactic.
+For a macro call, it parses the arguments as expressions, or else looks for `return` and `?` in the tokens.
+The guard is the run-time backstop for function contracts.
+
+### The state
+
+The check keeps a few scalar globals, which codegen creates (see `ClauseHook` in `kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs`):
+
+- `__CPROVER_kani_clause_target`: the object that the outermost evaluation tracks;
+- `__CPROVER_kani_clause_target_owned`: whether the evaluation created that object;
+- `__CPROVER_kani_clause_tracking`, `__CPROVER_kani_clause_tracked` and `__CPROVER_kani_clause_tracked_value`: whether the evaluation saved a byte of the object, its address and its value.
+
+When an outermost evaluation starts, it chooses the object nondeterministically.
+The first write to that object, if the evaluation did not create it, saves one byte of the object, also chosen nondeterministically, before the write changes it.
+At the end of the evaluation, `clause_effects_check` asserts that this byte has its saved value.
+A deallocation asserts that the object is not the tracked object, or that the evaluation created it.
+
+This is demonic non-determinism (see [Demonic non-determinism](./demonic-nondet.md)).
+The solver considers every choice of object and byte.
+If some evaluation leaves some byte of some object changed, some choice tracks that byte, and the assertion fails for it.
+A per-object or per-byte table would be more direct, but CBMC encodes a table indexed by object as an array of `2^object-bits` entries, which is far more costly.
+
+The state is written only in functions whose names start with `__VERIFIER_` (`__VERIFIER_kani_enter_contract_clause`, `__VERIFIER_kani_clause_mark_owned`, ...), which the contract instrumentation of CBMC (DFCC) does not instrument.
+So these writes are not checked against the frame of the function under contract.
+The `__CPROVER_` prefix keeps `--nondet-static` from havocking the state.
+
+### The check only asserts
+
+The check never assumes anything about the program.
+Its only assumption bounds the offset of the saved byte, a fresh value, by the size of the object, which always leaves a choice.
+Every choice that it makes is demonic, so an assumption that mentions the chosen object would restrict the executions to those where the solver chose a particular object, and hide the other failures (see "Assumptions do not work as expected" in [Demonic non-determinism](./demonic-nondet.md)).
+For the same reason, Kani does not assume that a clause is defined or pure.
+In particular, the clauses of a verified stub are checked in the caller, and a failure there is a failure of the caller's harness.
+A `kani::assume` that a clause runs becomes an assertion of class `contract_clause`, since an assumption there would remove executions of the program.
+The contract macros assume the preconditions and postconditions themselves with `kani::internal::contract_assume`, which is not checked.
+
+### The instrumentation
+
+`ClauseEffectPass` (`kani-compiler/src/kani_middle/transform/clause_effects.rs`) is a global pass.
+It runs after the passes that add instrumentation, so that their code is checked too.
+
+1. It finds the *clause regions* of each body: the blocks from the call that starts an evaluation to the end of the evaluation.
+2. It computes the *clause code*: the functions that the regions reach in the call graph.
+   If any of them makes an indirect call, through a function pointer or a trait object, including the drop of a trait object, the clause code also includes every function that some code can call indirectly (`CallGraph::indirect_targets`).
+3. It instruments the clause code, and the regions of the other bodies:
+   - `clause_mark_owned` on the objects that the evaluation creates: the address-taken locals when their storage starts, the address-taken arguments and the locals without storage markers at function entry, and the result of every allocation;
+   - `clause_write` before every write through a pointer, every intrinsic that writes memory, and, in a region, every write to a local that may exist before the region starts;
+   - `clause_dealloc` before every deallocation;
+   - `clause_forbid` before inline assembly and calls to foreign functions, except the allocator functions and `memcmp`, `bcmp`, `strlen` and `memchr`.
+
+   A write to a local of a function of the clause code needs no check: such a function was called by the evaluation, so its frame is newer than the evaluation.
+   All these calls do nothing outside of an evaluation, and codegen guards them with the depth.
+4. It tells codegen which blocks may run in an evaluation (`ClauseCode`).
+
+Codegen inlines the code of a quantifier predicate (`kani::forall!`, `kani::exists!`) into the quantified expression, which cannot contain the calls of the instrumentation.
+So the pass inserts nothing in that code: it reports an effect there as a compile error, and omits the marks of the objects that the evaluation creates.
+
+The harnesses of a codegen unit share the bodies, so the pass processes each body once and keeps what the next harnesses need (`ClauseState`).
+
+### The fast path
+
+A region is *trivial* if it calls only Kani hooks and writes no memory that may exist before it.
+The test is syntactic, not an analysis.
+It looks through the closures that a region calls through `kani::internal::apply_closure` or `Fn::call`, to a depth of two.
+A trivial region cannot change the state of the program, so the pass removes its check.
+For a bracket of the loop contract macros, the pass also removes the calls to `enter_contract_clause` and `exit_contract_clause`, so that the code is the same as without the check.
+These calls in the body of a loop without `loop_modifies` make the loop assigns inference of CBMC imprecise.
+Codegen still knows that such a region only runs in an evaluation (`ClauseCode::always_contains`).
+
+### Definedness
+
+In code that may run in an evaluation, codegen generates two assertions for each panic check (`codegen_panic_in_clause_code` in `kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs`):
+
+- `cond || depth == 0`, of class `contract_clause`, with the message `contract clause panics: ...`;
+- `cond || depth != 0`, the usual panic check, which applies outside of an evaluation.
+
+So a panic in a clause is never assumed away by `--prove-safety-only`, never permitted by `panics_if` or `panics_only_if`, and never the expected panic of a `#[kani::should_panic]` harness, which only accepts failures of class `panic`.
+
+## What the check trusts
+
+- The Kani library.
+  The pass does not instrument the functions of Kani that keep the state of the verification: the hooks, the models of the contract state and of this check, and the models of the memory initialization and validity checks (`skip_body`).
+  Their writes are not effects of the program.
+- The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
+  Each match is exhaustive, so a new variant does not compile until it is classified.
+- The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+- The call graph of reachability.
+  A function that a clause reaches but that the call graph misses is not instrumented.
+  The pass adds every indirect call target as soon as the clause code makes one indirect call.
+- That every allocation goes through `__rust_alloc`, `__rust_alloc_zeroed`, `__rust_realloc`, `exchange_malloc`, `malloc`, `calloc` or `realloc`.
+  A missed allocation makes the check report a false failure, not miss one.
+- The shape of the code that the contract macros generate, which the pass and the loop contract pass match.
+  The loop contract pass does not move the locals of a bracket to the loop head, and the pass treats the variables of `on_entry` and `prev`, which only the macros write, as part of the evaluation.
+
+## Updating Kani
+
+On a toolchain upgrade:
+
+- A new variant of `Intrinsic` fails to compile in `terminator_ops`.
+  Classify it with the indices of the pointer arguments that it writes through.
+  If unsure, list the pointer arguments: a false failure is better than a missed effect.
+- A new MIR statement, terminator or rvalue kind fails to compile in `statement_ops`, `terminator_ops`, `trivial_blocks` or `region_callees`.
+  Classify a construct that writes memory as a write, and one whose effects Kani cannot see as forbidden.
+- A new allocator shim or marker that the standard library calls makes every clause that allocates fail with `contract clause calls the foreign function`.
+  Add it to the match of foreign functions in `terminator_ops`.
+
+On a change to the contract macros, keep the bracket shape that `find_regions` and `bracket_exit` match, and run the tests in `tests/expected/function-contract/side-effects`, `tests/expected/loop-contract/side-effects`, `tests/ui/function-contracts/early-exit` and `tests/ui/loop-contract-attributes/early-exit`.
