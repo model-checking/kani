@@ -1317,12 +1317,26 @@ macro_rules! kani_intrinsics {
             /// enclosing function early (via `?` / `return`) or panics-
             /// unwinds. This prevents the depth from leaking to a nonzero
             /// value outside a clause and mis-dispatching later calls.
+            ///
+            /// The contract macros set `done` once the clause has produced its value. A guard
+            /// dropped without it means that the clause left the code that evaluates it before
+            /// it produced its value, e.g. by a `return` that a macro call hides from the
+            /// compile-time check of the contract macros, so it fails verification.
             #[doc(hidden)]
-            pub struct ContractClauseGuard;
+            pub struct ContractClauseGuard {
+                #[doc(hidden)]
+                pub done: bool,
+            }
 
             impl Drop for ContractClauseGuard {
                 #[inline(never)]
                 fn drop(&mut self) {
+                    if !self.done {
+                        clause_forbid(
+                            "contract clause exits early with `return`, `?`, `break` or \
+                             `continue`",
+                        );
+                    }
                     exit_contract_clause();
                 }
             }
@@ -1335,7 +1349,7 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             pub fn enter_contract_clause_guard() -> ContractClauseGuard {
                 enter_contract_clause();
-                ContractClauseGuard
+                ContractClauseGuard { done: false }
             }
 
             /// Whether execution is currently evaluating a contract clause.

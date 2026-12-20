@@ -33,10 +33,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 quote!({
                     {
                         let __kani_requires: bool = {
-                            let __kani_clause_guard =
+                            let mut __kani_clause_guard =
                                 kani::internal::enter_contract_clause_guard();
                             let __kani_clause_value: bool = #attr;
-                            kani::internal::clause_effects_check(__kani_clause_value)
+                            let __kani_clause_value =
+                                kani::internal::clause_effects_check(__kani_clause_value);
+                            __kani_clause_guard.done = true;
+                            __kani_clause_value
                         };
                         kani::internal::contract_assume(__kani_requires);
                     }

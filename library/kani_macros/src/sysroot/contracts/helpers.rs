@@ -229,9 +229,11 @@ macro_rules! assert_spanned_err {
 /// argument to `assume`/`assert`.
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
+        let mut __kani_clause_guard = kani::internal::enter_contract_clause_guard();
         let __kani_clause_value = #expr;
-        kani::internal::clause_effects_check(__kani_clause_value)
+        let __kani_clause_value = kani::internal::clause_effects_check(__kani_clause_value);
+        __kani_clause_guard.done = true;
+        __kani_clause_value
     })
 }
 
@@ -248,8 +250,9 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
 /// dropped on all exits from the scope, including unwinding.
 pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
+        let mut __kani_clause_guard = kani::internal::enter_contract_clause_guard();
         #stmt
         kani::internal::clause_effects_check(());
+        __kani_clause_guard.done = true;
     })
 }
