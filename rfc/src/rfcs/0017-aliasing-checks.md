@@ -478,7 +478,9 @@ lift the gate: if a program with a function's body fails the aliasing checks, Ka
 failure of the program with the function's footprint stub. It covers any number of stubs in a
 harness, the monitor code that Kani runs, the proof's own harness, and the entry retags of the
 proof's arguments. Its theorems about the proof's own harness, the call of the function and the
-harness's code after it, back the verdicts of footprint proofs in this version. Scripts that the
+harness's code after it, back the verdicts of footprint proofs in this version, within the limits listed
+below: a footprint proof of a function whose body has a loop with a contract can pass, but the theorems
+do not cover its verdict yet. Scripts that the
 tests run check, on Kani's source, where the verified functions are called, and the structure of
 the shortcut by which the monitor skips the footprint hooks while no footprint is in use, so that
 they cost nothing in harnesses without footprints. With both cfgs
