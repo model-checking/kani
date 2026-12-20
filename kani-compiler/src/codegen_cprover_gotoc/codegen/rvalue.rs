@@ -792,14 +792,19 @@ impl GotocCtx<'_, '_> {
                 )
             }
             Rvalue::Repeat(op, sz) => self.codegen_rvalue_repeat(op, sz, loc),
-            Rvalue::Ref(_, _, p) | Rvalue::AddressOf(_, p) => {
+            // A raw borrow of the place behind a pointer (`&raw const *ptr`, `addr_of!(*ptr)`)
+            // creates a pointer without accessing the place: behind a null, dangling or misaligned
+            // pointer it is not undefined behavior, so it gets none of the checks of a reference to
+            // the place. (Those checks apply only to a place that ends in the dereference; the
+            // in-bounds requirement of a projection after it, `(*ptr).field`, is not checked here.)
+            Rvalue::AddressOf(_, p) => self.codegen_place_ref_stable(p, loc),
+            Rvalue::Ref(_, _, p) => {
                 let place_ref = self.codegen_place_ref_stable(p, loc);
                 let place_ref_type = place_ref.typ().clone();
                 match self.codegen_raw_ptr_deref_validity_check(
                     p,
                     place_ref.clone(),
                     self.place_ty_stable(p),
-                    matches!(rv, Rvalue::Ref(..)),
                     &loc,
                 ) {
                     Some((ptr_alignment_check_expr, ptr_validity_check_expr)) => {
