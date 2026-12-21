@@ -1316,7 +1316,8 @@ mod tests {
 
     #[test]
     fn check_only_instrument_unstable() {
-        check_unstable_flag!("--only-instrument", only_instrument);
+        // Also accepted with `-j` and the default output format: no CBMC output is printed.
+        check_unstable_flag!("--only-instrument -j 4", only_instrument);
     }
 
     #[test]
@@ -1336,15 +1337,6 @@ mod tests {
                 ErrorKind::ArgumentConflict,
             );
         }
-    }
-
-    #[test]
-    fn check_only_instrument_allows_parallel_jobs() {
-        let args = StandaloneArgs::try_parse_from(
-            "kani file.rs -Z unstable-options --only-instrument -j 4".split_whitespace(),
-        )
-        .unwrap();
-        assert!(args.verify_opts.validate().is_ok());
     }
 
     #[test]

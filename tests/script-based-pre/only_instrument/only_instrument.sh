@@ -2,10 +2,10 @@
 # Copyright Kani Contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# `--only-instrument` writes the goto binary Kani would give CBMC, without running CBMC.
-# CBMC on that binary must give Kani's verdicts, including the `modifies` violation that only
-# the contract instrumentation detects. The harnesses need none of the options Kani passes to
-# CBMC, and reachability checks are off because Kani, not CBMC, interprets them.
+# CBMC on the binaries `--only-instrument` writes must give Kani's verdicts, including the
+# `modifies` violation that only the contract instrumentation detects. The harnesses need none
+# of the options Kani passes to CBMC, and reachability checks are off because Kani, not CBMC,
+# interprets them.
 set -eu
 trap 'rm -f ./*.instrumented.out' EXIT
 
@@ -20,5 +20,36 @@ fi
 for harness in check_increment check_increment_and_reset; do
     file=$(sed -n "s/^Instrumented ${harness}: //p" <<< "$out")
     [ -f "$file" ] || { echo "error: no instrumented binary for ${harness}"; exit 1; }
-    echo "${harness}: $(cbmc "$file" 2>&1 | grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$' || true)"
+    echo "${harness}: $(cbmc "$file" 2>&1 | grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$')"
 done
+rm -f ./*.instrumented.out
+
+# A --harness filter that only automatic harnesses survive must fail, as in verification.
+if out=$(kani autoharness -Z autoharness -Z unstable-options -Z function-contracts \
+    --only-instrument contracts.rs --harness nomatch 2>&1); then
+    echo "error: autoharness --harness nomatch succeeded"
+    exit 1
+fi
+grep -q "Failed to match the following harness(es):" <<< "$out" || { echo "$out"; exit 1; }
+if grep -q '^Instrumented ' <<< "$out"; then
+    echo "error: instrumented despite no match"
+    exit 1
+fi
+
+# A goto-instrument failure must not leave a partly instrumented binary behind.
+shim=$(mktemp -d)
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" = --dfcc ] && exit 1; done\nexec %q "$@"\n' \
+    "$(command -v goto-instrument)" > "$shim/goto-instrument"
+chmod +x "$shim/goto-instrument"
+if out=$(PATH="$shim:$PATH" kani contracts.rs -Z unstable-options -Z function-contracts \
+    --only-instrument 2>&1); then
+    echo "error: goto-instrument failure not reported"
+    exit 1
+fi
+rm -rf "$shim"
+grep -q "goto-instrument exited with status" <<< "$out" || { echo "$out"; exit 1; }
+if compgen -G './*.instrumented.out' > /dev/null; then
+    echo "error: partly instrumented binary left behind"
+    exit 1
+fi
+echo "failure cases ok"
