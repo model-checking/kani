@@ -305,7 +305,9 @@ fn remap_block(bb: &mut BasicBlock, local_map: &[Local], block_offset: usize) ->
                     Rvalue::ThreadLocalRef(_) => return false,
                 }
             }
-            StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            StatementKind::StorageLive(l)
+            | StatementKind::StorageDead(l)
+            | StatementKind::StorageAlloc(l) => {
                 *l = local_map[*l];
             }
             StatementKind::SetDiscriminant { place, .. }

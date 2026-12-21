@@ -26,7 +26,7 @@ use rustc_public::{
     mir::mono::{Instance, MonoItem},
     ty::FnDef,
 };
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 
 mod initial_target_visitor;
 mod instrumentation_visitor;

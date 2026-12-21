@@ -14,6 +14,7 @@
 //!   1. We could merge the invalid values by the offset.
 //!   2. We could avoid checking places that have been checked before.
 use crate::args::ExtraChecks;
+use crate::kani_middle::abi::primitive_size;
 use crate::kani_middle::attributes::attrs_by_path;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
@@ -437,7 +438,7 @@ impl ValidValueReq {
                 | ValueRepr::ScalarPair { a: Scalar::Initialized { value, valid_range }, .. } => {
                     Some(ValidValueReq {
                         offset: 0,
-                        size: value.size(machine_info),
+                        size: primitive_size(value, machine_info),
                         valid_range: ValidityRange::Single(valid_range),
                     })
                 }
@@ -871,6 +872,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                 | StatementKind::SetDiscriminant { .. }
                 | StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
+                | StatementKind::StorageAlloc(_)
                 | StatementKind::PlaceMention(_)
                 | StatementKind::AscribeUserType { .. }
                 | StatementKind::Coverage(_)

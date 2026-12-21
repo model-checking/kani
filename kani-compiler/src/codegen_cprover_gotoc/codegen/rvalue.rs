@@ -1673,7 +1673,7 @@ impl GotocCtx<'_, '_> {
                     let trait_ref =
                         rustc_internal::internal(ctx.tcx, principal.with_self_ty(src_mir_type));
                     let trait_ref = ctx.tcx.instantiate_bound_regions_with_erased(trait_ref);
-                    ctx.tcx.vtable_entries(trait_ref)
+                    ctx.tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal())
                 } else {
                     TyCtxt::COMMON_VTABLE_ENTRIES
                 };

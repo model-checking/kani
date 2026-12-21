@@ -1,0 +1,6 @@
+Checking harness direct_assert_does_not_regress...
+Failed Checks: direct call must still fail
+VERIFICATION:- FAILED
+
+Verification failed for - direct_assert_does_not_regress
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

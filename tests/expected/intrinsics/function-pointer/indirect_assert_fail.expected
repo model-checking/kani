@@ -1,0 +1,6 @@
+Checking harness assert_false_through_function_pointer...
+Failed Checks: kani::assert called through a function pointer
+VERIFICATION:- FAILED
+
+Verification failed for - assert_false_through_function_pointer
+Complete - 0 successfully verified harnesses, 1 failures, 1 total.

@@ -28,20 +28,21 @@ use rustc_codegen_ssa::back::link::link_binary;
 use rustc_codegen_ssa::traits::CodegenBackend;
 use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
 use rustc_data_structures::fx::FxHashMap;
-use rustc_data_structures::unord::{UnordMap, UnordSet};
+use rustc_data_structures::unord::UnordSet;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir::def_id::{DefId as InternalDefId, LOCAL_CRATE};
 use rustc_metadata::EncodedMetadata;
-use rustc_middle::dep_graph::{WorkProduct, WorkProductId};
+use rustc_middle::dep_graph::IncrCompSession;
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::rustc_internal;
 use rustc_public::ty::FnDef;
 use rustc_public::{CrateDef, DefId};
-use rustc_session::config::{OutputFilenames, OutputType};
+use rustc_session::config::OutputFilenames;
+use rustc_session::output::OutputType;
 use rustc_session::output::out_filename;
-use rustc_session::{EarlySession, IncrCompSession, Session};
+use rustc_session::{CodegenBackendInit, EarlySession, Session};
 use rustc_structures::CrateType;
 use std::any::Any;
 use std::fs::File;
@@ -165,16 +166,17 @@ impl LlbcCodegenBackend {
 }
 
 impl CodegenBackend for LlbcCodegenBackend {
-    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
-        TargetConfig {
-            internal_target_features: UnordSet::from_iter(required_target_features(sess)),
+    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
+        let target_config = TargetConfig {
+            rust_target_features: UnordSet::from_iter(required_target_features(sess)),
             // The remaining fields keep rustc's defaults.
             has_reliable_f16: true,
             has_reliable_f16_math: true,
             has_reliable_f16b: true,
             has_reliable_f128: true,
             has_reliable_f128_math: true,
-        }
+        };
+        (CodegenBackendInit::default(), target_config)
     }
 
     fn provide(&self, providers: &mut Providers) {
@@ -286,12 +288,20 @@ impl CodegenBackend for LlbcCodegenBackend {
         &self,
         ongoing_codegen: Box<dyn Any>,
         _sess: &Session,
-        _incr_comp_session: Option<&IncrCompSession>,
-        _filenames: &OutputFilenames,
+        _incr_comp_session: Option<&mut IncrCompSession>,
+    ) -> Box<dyn Any> {
+        // Kani has no LTO to wait for: pass the modules on to `perform_lto`.
+        ongoing_codegen
+    }
+
+    fn perform_lto(
+        &self,
+        pending_lto: Box<dyn Any>,
+        _sess: &Session,
+        _incr_comp_session: Option<&mut IncrCompSession>,
         _crate_info: &CrateInfo,
-    ) -> (CompiledModules, UnordMap<WorkProductId, WorkProduct>) {
-        match ongoing_codegen.downcast::<(CompiledModules, UnordMap<WorkProductId, WorkProduct>)>()
-        {
+    ) -> CompiledModules {
+        match pending_lto.downcast::<CompiledModules>() {
             Ok(val) => *val,
             Err(val) => panic!("unexpected error: {:?}", (*val).type_id()),
         }
@@ -369,8 +379,7 @@ fn contract_metadata_for_harness(
 /// itself and passes it to `codegen_crate` and `link`, so there is nothing crate-specific to report
 /// here.
 fn codegen_results() -> Box<dyn Any> {
-    let work_products = UnordMap::<WorkProductId, WorkProduct>::default();
-    Box::new((CompiledModules { modules: vec![], allocator_module: None }, work_products))
+    Box::new(CompiledModules { modules: vec![], allocator_module: None })
 }
 
 /// Execute the provided function and measure the clock time it took for its execution.

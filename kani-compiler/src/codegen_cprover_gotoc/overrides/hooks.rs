@@ -49,6 +49,19 @@ pub trait GotocHook {
         target: Option<BasicBlockIdx>,
         span: Span,
     ) -> Stmt;
+
+    /// Generate semantics at the start of the hooked function's body.
+    ///
+    /// Calls whose callee is a function pointer cannot be intercepted at the call site. Hooks
+    /// that can be reified as function pointers use this entry statement as a fallback.
+    fn codegen_function_entry(
+        &self,
+        _gcx: &mut GotocCtx,
+        _args: Vec<Expr>,
+        _span: Span,
+    ) -> Option<Stmt> {
+        None
+    }
 }
 
 /// A hook for Kani's `cover` function (declared in `library/kani/src/lib.rs`).
@@ -211,6 +224,17 @@ impl GotocHook for Assume {
 
         Stmt::block(vec![gcx.codegen_assume(cond, loc), Stmt::goto(bb_label(target), loc)], loc)
     }
+
+    fn codegen_function_entry(
+        &self,
+        gcx: &mut GotocCtx,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Stmt> {
+        assert_eq!(args.len(), 1);
+        let cond = args.remove(0).cast_to(Type::bool());
+        Some(gcx.codegen_assume(cond, gcx.codegen_span_stable(span)))
+    }
 }
 
 /// `kani::assert(cond, msg)`: a Kani check of class [`PropertyClass::Assertion`].
@@ -236,6 +260,22 @@ impl GotocHook for Assert {
         span: Span,
     ) -> Stmt {
         codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Assertion)
+    }
+
+    fn codegen_function_entry(
+        &self,
+        gcx: &mut GotocCtx,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Stmt> {
+        assert_eq!(args.len(), 2);
+        let cond = args.remove(0).cast_to(Type::bool());
+        Some(gcx.codegen_assert_assume(
+            cond,
+            PropertyClass::Assertion,
+            "kani::assert called through a function pointer",
+            gcx.codegen_caller_span_stable(span),
+        ))
     }
 }
 
