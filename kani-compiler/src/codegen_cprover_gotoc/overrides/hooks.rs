@@ -8,7 +8,9 @@
 //! It would be too nasty if we spread around these sort of undocumented hooks in place, so
 //! this module addresses this issue.
 
+use super::quantifier_cfg::{extract_return_expr, quantifier_expr_within_limit};
 use crate::codegen_cprover_gotoc::codegen::{PropertyClass, bb_label};
+use crate::codegen_cprover_gotoc::context::simplify_overflow_result;
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
 use crate::kani_middle::attributes;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, try_get_kani_function};
@@ -1231,10 +1233,12 @@ fn handle_quantifier(
     // Falls back to a closure function call (resolved by the handle_quantifiers
     // post-pass) when the predicate contains StatementExpression nodes that
     // substitute_symbol cannot recurse into.
+    let mut used_fallback = false;
     let predicate_expr =
         match build_quantifier_predicate(gcx, &instance, &fargs[2], &new_variable_expr, span) {
             Some(expr) => expr,
             None => {
+                used_fallback = true;
                 // CBMC #9189 can misinterpret existential statement-expression predicates.
                 if !gcx.queries.args().ub_check.is_empty()
                     && matches!(quantifier_kind, QuantifierKind::Exists)
@@ -1260,10 +1264,27 @@ fn handle_quantifier(
     let upper_bound_comparison = new_variable_expr.clone().lt(upper_bound.clone());
     let range = lower_bound_comparison.and(upper_bound_comparison);
 
+    let c_bool_ty = Type::CInteger(CIntType::Bool);
+    let exists_fallback = matches!(quantifier_kind, QuantifierKind::Exists) && used_fallback;
     let quantifier_expr = match quantifier_kind {
         QuantifierKind::ForAll => {
             let domain = range.implies(predicate_expr);
             Expr::forall_expr(Type::Bool, new_variable_expr, domain)
+        }
+        QuantifierKind::Exists if exists_fallback => {
+            // CBMC #9189 turns `range && statement-expression` into an implication, so an
+            // out-of-range witness satisfies the existential. Encode it as the equivalent
+            // `!(forall x. range => !predicate)` instead; the universal form is unaffected.
+            // Keep the negation as a binary operation so the quantifier post-pass inlines
+            // function calls inside its operands (`inline_function_calls_in_expr` only
+            // recurses into `BinOp` and `StatementExpression`).
+            let not_predicate = if predicate_expr.typ().is_c_bool() {
+                predicate_expr.eq(Expr::int_constant(0, c_bool_ty.clone()))
+            } else {
+                predicate_expr.cast_to(Type::bool()).xor(Expr::bool_true())
+            };
+            let domain = range.implies(not_predicate);
+            Expr::forall_expr(Type::Bool, new_variable_expr.clone(), domain)
         }
         QuantifierKind::Exists => {
             let domain = range.and(predicate_expr);
@@ -1271,18 +1292,40 @@ fn handle_quantifier(
         }
     };
 
-    Stmt::block(
-        vec![
-            unwrap_or_return_codegen_unimplemented_stmt!(
-                gcx,
-                gcx.codegen_place_stable(assign_to, loc)
-            )
-            .goto_expr
-            .assign(quantifier_expr.cast_to(Type::CInteger(CIntType::Bool)), loc),
-            Stmt::goto(bb_label(target), loc),
-        ],
-        loc,
-    )
+    let destination =
+        unwrap_or_return_codegen_unimplemented_stmt!(gcx, gcx.codegen_place_stable(assign_to, loc))
+            .goto_expr;
+    if exists_fallback {
+        let mut counter = 0;
+        let mut temp_name = "kani_quantifier_negation_0".to_string();
+        while gcx.symbol_table.lookup(&temp_name).is_some() {
+            counter += 1;
+            temp_name = format!("kani_quantifier_negation_{counter}");
+        }
+        let temp_symbol =
+            GotoSymbol::variable(temp_name.clone(), temp_name, c_bool_ty.clone(), loc);
+        gcx.symbol_table.insert(temp_symbol.clone());
+        let temp = temp_symbol.to_expr();
+        let forall_assignment =
+            temp.clone().assign(quantifier_expr.cast_to(c_bool_ty.clone()), loc);
+        let negated = temp.cast_to(Type::bool()).not().cast_to(c_bool_ty);
+        Stmt::block(
+            vec![
+                forall_assignment,
+                destination.assign(negated, loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    } else {
+        Stmt::block(
+            vec![
+                destination.assign(quantifier_expr.cast_to(c_bool_ty), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
 }
 
 /// Build a pure expression for the quantifier predicate by looking up the
@@ -1290,9 +1333,11 @@ fn handle_quantifier(
 /// variable. This produces a side-effect-free expression that CBMC can handle
 /// directly, including in nested quantifier contexts.
 ///
-/// Returns `None` if the substituted expression still contains side effects
-/// (e.g., `StatementExpression` from checked arithmetic or function calls),
-/// signaling the caller to fall back to the closure function call approach.
+/// Statement expressions from checked arithmetic and integer division/remainder are flattened
+/// to pure expressions; their assertions are dropped (see #5141). Returns `None` if the
+/// substituted expression still contains unsupported side effects (e.g. function calls) or
+/// exceeds the expression size budget, signaling the caller to fall back to the closure function
+/// call approach.
 fn build_quantifier_predicate(
     gcx: &mut GotocCtx,
     instance: &Instance,
@@ -1381,9 +1426,10 @@ fn build_quantifier_predicate(
     let env_param = parameters[0];
     let var_param = parameters[1];
 
-    // Extract the return expression from the closure body.
-    let return_expr = extract_return_expr(&closure_body)
-        .unwrap_or_else(|| unreachable!("Failed to extract return expression from closure body"));
+    // Extract the return expression from the closure body. If the body cannot be
+    // folded into a pure expression (e.g., it contains loops, pointer writes, or
+    // function calls), return `None` to use the fallback closure-call path.
+    let return_expr = extract_return_expr(&closure_body, &gcx.symbol_table)?;
 
     debug!(?env_param, ?var_param, ?return_expr, "quantifier predicate substitution");
 
@@ -1395,20 +1441,23 @@ fn build_quantifier_predicate(
         Expr::nondet(predicate_ty)
     };
 
-    // Substitute: replace the var parameter with the quantified variable,
-    // and the env parameter with the closure environment.
-    // substitute_symbol does NOT recurse into StatementExpression nodes,
-    // so if the closure body contains checked arithmetic or function calls
-    // that produce StatementExpression, the result will still have side effects.
-    // In that case, return None to signal the caller to use the fallback path.
+    // Substitute: replace the var parameter with the quantified variable, and the env parameter
+    // with the closure environment. `substitute_quantifier_capture` does not recurse into
+    // StatementExpression nodes; supported statement expressions were already flattened by
+    // `extract_return_expr`, and any remaining side effect makes the result fall back below.
     // An outer quantified variable can itself be a field of a nested closure's capture.
     let result = return_expr
         .substitute_quantifier_capture(&var_param, quantified_var, &gcx.symbol_table)
         .0
         .substitute_quantifier_capture(&env_param, &env_expr, &gcx.symbol_table)
         .0;
+    let result = simplify_overflow_result(&result);
 
-    if result.is_side_effect() { None } else { Some(result) }
+    if result.is_side_effect() || !quantifier_expr_within_limit(&result) {
+        None
+    } else {
+        Some(result)
+    }
 }
 
 const QUANTIFIER_NESTED_CHECK_ERROR: &str =
@@ -1654,93 +1703,6 @@ fn find_closure_instance(instance: &Instance) -> Option<Instance> {
         }
     }
     None
-}
-
-/// Extract the return expression from a function body, fully resolving all
-/// intermediate variable assignments to produce a self-contained expression
-/// that only references the function parameters.
-fn extract_return_expr(stmt: &Stmt) -> Option<Expr> {
-    // Collect all assignments: symbol -> rhs
-    let mut assignments: HashMap<InternedString, Expr> = HashMap::new();
-    collect_assignments(stmt, &mut assignments);
-
-    // Find the return expression — either a symbol (resolved via assignments)
-    // or a direct expression.
-    let mut expr = match find_return_expr(stmt) {
-        Some(ReturnExpr::Symbol(sym)) => assignments.remove(&sym)?,
-        Some(ReturnExpr::Direct(e)) => e,
-        None => return None,
-    };
-
-    // Iteratively resolve intermediate variables until no more can be resolved.
-    // Capped at assignments.len() + 1 passes to guard against cyclic assignments.
-    for _ in 0..=assignments.len() {
-        let mut changed = false;
-        for (sym, rhs) in assignments.iter() {
-            let (new_expr, did_change) = expr.clone().substitute_symbol(sym, rhs);
-            if did_change {
-                expr = new_expr;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    Some(expr)
-}
-
-enum ReturnExpr {
-    Symbol(InternedString),
-    Direct(Expr),
-}
-
-/// Find the return expression from a function body.
-/// Returns either a symbol identifier (to be resolved via assignments) or
-/// a direct expression (for closures that return complex expressions).
-fn find_return_expr(stmt: &Stmt) -> Option<ReturnExpr> {
-    match stmt.body() {
-        StmtBody::Return(Some(expr)) => {
-            if let ExprValue::Symbol { identifier } = expr.value() {
-                Some(ReturnExpr::Symbol(*identifier))
-            } else {
-                Some(ReturnExpr::Direct(expr.clone()))
-            }
-        }
-        StmtBody::Block(stmts) => {
-            for s in stmts {
-                if let Some(r) = find_return_expr(s) {
-                    return Some(r);
-                }
-            }
-            None
-        }
-        StmtBody::Label { body, .. } => find_return_expr(body),
-        _ => None,
-    }
-}
-
-/// Collect all assignments (symbol = expr) from a statement tree.
-fn collect_assignments(stmt: &Stmt, map: &mut HashMap<InternedString, Expr>) {
-    match stmt.body() {
-        StmtBody::Assign { lhs, rhs } => {
-            if let ExprValue::Symbol { identifier } = lhs.value() {
-                map.insert(*identifier, rhs.clone());
-            }
-        }
-        StmtBody::Decl { lhs, value: Some(val) } => {
-            if let ExprValue::Symbol { identifier } = lhs.value() {
-                map.insert(*identifier, val.clone());
-            }
-        }
-        StmtBody::Block(stmts) => {
-            for s in stmts {
-                collect_assignments(s, map);
-            }
-        }
-        StmtBody::Label { body, .. } => collect_assignments(body, map),
-        _ => {}
-    }
 }
 
 pub fn fn_hooks() -> GotocHooks {
