@@ -344,6 +344,12 @@ pub struct VerificationArgs {
     #[arg(long, hide_short_help = true)]
     pub only_codegen: bool,
 
+    /// Write each harness's goto binary, instrumented as for verification, to
+    /// `<binary>.instrumented.out` and stop before running CBMC. The binary does not carry the
+    /// options Kani would pass to CBMC, such as `--unwind`.
+    #[arg(long, hide_short_help = true)]
+    pub only_instrument: bool,
+
     /// Toggle between different styles of output. Defaults to "regular", except for
     /// `autoharness`, which defaults to "terse" (to support parallel harness verification,
     /// c.f. `--jobs`) unless this option is passed explicitly.
@@ -781,6 +787,12 @@ impl ValidateArgs for VerificationArgs {
             )?;
 
             self.common_args.check_unstable(
+                self.only_instrument,
+                "only-instrument",
+                UnstableFeature::UnstableOptions,
+            )?;
+
+            self.common_args.check_unstable(
                 self.no_restrict_vtable,
                 "no-restrict-vtable",
                 UnstableFeature::RestrictVtable,
@@ -889,6 +901,29 @@ impl ValidateArgs for VerificationArgs {
                     "Conflicting options: --sarif isn't compatible with --only-codegen.",
                 ));
             }
+            // `--only-instrument` stops before CBMC, so options that write or check verification
+            // results, or that skip or change instrumentation, would silently do nothing.
+            if self.only_instrument {
+                for (requested, option) in [
+                    (self.only_codegen, "--only-codegen"),
+                    (self.no_codegen, "--no-codegen"),
+                    (self.sarif.is_some(), "--sarif"),
+                    (self.export_json.is_some(), "--export-json"),
+                    (self.concrete_playback.is_some(), "--concrete-playback"),
+                    (self.coverage, "--coverage"),
+                    (self.synthesize_loop_contracts, "--synthesize-loop-contracts"),
+                    (self.uses_llbc_backend(), &UnstableFeature::Lean.as_argument_string()),
+                ] {
+                    if requested {
+                        return Err(Error::raw(
+                            ErrorKind::ArgumentConflict,
+                            format!(
+                                "Conflicting options: --only-instrument isn't compatible with {option}."
+                            ),
+                        ));
+                    }
+                }
+            }
             // The LLBC backend stops after codegen too (see `uses_llbc_backend`), so the same
             // holds for it: nothing would write the requested file.
             if self.uses_llbc_backend() {
@@ -920,7 +955,10 @@ impl ValidateArgs for VerificationArgs {
                     ),
                 ));
             }
-            if self.jobs().will_multithread() && self.output_format() != OutputFormat::Terse {
+            if self.jobs().will_multithread()
+                && self.output_format() != OutputFormat::Terse
+                && !self.only_instrument
+            {
                 // More verbose output formats make it hard to interpret output right now when run in parallel.
                 // This can be removed when we change up how results are printed.
                 return Err(Error::raw(
@@ -1274,6 +1312,31 @@ mod tests {
     #[test]
     fn check_disable_slicing_unstable() {
         check_unstable_flag!("--no-slice-formula", no_slice_formula);
+    }
+
+    #[test]
+    fn check_only_instrument_unstable() {
+        // Also accepted with `-j` and the default output format: no CBMC output is printed.
+        check_unstable_flag!("--only-instrument -j 4", only_instrument);
+    }
+
+    #[test]
+    fn check_only_instrument_conflicts() {
+        for other in [
+            "--only-codegen",
+            "--no-codegen",
+            "--sarif out.sarif",
+            "--export-json out.json -Z export-json",
+            "--concrete-playback=print -Z concrete-playback",
+            "--coverage -Z source-coverage",
+            "--synthesize-loop-contracts",
+            "-Z lean",
+        ] {
+            expect_validation_error(
+                &format!("kani file.rs -Z unstable-options --only-instrument {other}"),
+                ErrorKind::ArgumentConflict,
+            );
+        }
     }
 
     #[test]
