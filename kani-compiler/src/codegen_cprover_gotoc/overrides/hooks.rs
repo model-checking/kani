@@ -25,7 +25,9 @@ use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
 use rustc_public::ty::FnDef;
 use rustc_public::ty::RigidTy;
+use rustc_public::ty::TyKind;
 use rustc_public::{CrateDef, ty::Span};
+use rustc_span::def_id::DefId;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -257,31 +259,47 @@ impl GotocHook for Assume {
     }
 }
 
-/// Whether `function`, which calls the `kani::assume` hook `assume`, is a function of the Kani
-/// library that only constrains a fresh nondeterministic value with a fixed condition: a method
-/// of an `Arbitrary` or `BoundedArbitrary` implementation of the Kani library, or one of its
-/// value generators. User code cannot add functions to the Kani library.
+/// Whether `function`, which calls the `kani::assume` hook `assume`, only constrains a fresh
+/// nondeterministic value with a fixed condition of the Kani library: it is a method of an
+/// `Arbitrary` or `BoundedArbitrary` implementation of the Kani library, or one of its value
+/// generators, or it is `kani::any_where` called with a predicate that one of those defines. User
+/// code cannot add functions to the Kani library, and `any_where` with a predicate of user code
+/// stays checked.
 fn fresh_value_assumption(gcx: &GotocCtx, function: Instance, assume: Instance) -> bool {
     if function.def.krate() != assume.def.krate() {
         return false;
     }
     let tcx = gcx.tcx;
+    let kani = rustc_internal::internal(tcx, assume.def.def_id()).krate;
+    let fresh_value_generator = |def_id: DefId| {
+        def_id.krate == kani
+            && (matches!(
+                tcx.item_name(def_id).as_str(),
+                "any_range"
+                    | "any_slice_ref"
+                    | "any_char_slice_searcher"
+                    | "any_slice_ref_unbounded"
+                    | "any_slice_mut_unbounded"
+                    | "any_vec_unbounded"
+                    | "any_vec"
+                    | "any_alloc_status"
+                    | "create_in_bounds_ptr"
+            ) || tcx.trait_impl_of_assoc(def_id).is_some_and(|impl_id| {
+                let trait_id = tcx.impl_trait_ref(impl_id).skip_binder().def_id;
+                trait_id.krate == kani
+                    && matches!(tcx.item_name(trait_id).as_str(), "Arbitrary" | "BoundedArbitrary")
+            }))
+    };
     let def_id = rustc_internal::internal(tcx, function.def.def_id());
-    let generator = matches!(
-        tcx.item_name(def_id).as_str(),
-        "any_range"
-            | "any_slice_ref"
-            | "any_char_slice_searcher"
-            | "any_slice_ref_unbounded"
-            | "any_slice_mut_unbounded"
-            | "any_vec_unbounded"
-    );
-    let arbitrary = tcx.trait_impl_of_assoc(def_id).is_some_and(|impl_id| {
-        let trait_id = tcx.impl_trait_ref(impl_id).skip_binder().def_id;
-        trait_id.krate == def_id.krate
-            && matches!(tcx.item_name(trait_id).as_str(), "Arbitrary" | "BoundedArbitrary")
-    });
-    generator || arbitrary
+    if fresh_value_generator(def_id) {
+        return true;
+    }
+    // `kani::any_where::<T, F>`: the predicate `F` is a closure, which its defining function owns.
+    tcx.item_name(def_id).as_str() == "any_where"
+        && function.args().0.iter().any(|arg| {
+            matches!(arg.ty().map(|ty| ty.kind()), Some(TyKind::RigidTy(RigidTy::Closure(closure, _)))
+                if fresh_value_generator(tcx.typeck_root_def_id(rustc_internal::internal(tcx, closure.def_id()))))
+        })
 }
 
 /// The depth of contract clause evaluation (`CONTRACT_CLAUSE_DEPTH` in `kani_core`), if the
