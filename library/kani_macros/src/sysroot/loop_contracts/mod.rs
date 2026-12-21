@@ -119,10 +119,26 @@ fn bracket_clause(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
 /// The expressions of loop contracts are evaluated in the enclosing function, where such a move
 /// compiles, and optimized MIR may not show it. The closures of function contracts already have
 /// this property.
+///
+/// In a closure, a `break` or `continue` that a macro hides also fails to compile, since it cannot
+/// leave the closure.
 fn reject_moves(expr: proc_macro2::TokenStream) -> Stmt {
     parse_quote!(
         if false {
             let _: &dyn Fn() = &|| {
+                let _ = #expr;
+            };
+        }
+    )
+}
+
+/// The same as [`reject_moves`] for the targets of `loop_modifies`, in an `FnMut` closure, since a
+/// target may borrow a variable mutably, e.g. `a.as_mut_ptr()`. The caller borrows each target, so
+/// that a target that is a variable is not moved.
+fn reject_moves_mut(expr: proc_macro2::TokenStream) -> Stmt {
+    parse_quote!(
+        if false {
+            let _: &mut dyn FnMut() = &mut || {
                 let _ = #expr;
             };
         }
@@ -771,9 +787,13 @@ fn loop_modifies_binding(targets: &[Expr]) -> Vec<Stmt> {
     } else {
         // A tuple, even for a single target: MIR optimizations merge a binding to a variable
         // (e.g. `#[kani::loop_modifies(p)]` with a pointer `p`) with that variable.
-        bracket_clause_binding(parse_quote! {
-            let #loop_assign_ident = (#(#targets,)*);
-        })
+        // The check borrows each target: a target that is a variable, such as a `&mut`
+        // reference, is moved into the binding, which a closure cannot do with a capture.
+        std::iter::once(reject_moves_mut(quote!((#(&(#targets),)*))))
+            .chain(bracket_clause_binding(parse_quote! {
+                let #loop_assign_ident = (#(#targets,)*);
+            }))
+            .collect()
     }
 }
 
