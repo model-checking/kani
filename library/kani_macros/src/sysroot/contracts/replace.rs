@@ -15,11 +15,12 @@ use super::{
 };
 
 /// The prefix of the locals in which a replace closure saves its `modifies` targets.
+///
+/// These locals have mixed-site hygiene (see [`Span::mixed_site`]), so only the code that this
+/// macro generates sees them. With call-site hygiene, an argument with the name of a target
+/// would resolve to the target saved before it, and the replacement would havoc the wrong
+/// place.
 const INTERNAL_TARGET_PREFIX: &str = "__kani_modifies_target_";
-
-/// The local of the statement that consumes, in a replace closure, the arguments that the
-/// function body consumes (see [`ContractConditionsHandler::consume_like_body`]).
-const INTERNAL_CONSUMED_IDENT: &str = "__kani_consumed_by_body";
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Create initial set of replace statements which is the return havoc.
@@ -58,13 +59,12 @@ impl<'a> ContractConditionsHandler<'a> {
     /// when the replace closure, or the function for an owned receiver, returns. The closure is
     /// never called, so Kani does not generate code for its body.
     fn consume_like_body(&self) -> Stmt {
-        let consumed = Ident::new(INTERNAL_CONSUMED_IDENT, Span::call_site());
         let output = &self.annotated_fn.sig.output;
         let redefs_mut_only = self.arg_redefinitions(true);
         let stmts = &self.annotated_fn.block.stmts;
         syn::parse_quote!(
             #[allow(dead_code, unused_variables, unused_mut, unreachable_code)]
-            let #consumed = kani::internal::forget_captures(|| #output {
+            let () = kani::internal::forget_captures(|| #output {
                 #redefs_mut_only
                 #(#stmts)*
             });
@@ -91,7 +91,7 @@ impl<'a> ContractConditionsHandler<'a> {
     /// // multiple argument copy (used in postconditions) cleanups
     /// std::mem::forget(arg_name);
     /// // single consumption of the arguments that the body consumes
-    /// let __kani_consumed_by_body = kani::internal::forget_captures(|| { .. });
+    /// let () = kani::internal::forget_captures(|| { .. });
     /// // single return
     /// result
     /// ```
@@ -235,7 +235,9 @@ impl<'a> ContractConditionsHandler<'a> {
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
                 let first = before.iter().filter(|stmt| is_replace_target(stmt)).count();
                 let targets: Vec<Ident> = (first..first + attr.len())
-                    .map(|i| Ident::new(&format!("{INTERNAL_TARGET_PREFIX}{i}"), Span::call_site()))
+                    .map(|i| {
+                        Ident::new(&format!("{INTERNAL_TARGET_PREFIX}{i}"), Span::mixed_site())
+                    })
                     .collect();
                 let target_stmts = attr.iter().zip(&targets).map(|(attr, target)| {
                     let bracketed =
@@ -294,14 +296,27 @@ impl<'a> ContractConditionsHandler<'a> {
     }
 }
 
-/// Is this the statement `let __kani_consumed_by_body = ..;` that
+/// Is this the statement `let () = kani::internal::forget_captures(..);` that
 /// [`ContractConditionsHandler::consume_like_body`] emits at the tail of a replace body.
+///
+/// The statement binds no name, so no item in scope can clash with it (a `let` binding can't
+/// shadow a static, whatever its hygiene). The user's code only appears inside the closure, so
+/// this is the only such statement in a replace body.
 fn is_replace_consumption(stmt: &syn::Stmt) -> bool {
-    matches!(
-        stmt,
-        syn::Stmt::Local(syn::Local { pat: syn::Pat::Ident(syn::PatIdent { ident, .. }), .. })
-            if ident == INTERNAL_CONSUMED_IDENT
-    )
+    let syn::Stmt::Local(syn::Local {
+        pat: syn::Pat::Tuple(syn::PatTuple { elems, .. }),
+        init: Some(syn::LocalInit { expr, diverge: None, .. }),
+        ..
+    }) = stmt
+    else {
+        return false;
+    };
+    let syn::Expr::Call(syn::ExprCall { func, .. }) = expr.as_ref() else {
+        return false;
+    };
+    elems.is_empty()
+        && matches!(func.as_ref(), syn::Expr::Path(syn::ExprPath { path, .. })
+            if path.segments.iter().map(|s| s.ident.to_string()).eq(["kani", "internal", "forget_captures"]))
 }
 
 /// Is this the statement `let __kani_modifies_target_<n> = ..;` that saves a `modifies` target
