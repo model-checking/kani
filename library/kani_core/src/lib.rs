@@ -774,6 +774,15 @@ macro_rules! kani_intrinsics {
                 core::mem::forget(closure)
             }
 
+            /// Keep a value that `old` saves without ever dropping it: the program does not have
+            /// the value, so its destructor is not part of the program's behavior. The contract
+            /// macros read it through `Deref`.
+            #[doc(hidden)]
+            #[inline(always)]
+            pub fn keep_saved_value<T>(value: T) -> core::mem::ManuallyDrop<T> {
+                core::mem::ManuallyDrop::new(value)
+            }
+
             /// This should only be used within contracts. The intent is to
             /// perform type inference on a closure's argument
             #[doc(hidden)]

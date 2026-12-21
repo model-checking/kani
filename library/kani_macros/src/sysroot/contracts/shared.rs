@@ -154,7 +154,9 @@ pub fn build_ensures(data: &ExprClosure) -> (TokenStream2, Expr) {
         remembers_exprs.iter().fold(quote!(), |collect, (ident, expr)| {
             let bracketed =
                 crate::sysroot::contracts::helpers::bracket_clause_expr(quote!((#expr).clone()));
-            quote!(let #ident = #bracketed; #collect)
+            // The program does not have the saved value, so it is never dropped, also when a
+            // `move` postcondition closure takes it.
+            quote!(let #ident = kani::internal::keep_saved_value(#bracketed); #collect)
         });
 
     let result: Ident = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
@@ -252,8 +254,8 @@ impl OldTrigger for OldLifter {
             Ident::new(&format!("remember_kani_internal_{:x}", hasher.finish()), Span::call_site());
         // save the original expression to be lifted into the past remember environment
         remembers_exprs.insert(ident.clone(), (*e).clone());
-        // change the expression to refer to the new remember variable
-        let _ = std::mem::replace(e, Expr::Verbatim(quote!((#ident))));
+        // change the expression to refer to the new remember variable, a `ManuallyDrop`
+        let _ = std::mem::replace(e, Expr::Verbatim(quote!((*#ident))));
         true
     }
 }
