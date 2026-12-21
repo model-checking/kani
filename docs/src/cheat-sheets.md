@@ -70,7 +70,8 @@ kani --gen-c file.rs
 ```
 ```bash
 # Write each harness's instrumented goto binary (.instrumented.out) without running CBMC,
-# and the CBMC command Kani would run on it (.instrumented.cbmc.json)
+# and the CBMC command Kani would run on it (.instrumented.cbmc.json). Kani interprets
+# reachability checks, cover and should_panic itself (see --no-assertion-reach-checks).
 kani -Z unstable-options --only-instrument file.rs
 ```
 
