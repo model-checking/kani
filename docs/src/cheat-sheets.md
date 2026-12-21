@@ -68,6 +68,12 @@ kani --keep-temps file.rs
 # Generate "C code" from CBMC IR (.c)
 kani --gen-c file.rs
 ```
+```bash
+# Write each harness's goto binary, instrumented as for verification (contracts included),
+# to ${BINARY}.instrumented.out without running CBMC. Kani's CBMC options (e.g. --unwind)
+# are not part of the binary.
+kani -Z unstable-options --only-instrument file.rs
+```
 
 ```bash
 # Generate a ${INPUT}.kani.mir file with a human friendly MIR dump

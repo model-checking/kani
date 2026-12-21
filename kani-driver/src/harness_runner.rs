@@ -15,6 +15,7 @@ use crate::call_cbmc::{VerificationResult, VerificationStatus};
 use crate::progress_indicator::ProgressIndicator;
 use crate::project::Project;
 use crate::session::{BUG_REPORT_URL, KaniSession};
+use crate::util::alter_extension;
 
 use std::env::current_dir;
 use std::path::PathBuf;
@@ -186,6 +187,33 @@ impl<'pr> HarnessRunner<'_, 'pr> {
         let (results, _) = run_result?;
 
         Ok(results)
+    }
+
+    /// For `--only-instrument`: write each harness's goto binary, instrumented as
+    /// [`Self::check_all_harnesses`] would before calling CBMC, to `<binary>.instrumented.out`.
+    /// Returns each harness with its file, in the order verification would report them.
+    pub(crate) fn instrument_all_harnesses<'h>(
+        &self,
+        harnesses: &[&'h HarnessMetadata],
+    ) -> Result<Vec<(&'h HarnessMetadata, PathBuf)>> {
+        let sorted_harnesses = crate::metadata::sort_harnesses_by_loc(harnesses);
+        let pool = self.sess.args.jobs().build_thread_pool()?;
+        let (files, _) = pool.install(|| {
+            run_until_abort(&sorted_harnesses, |harness| {
+                let goto_file =
+                    self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
+                let output = alter_extension(goto_file, "instrumented.out");
+                if let Err(err) =
+                    self.sess.instrument_model(goto_file, &output, self.project, harness)
+                {
+                    // A partly instrumented binary must not pass for a finished one.
+                    let _ = std::fs::remove_file(&output);
+                    return Err(err);
+                }
+                Ok(Completed { payload: output, aborts: false })
+            })
+        })?;
+        Ok(sorted_harnesses.into_iter().zip(files).collect())
     }
 }
 
