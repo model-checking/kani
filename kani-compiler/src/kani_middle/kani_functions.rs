@@ -159,6 +159,8 @@ pub enum KaniModel {
     ExitContractClause,
     #[strum(serialize = "InContractClauseModel")]
     InContractClause,
+    #[strum(serialize = "IsDereferenceableRefModel")]
+    IsDereferenceableRef,
     #[strum(serialize = "IsPtrInitializedModel")]
     IsPtrInitialized,
     #[strum(serialize = "IsStrPtrInitializedModel")]

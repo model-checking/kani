@@ -246,6 +246,25 @@ macro_rules! kani_mem {
             }
         }
 
+        /// Whether `ptr` may be the value of a reference: it is non-null and aligned, and its
+        /// pointee is zero-sized or all of its bytes are in one live allocation. The size and
+        /// alignment of an unsized pointee come from the metadata of `ptr`. The pointee does not
+        /// have to be initialized, nor to hold a valid value.
+        ///
+        /// Only meaningful in an assertion: for a pointer that is not valid, `is_allocated` may
+        /// return either value. The compiler asserts it for the references in the arguments of a
+        /// function that a harness replaces by its contract (`kani::stub_verified`), since the
+        /// replacement does not dereference them.
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "IsDereferenceableRefModel"]
+        fn is_dereferenceable_ref<T: $size_bound>(ptr: *const T) -> bool {
+            let Some(size) = checked_size_of_raw(ptr) else { return false };
+            let thin_ptr = ptr as *const ();
+            !thin_ptr.is_null()
+                && is_ptr_aligned(ptr)
+                && (size == 0 || unsafe { is_allocated(thin_ptr, size) })
+        }
+
         /// Check if the pointer `_ptr` contains an allocated address of size equal or greater than `_size`.
         ///
         /// # Safety

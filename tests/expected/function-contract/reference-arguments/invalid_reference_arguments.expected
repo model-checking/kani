@@ -1,0 +1,8 @@
+Failed Checks: `first` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable
+Failed Checks: `read_mut` is replaced by its contract, so its reference argument `x` must be non-null, aligned and dereferenceable
+Failed Checks: `Counter::get` is replaced by its contract, so its reference argument `self` must be non-null, aligned and dereferenceable
+Failed Checks: `head` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable
+Failed Checks: `area_of` is replaced by its contract, so its reference argument `shape` must be non-null, aligned and dereferenceable
+Failed Checks: `load` is replaced by its contract, so its reference argument `x` must be non-null, aligned and dereferenceable
+Failed Checks: `empty_len` is replaced by its contract, so its reference argument `x` must be non-null, aligned and dereferenceable
+Complete - 7 successfully verified harnesses, 7 failures, 14 total.

@@ -1,0 +1,10 @@
+Checking harness uses_verified_stub...
+Failed Checks: `first` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable
+
+Checking harness uses_body...
+Failed Checks: dereference failure: dead object
+
+Checking harness check_first...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

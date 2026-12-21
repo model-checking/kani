@@ -2,28 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! This module contains code related to the MIR-to-MIR pass to enable contracts.
 use crate::args::{BackendOption, ReachabilityType};
+use crate::kani_middle::abi::LayoutOf;
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
 use crate::kani_middle::kani_functions::{KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
-    InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
+    CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use cbmc::{InternString, InternedString};
 use rustc_middle::ty::TyCtxt;
-use rustc_public::CrateDef;
-use rustc_public::abi::ValueRepr;
+use rustc_public::abi::{FieldsShape, ValueRepr};
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
-    AggregateKind, BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place, Rvalue,
-    Terminator, TerminatorKind, VarDebugInfoContents, WithRetag,
+    AggregateKind, BasicBlock, BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place,
+    ProjectionElem, RawPtrKind, Rvalue, SwitchTargets, Terminator, TerminatorKind,
+    VarDebugInfoContents, WithRetag,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
-    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Ty, TyKind, TypeAndMut,
-    UintTy,
+    AdtKind, ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Ty, TyKind,
+    TypeAndMut, UintTy,
 };
+use rustc_public::{CrateDef, CrateDefType};
 use rustc_span::Symbol;
 use std::collections::HashSet;
 use std::fmt::Debug;
@@ -378,6 +380,10 @@ pub struct FunctionWithContractPass {
     /// once each. Keyed by monomorphized instance so that distinct
     /// instantiations of a generic target are each checked.
     arbitrary_cycle_checked: HashSet<Instance>,
+    /// Cache the model that tells whether a pointer may be the value of a reference, and the
+    /// check that asserts it for the references in the arguments of verified stubs.
+    is_dereferenceable_ref: Option<FnDef>,
+    safety_check: Option<CheckType>,
 }
 
 impl TransformPass for FunctionWithContractPass {
@@ -425,7 +431,10 @@ impl TransformPass for FunctionWithContractPass {
                         self.check_arbitrary_cycle(tcx, *def, args);
                     }
                     self.mark_unused(tcx, *def, &body, mode);
-                    let new_body = self.set_mode(tcx, body, mode);
+                    let mut new_body = self.set_mode(tcx, body, mode);
+                    if mode == ContractMode::Replace {
+                        new_body = self.check_reference_arguments(tcx, *def, new_body);
+                    }
                     (true, new_body)
                 } else if KaniAttributes::for_instance(tcx, instance).fn_marker()
                     == Some(Symbol::intern("kani_register_contract"))
@@ -497,6 +506,11 @@ impl FunctionWithContractPass {
                 in_clause_fn,
                 kani_any: queries.kani_functions().get(&KaniModel::Any.into()).copied(),
                 arbitrary_cycle_checked: Default::default(),
+                is_dereferenceable_ref: queries
+                    .kani_functions()
+                    .get(&KaniModel::IsDereferenceableRef.into())
+                    .copied(),
+                safety_check: Some(CheckType::new_safety_check_assert_assume(queries)),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -746,6 +760,65 @@ impl FunctionWithContractPass {
             .emit();
     }
 
+    /// Assert, where a function that the harness replaces by its contract starts, that the
+    /// references in its arguments are valid.
+    ///
+    /// Producing an invalid reference is undefined behavior even if it is never dereferenced.
+    /// The body of the function checks the references that it dereferences, but its contract
+    /// replacement (`stub_verified`) dereferences none, and the proof of the contract
+    /// (`proof_for_contract`) only covers calls whose references are valid. So without these
+    /// checks, a harness that passes a dangling reference to a verified stub would verify. Each
+    /// reference must be non-null, aligned, and its pointee zero-sized or within one live
+    /// allocation, see `is_dereferenceable_ref`. The pointee does not have to be initialized.
+    ///
+    /// The references are found from the types of the arguments in this instance, see
+    /// [collect_references].
+    fn check_reference_arguments(&self, tcx: TyCtxt, fn_def: FnDef, body: Body) -> Body {
+        let (Some(model), Some(check_type)) = (self.is_dereferenceable_ref, &self.safety_check)
+        else {
+            return body;
+        };
+        let mut new_body = MutableBody::from(body);
+        let mut arg_references = vec![];
+        for arg in 1..=new_body.arg_count() {
+            let name = new_body
+                .var_debug_info()
+                .iter()
+                .find(|info| info.argument_index == Some(arg as u16) && info.local() == Some(arg))
+                .map(|info| info.name.clone());
+            let path = ArgPath { arg, name, projection: String::new() };
+            let mut references = vec![];
+            collect_references(new_body.locals()[arg].ty, Place::from(arg), path, &mut references);
+            if !references.is_empty() {
+                arg_references.push((arg, references));
+            }
+        }
+        if arg_references.is_empty() {
+            return new_body.into();
+        }
+        let checker = ReferenceChecker {
+            model,
+            check_type,
+            fn_name: tcx.def_path_str(rustc_internal::internal(tcx, fn_def.def_id())),
+        };
+        // Insert the checks in a new entry block that ends with a `goto` to the old one. The
+        // checks take their span from the `goto`, which is set to the span of each argument in
+        // turn, so that a failure points at the argument.
+        let entry = new_body.blocks()[0].clone();
+        let old_entry = new_body.push_raw_bb(entry);
+        let mut source = SourceInstruction::Terminator { bb: 0 };
+        new_body.replace_statements(&source, vec![]);
+        for (arg, references) in arg_references {
+            let goto = Terminator {
+                kind: TerminatorKind::Goto { target: old_entry },
+                source_info: synthetic_source_info(new_body.locals()[arg].span),
+            };
+            new_body.replace_terminator(&source, goto);
+            checker.insert_checks(&mut new_body, &mut source, references);
+        }
+        new_body.into()
+    }
+
     /// Select any unused closure for body deletion.
     fn mark_unused(&mut self, tcx: TyCtxt, fn_def: FnDef, body: &Body, mode: ContractMode) {
         let contract =
@@ -781,6 +854,246 @@ impl FunctionWithContractPass {
                 self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
+            }
+        }
+    }
+}
+
+/// Where a reference is in the arguments of a function, for the failure message.
+#[derive(Clone, Debug)]
+struct ArgPath {
+    /// The index of the argument, starting at 1.
+    arg: usize,
+    /// The name of the argument, if it has one.
+    name: Option<String>,
+    /// The projections from the argument to the reference, such as `.0.field[2]`.
+    projection: String,
+}
+
+impl ArgPath {
+    fn project(&self, projection: impl std::fmt::Display) -> ArgPath {
+        ArgPath { projection: format!("{}{projection}", self.projection), ..self.clone() }
+    }
+
+    fn describe(&self) -> String {
+        let ArgPath { arg, name, projection } = self;
+        match (name, projection.is_empty()) {
+            (Some(name), true) => format!("its reference argument `{name}`"),
+            (Some(name), false) => format!("the reference `{name}{projection}` in its arguments"),
+            (None, true) => format!("its reference argument {arg}"),
+            (None, false) => format!("the reference `{projection}` in its argument {arg}"),
+        }
+    }
+}
+
+/// A reference in the value of an argument, or a choice between the variants of an enum that
+/// contain references.
+#[derive(Debug)]
+enum ArgReference {
+    /// The reference at `place`, which `path` names in the failure message.
+    Reference { path: ArgPath, place: Place, pointee_ty: Ty },
+    /// The references in the variants of the enum at `place`, by the discriminant value of the
+    /// variant.
+    Variants { place: Place, variants: Vec<(u128, Vec<ArgReference>)> },
+}
+
+/// Collect the references in a value of type `ty` at `place`: the value itself if it is a
+/// reference, and the references in the fields of structs, tuples, closures and enum variants,
+/// and in the elements of arrays. Pointees are not visited, since Miri does not check them by
+/// default either, nor are the fields of unions, which need not be valid. References to an
+/// `extern type` are skipped, since its size is not known.
+fn collect_references(ty: Ty, place: Place, path: ArgPath, out: &mut Vec<ArgReference>) {
+    let project = |elem: ProjectionElem| {
+        let mut place = place.clone();
+        place.projection.push(elem);
+        place
+    };
+    let TyKind::RigidTy(rigid_ty) = ty.kind() else { return };
+    match rigid_ty {
+        RigidTy::Adt(def, args) => match def.kind() {
+            AdtKind::Enum => {
+                let mut variants = vec![];
+                for variant in def.variants_iter() {
+                    let variant_place = project(ProjectionElem::Downcast(variant.idx()));
+                    let mut references = vec![];
+                    for (idx, field) in variant.fields().into_iter().enumerate() {
+                        let field_ty = field.ty_with_args(&args);
+                        let mut field_place = variant_place.clone();
+                        field_place.projection.push(ProjectionElem::Field(idx, field_ty));
+                        let field_path =
+                            path.project(format!(".{}.{}", variant.name(), field.name));
+                        collect_references(field_ty, field_place, field_path, &mut references);
+                    }
+                    if !references.is_empty() {
+                        let discr = def.discriminant_for_variant(variant.idx()).val;
+                        variants.push((discr, references));
+                    }
+                }
+                if !variants.is_empty() {
+                    out.push(ArgReference::Variants { place, variants });
+                }
+            }
+            AdtKind::Struct => {
+                for (idx, field) in def.variants_iter().flat_map(|v| v.fields()).enumerate() {
+                    let field_ty = field.ty_with_args(&args);
+                    let field_place = project(ProjectionElem::Field(idx, field_ty));
+                    let field_path = path.project(format!(".{}", field.name));
+                    collect_references(field_ty, field_place, field_path, out);
+                }
+            }
+            AdtKind::Union => {}
+        },
+        RigidTy::Array(elem_ty, _) => {
+            let Ok(layout) = ty.layout() else { return };
+            let FieldsShape::Array { count, .. } = layout.shape().fields else { return };
+            for idx in 0..count {
+                let elem = ProjectionElem::ConstantIndex {
+                    offset: idx,
+                    min_length: count,
+                    from_end: false,
+                };
+                let before = out.len();
+                collect_references(elem_ty, project(elem), path.project(format!("[{idx}]")), out);
+                if out.len() == before {
+                    // The elements contain no references.
+                    break;
+                }
+            }
+        }
+        // A closure is laid out like the tuple of its captured variables, the last of its
+        // generic arguments.
+        RigidTy::Closure(_, args) => {
+            if let Some(GenericArgKind::Type(upvars)) = args.0.last() {
+                collect_references(*upvars, place, path, out);
+            }
+        }
+        RigidTy::Ref(_, pointee_ty, _) => {
+            if !LayoutOf::new(pointee_ty).has_foreign_tail() {
+                out.push(ArgReference::Reference { path, place, pointee_ty });
+            }
+        }
+        RigidTy::Tuple(field_tys) => {
+            for (idx, field_ty) in field_tys.into_iter().enumerate() {
+                let field_place = project(ProjectionElem::Field(idx, field_ty));
+                collect_references(field_ty, field_place, path.project(format!(".{idx}")), out);
+            }
+        }
+        // Values of these types hold no references, except coroutines, which are not visited:
+        // the state that they hold depends on where they are suspended.
+        RigidTy::Bool
+        | RigidTy::Char
+        | RigidTy::Coroutine(..)
+        | RigidTy::CoroutineClosure(..)
+        | RigidTy::CoroutineWitness(..)
+        | RigidTy::Dynamic(..)
+        | RigidTy::Float(_)
+        | RigidTy::FnDef(..)
+        | RigidTy::FnPtr(_)
+        | RigidTy::Foreign(_)
+        | RigidTy::Int(_)
+        | RigidTy::Never
+        | RigidTy::Pat(..)
+        | RigidTy::RawPtr(..)
+        | RigidTy::Slice(_)
+        | RigidTy::Str
+        | RigidTy::Uint(_) => {}
+    }
+}
+
+/// Insert the checks of the references in the arguments of a function that a harness replaces
+/// by its contract, see [FunctionWithContractPass::check_reference_arguments].
+struct ReferenceChecker<'a> {
+    /// The model that tells whether a pointer may be the value of a reference.
+    model: FnDef,
+    check_type: &'a CheckType,
+    fn_name: String,
+}
+
+impl ReferenceChecker<'_> {
+    /// Insert the checks of `references` before `source`.
+    fn insert_checks(
+        &self,
+        body: &mut MutableBody,
+        source: &mut SourceInstruction,
+        references: Vec<ArgReference>,
+    ) {
+        for reference in references {
+            let span = source.span(body.blocks());
+            match reference {
+                ArgReference::Reference { path, mut place, pointee_ty } => {
+                    // `&raw const *reference` keeps the metadata of an unsized pointee.
+                    place.projection.push(ProjectionElem::Deref);
+                    let ptr = body.insert_assignment(
+                        Rvalue::AddressOf(RawPtrKind::Const, place),
+                        source,
+                        InsertPosition::Before,
+                    );
+                    let model = Instance::resolve(
+                        self.model,
+                        &GenericArgs(vec![GenericArgKind::Type(pointee_ty)]),
+                    )
+                    .unwrap();
+                    let valid = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+                    body.insert_call(
+                        &model,
+                        source,
+                        InsertPosition::Before,
+                        vec![Operand::Move(Place::from(ptr))],
+                        Place::from(valid),
+                    );
+                    let msg = format!(
+                        "`{}` is replaced by its contract, so {} must be non-null, aligned and \
+                         dereferenceable",
+                        self.fn_name,
+                        path.describe()
+                    );
+                    body.insert_check(
+                        self.check_type,
+                        source,
+                        InsertPosition::Before,
+                        Some(valid),
+                        &msg,
+                    );
+                }
+                ArgReference::Variants { place, variants } => {
+                    // Check the references of the variant that the enum holds: split the block
+                    // at `source` on the discriminant, into a block for each variant with
+                    // references, which then continue where `source` is.
+                    let discr = body.insert_assignment(
+                        Rvalue::Discriminant(place),
+                        source,
+                        InsertPosition::Before,
+                    );
+                    // The switch's targets are filled in once the blocks exist.
+                    let switch = Terminator {
+                        kind: TerminatorKind::Goto { target: 0 },
+                        source_info: synthetic_source_info(span),
+                    };
+                    let (switch_bb, rest_bb) = body.split_with_terminator(source, switch);
+                    let mut targets = vec![];
+                    for (value, references) in variants {
+                        let variant_bb = body.push_raw_bb(BasicBlock {
+                            statements: vec![],
+                            terminator: Terminator {
+                                kind: TerminatorKind::Goto { target: rest_bb },
+                                source_info: synthetic_source_info(span),
+                            },
+                        });
+                        let mut variant_source = SourceInstruction::Terminator { bb: variant_bb };
+                        self.insert_checks(body, &mut variant_source, references);
+                        targets.push((value, variant_bb));
+                    }
+                    body.replace_terminator(
+                        &SourceInstruction::Terminator { bb: switch_bb },
+                        Terminator {
+                            kind: TerminatorKind::SwitchInt {
+                                discr: Operand::Move(Place::from(discr)),
+                                targets: SwitchTargets::new(targets, rest_bb),
+                            },
+                            source_info: synthetic_source_info(span),
+                        },
+                    );
+                }
             }
         }
     }

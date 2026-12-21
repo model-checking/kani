@@ -1,0 +1,18 @@
+Failed Checks: `consume` is replaced by its contract, so its reference argument `_value` must be non-null, aligned and dereferenceable
+Failed Checks: `pair_value` is replaced by its contract, so the reference `pair.value` in its arguments must be non-null, aligned and dereferenceable
+Failed Checks: `second` is replaced by its contract, so the reference `pair.1` in its arguments must be non-null, aligned and dereferenceable
+Failed Checks: `or_zero` is replaced by its contract, so the reference `value.Some.0` in its arguments must be non-null, aligned and dereferenceable
+Failed Checks: `call` is replaced by its contract, so the reference `f.0` in its arguments must be non-null, aligned and dereferenceable
+Failed Checks: `magnitude` is replaced by its contract, so the reference `value.Negative.0` in its arguments must be non-null, aligned and dereferenceable
+
+last.safety_check\
+- Status: SUCCESS\
+- Description: "`last` is replaced by its contract, so the reference `values[0]` in its arguments must be non-null, aligned and dereferenceable"
+
+last.safety_check\
+- Status: SUCCESS\
+- Description: "`last` is replaced by its contract, so the reference `values[1]` in its arguments must be non-null, aligned and dereferenceable"
+
+Failed Checks: `last` is replaced by its contract, so the reference `values[2]` in its arguments must be non-null, aligned and dereferenceable
+
+Complete - 7 successfully verified harnesses, 7 failures, 14 total.
