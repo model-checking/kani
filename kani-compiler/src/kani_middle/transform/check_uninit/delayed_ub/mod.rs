@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use crate::args::ExtraChecks;
-use crate::kani_middle::kani_functions::KaniFunction;
+use crate::kani_middle::attributes::fn_marker;
+use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic};
 use crate::kani_middle::{
     points_to::{MemLoc, PointsToGraph, run_points_to_analysis},
     reachability::CallGraph,
@@ -19,11 +20,12 @@ use crate::kani_middle::{
 use crate::kani_queries::QueryDb;
 use initial_target_visitor::{AnalysisTarget, InitialTargetVisitor};
 use instrumentation_visitor::InstrumentationVisitor;
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::{InstanceKind::Shim, ShimKind, TyCtxt};
 use rustc_mir_dataflow::JoinSemiLattice;
 use rustc_public::{
     mir::MirVisitor,
-    mir::mono::{Instance, MonoItem},
+    mir::mono::{Instance, InstanceKind, MonoItem},
+    rustc_internal,
     ty::FnDef,
 };
 use rustc_session::output::OutputType;
@@ -118,14 +120,58 @@ impl GlobalPass for DelayedUbPass {
                 global_points_to_graph.dump("points-to.dot");
             }
 
+            let mut uncovered = HashSet::new();
+            if !transformer.uninit_fn_ptr_calls.is_empty() {
+                // Points-to skips implicit drops, intrinsic fallbacks, and the calls added to
+                // contract registration helpers and automatic harnesses by MIR transformations.
+                let mut pending = Vec::new();
+                for &instance in &instances {
+                    if instance.kind == InstanceKind::Intrinsic
+                        || matches!(
+                            rustc_internal::internal(tcx, instance).def,
+                            Shim(
+                                ShimKind::AsyncDropGlue(..)
+                                    | ShimKind::AsyncDropGlueCtor(..)
+                                    | ShimKind::DropGlue(..)
+                                    | ShimKind::FutureDropPoll(..)
+                            )
+                        )
+                        || matches!(
+                            fn_marker(instance.def).as_deref(),
+                            Some("kani_register_contract" | "kani_register_loop_contract")
+                        )
+                    {
+                        pending.push(MonoItem::Fn(instance));
+                    }
+                }
+                for item in starting_items {
+                    if matches!(item, MonoItem::Fn(instance) if KaniFunction::try_from(*instance)
+                        == Ok(KaniFunction::Intrinsic(KaniIntrinsic::AutomaticHarness)))
+                    {
+                        pending.push(item.clone());
+                    }
+                }
+                while let Some(item) = pending.pop() {
+                    if uncovered.insert(item.clone()) {
+                        pending.extend(call_graph.successors(&item).cloned());
+                    }
+                }
+            }
+
             // Instrument each instance based on the final targets we found.
             for instance in instances {
+                let uncovered_calls = transformer
+                    .uninit_fn_ptr_calls
+                    .get(&instance)
+                    .filter(|_| uncovered.contains(&MonoItem::Fn(instance)))
+                    .cloned();
                 // Retrieve the body with all local instrumentation passes applied.
                 let body = transformer.body(tcx, instance);
                 // Instrument for delayed UB.
                 let target_finder = InstrumentationVisitor::new(
                     &global_points_to_graph,
                     &analysis_targets,
+                    uncovered_calls.as_ref(),
                     instance,
                     tcx,
                 );
