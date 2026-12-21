@@ -1,0 +1,2 @@
+- Description: "contract clause calls the foreign function `__rust_dealloc` through a function pointer"
+Verification failed for - dealloc_stub_leak

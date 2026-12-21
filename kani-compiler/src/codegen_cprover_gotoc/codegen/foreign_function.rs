@@ -11,9 +11,10 @@ use std::collections::HashSet;
 
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
+use crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
 use crate::kani_middle::nonnull_pointee;
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
-use cbmc::goto_program::{Expr, Location, Stmt, Symbol, Type};
+use cbmc::goto_program::{Expr, ExprValue, Location, Stmt, Symbol, Type};
 use cbmc::{InternString, InternedString};
 use lazy_static::lazy_static;
 use rustc_public::CrateDef;
@@ -95,6 +96,71 @@ impl GotocCtx<'_, '_> {
                 )
             })
         }
+    }
+
+    /// The address of the foreign function `instance`, taken to call it through a function
+    /// pointer (a `ReifyFnPointer` cast, or a function pointer in a constant).
+    ///
+    /// In a harness that evaluates contract clauses, this is the address of a wrapper that fails
+    /// if a clause evaluation calls it, and then calls the function. The clause effect check
+    /// forbids a direct call of a foreign function in a clause, since it cannot see the effects
+    /// of its code (a C function, a CBMC built-in, a function of `kani_lib.c`). A call through a
+    /// pointer, which may have the Rust ABI, is indirect: the wrapper catches it, whatever the
+    /// ABI and whichever harness creates the pointer. Direct calls do not go through it.
+    pub fn codegen_foreign_fn_pointer(&mut self, instance: Instance, loc: Location) -> Expr {
+        let target = self.codegen_func_expr(instance, loc);
+        let depth = self.symbol_table.lookup(CLAUSE_DEPTH_SYMBOL).map(|depth| depth.to_expr());
+        let (Some(depth), ExprValue::Symbol { identifier }, Type::Code { parameters, return_type }) =
+            (depth, target.value(), target.typ())
+        else {
+            // The harness evaluates no clause, or the function is variadic, which Kani does not
+            // support.
+            return target.address_of();
+        };
+        let wrapper_name: InternedString = format!("{identifier}::kani_clause_pointer").intern();
+        if !self.symbol_table.contains(wrapper_name) {
+            let (parameters, return_type) = (parameters.clone(), (**return_type).clone());
+            let params: Vec<_> = parameters
+                .iter()
+                .enumerate()
+                .map(|(idx, param)| {
+                    let name = format!("{wrapper_name}::param_{idx}");
+                    let base_name = format!("param_{idx}");
+                    let typ = param.typ().clone();
+                    let sym = Symbol::variable(&name, &base_name, typ.clone(), loc)
+                        .with_is_parameter(true);
+                    let arg = sym.to_expr();
+                    self.symbol_table.insert(sym);
+                    (typ.as_parameter(Some(name.into()), Some(base_name.into())), arg)
+                })
+                .collect();
+            let zero = Expr::int_constant(0, depth.typ().clone());
+            let check = self.codegen_assert(
+                depth.eq(zero),
+                PropertyClass::ContractClause,
+                &format!(
+                    "contract clause calls the foreign function `{}` through a function pointer",
+                    instance.trimmed_name()
+                ),
+                loc,
+            );
+            let call = target.call(params.iter().map(|(_, arg)| arg.clone()).collect());
+            let ret = if return_type.is_empty() {
+                Stmt::block(vec![call.as_stmt(loc), Stmt::ret(None, loc)], loc)
+            } else {
+                Stmt::ret(Some(call), loc)
+            };
+            let typ = Type::code(params.into_iter().map(|(param, _)| param).collect(), return_type);
+            let body = Stmt::block(vec![check, ret], loc);
+            self.symbol_table.insert(Symbol::function(
+                wrapper_name,
+                typ,
+                Some(body),
+                format!("{}::kani_clause_pointer", instance.name()),
+                loc,
+            ));
+        }
+        self.symbol_table.lookup(wrapper_name).unwrap().to_expr().address_of()
     }
 
     /// Generate a function call to a foreign function by potentially casting arguments and return value, since
