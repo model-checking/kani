@@ -12,7 +12,7 @@ fn identity(value: u8) -> u8 {
     value
 }
 
-// Check the dereferenced call argument before reporting the unsupported function-pointer call.
+// Check the dereferenced call argument of a call through a function pointer.
 #[custom_mir(dialect = "runtime", phase = "optimized")]
 #[inline(never)]
 unsafe fn indirect(f: fn(u8) -> u8, pointer: *const u8) -> u8 {
