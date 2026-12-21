@@ -161,8 +161,9 @@ impl Arbitrary for std::ascii::EscapeDefault {
 ///
 /// This model is used by the compiler to generate nondeterministic `&[T]` arguments for
 /// automatic harnesses (`kani autoharness`) when the element type qualifies; verification
-/// results hold for ALL slice lengths (functions that iterate over the slice surface any
-/// insufficient loop bound as an unwinding-assertion failure rather than passing silently).
+/// results hold for all slice lengths up to CBMC's maximum allocation size (functions that
+/// iterate over the slice surface any insufficient loop bound as an unwinding-assertion failure
+/// rather than passing silently).
 ///
 /// This model is *optional*: it requires `alloc` and thus has no `core::kani` counterpart,
 /// c.f. `KaniModel::is_optional`.
@@ -176,7 +177,8 @@ pub fn any_slice_ref_unbounded<T>() -> &'static [T] {
         // ZST slices: no storage needed, any length is fine.
         return unsafe { std::slice::from_raw_parts(std::ptr::NonNull::dangling().as_ptr(), len) };
     }
-    crate::assume(len <= (isize::MAX as usize) / elem);
+    let max_bytes = max_allocation_size().min(isize::MAX as usize);
+    crate::assume(len <= max_bytes / elem);
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
@@ -201,7 +203,8 @@ pub fn any_slice_mut_unbounded<T>() -> &'static mut [T] {
             std::slice::from_raw_parts_mut(std::ptr::NonNull::dangling().as_ptr(), len)
         };
     }
-    crate::assume(len <= (isize::MAX as usize) / elem);
+    let max_bytes = max_allocation_size().min(isize::MAX as usize);
+    crate::assume(len <= max_bytes / elem);
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
@@ -220,7 +223,7 @@ pub fn any_slice_mut_unbounded<T>() -> &'static mut [T] {
 ///
 /// This model is used by the compiler to generate nondeterministic `Vec<T>` arguments for
 /// automatic harnesses (`kani autoharness`) when the element type qualifies; verification
-/// results hold for ALL lengths. Optional: requires `alloc`.
+/// results hold for all lengths up to CBMC's maximum allocation size. Optional: requires `alloc`.
 #[kanitool::fn_marker = "AnyVecUnboundedModel"]
 #[inline(never)]
 #[doc(hidden)]
@@ -235,12 +238,30 @@ pub fn any_vec_unbounded<T>() -> Vec<T> {
             Vec::from_raw_parts(std::ptr::NonNull::dangling().as_ptr(), len, usize::MAX)
         };
     }
-    crate::assume(len <= (isize::MAX as usize) / elem);
+    let max_bytes = max_allocation_size().min(isize::MAX as usize);
+    crate::assume(len <= max_bytes / elem);
     let layout = std::alloc::Layout::array::<T>(len.max(1)).unwrap();
     let ptr = unsafe { std::alloc::alloc(layout) };
     crate::assume(!ptr.is_null());
     slice_validity_assume::<T>(ptr, len);
     unsafe { Vec::from_raw_parts(ptr as *mut T, len, len.max(1)) }
+}
+
+/// Compiler hook (c.f. `KaniHook::MaxAllocationSize`): return the backend's maximum
+/// allocation size in bytes (`__CPROVER_max_malloc_size`, i.e.,
+/// `2^(pointer_width - object_bits - 1)`). Constraining generated slice/Vec byte sizes to this
+/// domain prevents pointer offsets such as `slice::iter`'s end pointer from overflowing CBMC's
+/// pointer-offset encoding.
+#[kanitool::fn_marker = "MaxAllocationSizeHook"]
+#[inline(never)]
+#[doc(hidden)]
+fn max_allocation_size() -> usize {
+    #[cfg(not(kani))]
+    unreachable!("kani::max_allocation_size is a verification-only hook");
+    #[cfg(kani)]
+    {
+        isize::MAX as usize
+    }
 }
 
 /// Compiler hook (c.f. `KaniHook::SliceValidityAssume`): assume that every element of the
