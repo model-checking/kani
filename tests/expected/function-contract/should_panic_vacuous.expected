@@ -1,0 +1,13 @@
+Checking harness check_panics...
+VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)
+
+Checking harness pre_never...
+Vacuous harness: the precondition of the function under verification is never satisfied. No input of the harness satisfies its `requires` clauses, so the contract check checks nothing.
+VERIFICATION:- FAILED (vacuous harness: the precondition of the contract is never satisfied)
+
+Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.
+VERIFICATION:- FAILED (vacuous harness: the contract check was never reached)
+
+Verification failed for - pre_never
+Verification failed for - panics_first
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

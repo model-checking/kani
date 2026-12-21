@@ -1,0 +1,15 @@
+apply.unsupported_construct\
+- Status: FAILURE\
+- Description: "Kani could not detect at compile time that `apply` is recursive, so it cannot check the contract of `apply` by induction. A recursion that Kani does not detect at compile time, such as a call through a function pointer or a trait object created outside of `apply`, is not currently supported by Kani"
+
+apply_dyn.unsupported_construct\
+- Status: FAILURE\
+- Description: "Kani could not detect at compile time that `apply_dyn` is recursive, so it cannot check the contract of `apply_dyn` by induction. A recursion that Kani does not detect at compile time, such as a call through a function pointer or a trait object created outside of `apply_dyn`, is not currently supported by Kani"
+
+with_requires.unsupported_construct\
+- Status: FAILURE\
+- Description: "Kani could not detect at compile time that `with_requires` is recursive, so it cannot check the contract of `with_requires` by induction. A recursion that Kani does not detect at compile time, such as a call through a function pointer or a trait object created outside of `with_requires`, is not currently supported by Kani"
+
+** WARNING: A Rust construct that is not currently supported by Kani was found to be reachable.
+
+Complete - 0 successfully verified harnesses, 3 failures, 3 total.

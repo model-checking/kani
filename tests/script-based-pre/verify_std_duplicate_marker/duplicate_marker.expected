@@ -1,0 +1,3 @@
+exit status: 1
+error: `core::kani::assert` and `core::verify_duplicate::my_assert` both have the Kani marker `kanitool::fn_marker = "AssertHook"`
+note: `core::kani::assert` is defined here

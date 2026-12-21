@@ -9,6 +9,20 @@
 set -eu
 trap 'rm -f ./*.instrumented.out' EXIT
 
+# CBMC reports a satisfied cover as a FAILURE, which Kani reads as SATISFIED. A contract check
+# covers that an execution reaches the check and satisfies the precondition, so, as for Kani,
+# only the other properties decide the verdict.
+verdict() {
+    local results
+    results=$(cbmc "$1" 2>&1 | grep -E '^\[[^]]*\] .*: (SUCCESS|FAILURE)$')
+    [ -n "$results" ] || { echo "error: no CBMC results for $1"; return; }
+    if grep -vE '^\[[^]]*\.cover\.[0-9]+\]' <<< "$results" | grep -q ': FAILURE$'; then
+        echo "VERIFICATION FAILED"
+    else
+        echo "VERIFICATION SUCCESSFUL"
+    fi
+}
+
 out=$(kani contracts.rs -Z unstable-options -Z function-contracts --only-instrument \
     --no-assertion-reach-checks)
 echo "$out"
@@ -20,7 +34,7 @@ fi
 for harness in check_increment check_increment_and_reset; do
     file=$(sed -n "s/^Instrumented ${harness}: //p" <<< "$out")
     [ -f "$file" ] || { echo "error: no instrumented binary for ${harness}"; exit 1; }
-    echo "${harness}: $(cbmc "$file" 2>&1 | grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$')"
+    echo "${harness}: $(verdict "$file")"
 done
 rm -f ./*.instrumented.out
 

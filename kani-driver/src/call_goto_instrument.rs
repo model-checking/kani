@@ -199,11 +199,6 @@ impl KaniSession {
         if let Some(assigns) = harness.contract.as_ref() {
             args.push("--enforce-contract".into());
             args.push(assigns.contracted_function_name.as_str().into());
-
-            if let Some(tracker) = &assigns.recursion_tracker {
-                args.push("--nondet-static-exclude".into());
-                args.push(tracker.as_str().into());
-            }
         }
 
         args.push(file.into());
