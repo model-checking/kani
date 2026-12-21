@@ -1,7 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use kani_metadata::{CbmcSolver, HarnessMetadata};
 use regex::Regex;
 use rustc_demangle::demangle;
@@ -167,6 +167,8 @@ pub struct VerificationResult {
     pub warnings_truncated: usize,
 }
 
+const CBMC: &str = "cbmc";
+
 impl KaniSession {
     /// Verify a goto binary that's been prepared with goto-instrument
     pub fn run_cbmc(&self, file: &Path, harness: &HarnessMetadata) -> Result<VerificationResult> {
@@ -175,7 +177,7 @@ impl KaniSession {
             resolve_harness_timeout(&self.args, harness, self.autoharness_harness_timeout);
 
         // TODO get cbmc path from self
-        let mut cmd = TokioCommand::new("cbmc");
+        let mut cmd = TokioCommand::new(CBMC);
         cmd.args(args);
 
         let verification_results = if self.args.output_format() == crate::args::OutputFormat::Old {
@@ -194,6 +196,34 @@ impl KaniSession {
         };
 
         Ok(verification_results)
+    }
+
+    /// For `--only-instrument`: write to `command_file`, as JSON, the CBMC command
+    /// [`Self::run_cbmc`] would run on `file`, without `--json-ui`, and the harness timeout in
+    /// seconds (or `null`).
+    pub fn write_cbmc_command(
+        &self,
+        file: &Path,
+        command_file: &Path,
+        harness: &HarnessMetadata,
+    ) -> Result<()> {
+        let command = std::iter::once(OsString::from(CBMC))
+            .chain(self.cbmc_flags(file, harness)?)
+            .map(|arg| {
+                arg.into_string().map_err(|arg| {
+                    anyhow!(
+                        "cannot record the CBMC command for {}: {arg:?} is not valid UTF-8",
+                        harness.pretty_name
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let timeout =
+            resolve_harness_timeout(&self.args, harness, self.autoharness_harness_timeout)
+                .map(|timeout| Duration::from(timeout).as_secs());
+        let json = serde_json::json!({ "command": command, "timeout_secs": timeout });
+        std::fs::write(command_file, serde_json::to_string_pretty(&json)?)?;
+        Ok(())
     }
 
     async fn run_cbmc_piped(

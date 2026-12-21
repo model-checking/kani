@@ -69,7 +69,8 @@ kani --keep-temps file.rs
 kani --gen-c file.rs
 ```
 ```bash
-# Write each harness's instrumented goto binary (.instrumented.out) without running CBMC
+# Write each harness's instrumented goto binary (.instrumented.out) without running CBMC,
+# and the CBMC command Kani would run on it (.instrumented.cbmc.json)
 kani -Z unstable-options --only-instrument file.rs
 ```
 
