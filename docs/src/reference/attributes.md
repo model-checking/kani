@@ -214,6 +214,11 @@ At present, `<solver>` can be one of:
  - `cvc5`: [cvc5](https://github.com/cvc5/cvc5).
  - `bin="<SAT_SOLVER_BINARY>"`: A custom solver binary, `"<SAT_SOLVER_BINARY>"`, that must be in path.
 
+MiniSat and CaDiCaL are built into CBMC. The other solvers are separate programs that CBMC runs
+(`kissat`, `z3`, `bitwuzla`, `cvc5`), and they must be in your path: Kani reports an error if the
+selected solver's program is not found. Kani's release bundle includes `kissat`, but not the SMT
+solvers.
+
 ### Example
 
 Kani will use the CaDiCaL solver in the following example:
