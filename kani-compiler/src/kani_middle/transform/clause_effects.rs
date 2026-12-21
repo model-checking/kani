@@ -85,29 +85,40 @@ impl ClauseCode {
 #[derive(Debug, Clone)]
 pub struct ClauseEffectPass {
     kani_functions: HashMap<KaniFunction, FnDef>,
-    /// The symbols of the functions of the local crate, computed when needed.
-    rust_symbols: OnceCell<HashSet<String>>,
+    /// The functions of the local crate that give their symbol (`#[no_mangle]`,
+    /// `#[export_name]`), with the symbol, computed on the first run.
+    extern_fns: OnceCell<Vec<(Instance, String)>>,
 }
 
 impl ClauseEffectPass {
     pub fn new(queries: &QueryDb) -> Self {
         ClauseEffectPass {
             kani_functions: queries.kani_functions().clone(),
-            rust_symbols: OnceCell::new(),
+            extern_fns: OnceCell::new(),
         }
     }
 
-    /// The symbols of the non-generic functions of the local crate, which include the symbols
-    /// that `#[no_mangle]` and `#[export_name]` give.
-    fn rust_symbols(&self) -> &HashSet<String> {
-        self.rust_symbols.get_or_init(|| {
+    /// The non-generic functions of the local crate that give their symbol (`#[no_mangle]`,
+    /// `#[export_name]`), with that symbol. A foreign declaration that links to the symbol runs
+    /// the Rust body, also through a function pointer of any ABI.
+    fn extern_fns(&self, tcx: TyCtxt) -> &[(Instance, String)] {
+        self.extern_fns.get_or_init(|| {
             rustc_public::all_local_items()
                 .into_iter()
                 .filter(|item| matches!(item.kind(), rustc_public::ItemKind::Fn))
                 .filter_map(|item| Instance::try_from(item).ok())
-                .map(|instance| instance.mangled_name())
+                .filter(|instance| {
+                    let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+                    tcx.codegen_fn_attrs(def_id).contains_extern_indicator()
+                })
+                .map(|instance| (instance, instance.mangled_name()))
                 .collect()
         })
+    }
+
+    /// Whether a function of the local crate defines `symbol` (see [`Self::extern_fns`]).
+    fn defines_symbol(&self, symbol: &str) -> bool {
+        self.extern_fns.get().is_some_and(|fns| fns.iter().any(|(_, s)| s == symbol))
     }
 
     fn function(&self, function: impl Into<KaniFunction>) -> Instance {
@@ -136,6 +147,8 @@ impl GlobalPass for ClauseEffectPass {
         // The harnesses of a codegen unit share the body cache, and this pass runs for each of
         // them: process each body once, and keep what the next harnesses need.
         let mut modified = false;
+        let extern_fns: Vec<Instance> =
+            self.extern_fns(tcx).iter().map(|(instance, _)| *instance).collect();
 
         // 1. Find the clause regions of the bodies that this harness reaches for the first
         //    time. The check of a trivial region cannot fail: remove it.
@@ -223,7 +236,7 @@ impl GlobalPass for ClauseEffectPass {
                 indirect |= root.indirect;
             }
         }
-        let functions = clause_code(tcx, call_graph, seeds, indirect, transformer);
+        let functions = clause_code(tcx, call_graph, seeds, indirect, &extern_fns, transformer);
         debug!(functions = ?functions.iter().map(|function| function.name()).collect::<Vec<_>>(), "clause_effects");
 
         // The code of the quantifier predicates of the clause code.
@@ -644,6 +657,7 @@ fn clause_code(
     call_graph: &CallGraph,
     seeds: Vec<Instance>,
     mut indirect: bool,
+    extern_fns: &[Instance],
     transformer: &mut BodyTransformation,
 ) -> HashSet<Instance> {
     let mut functions = HashSet::new();
@@ -679,6 +693,9 @@ fn clause_code(
                 MonoItem::Fn(instance) => Some(*instance),
                 MonoItem::Static(_) | MonoItem::GlobalAsm(_) => None,
             }));
+            // A function pointer to a foreign declaration, of any ABI, runs the Rust function
+            // that defines its symbol, if any. Foreign items are not nodes of the call graph.
+            queue.extend(extern_fns.iter().copied());
         } else {
             break;
         }
@@ -1128,7 +1145,7 @@ impl ClauseEffectPass {
                     let symbol = instance.mangled_name();
                     let kind = if instance.def.krate().name == "alloc" {
                         short
-                    } else if self.rust_symbols().contains(&symbol) {
+                    } else if self.defines_symbol(&symbol) {
                         ""
                     } else {
                         symbol.as_str()
