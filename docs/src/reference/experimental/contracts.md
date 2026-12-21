@@ -156,6 +156,9 @@ To rewrite a clause that Kani rejects:
 - Do not call foreign functions in a clause.
   Write the property in Rust instead.
 
+The values that `old` saves are never dropped, since the program does not have them.
+With `--cbmc-args --memory-leak-check`, a saved value that owns heap memory is reported as never freed.
+
 See the [developer documentation](../../contract-clause-effects.md) for how the check works and what it assumes.
 
 ## Recursive functions

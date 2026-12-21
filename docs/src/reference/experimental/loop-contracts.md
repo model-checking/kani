@@ -640,6 +640,7 @@ Kani rejects at compile time a `return`, a `?` or a `break` or `continue` that l
 This also holds for an exit that a macro produces.
 
 An expression of `on_entry`, `prev` or `loop_decreases` must not move a value out of a variable of the program, or assign to such a variable: Kani type-checks it as the body of an `Fn` closure, so the compiler rejects it.
+A target of `loop_modifies` must not move a value out of a variable of the program either: Kani type-checks it as the body of an `FnMut` closure.
 For example, `on_entry({ core::mem::forget(d); 0 })` would remove the drop of `d` when the loop ends.
 The values that `on_entry` and `prev` save are never dropped, since the program does not have them.
 Write the expression without them, for example with `is_some_and` or `matches!`, or move the logic into a helper function that returns a `bool`.
