@@ -1,0 +1,2 @@
+error: a contract clause must not exit early with `return`, `?`, `break` or `continue`
+nested_bracket.rs:13:9

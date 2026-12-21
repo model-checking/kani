@@ -466,7 +466,15 @@ fn region_from(
             continue;
         }
         blocks.push(bb);
-        if bb == enter || matches!(body.blocks[bb].terminator.kind, TerminatorKind::Return) {
+        // A `Return`, the block that starts this evaluation, or the start of another evaluation
+        // of the same body: the code that the evaluation reaches before its end cannot start
+        // another bracket of the contract macros, so the evaluation was left (e.g. by a `break`
+        // to an outer loop, after which a loop contract evaluates its expressions). Nested
+        // evaluations through calls are in other bodies.
+        if bb == enter
+            || matches!(body.blocks[bb].terminator.kind, TerminatorKind::Return)
+            || starts_evaluation(&body.blocks[bb], locals)
+        {
             exit.get_or_insert(bb);
         }
         // `guard.done = true` follows the end of the evaluation. It ends the region also when the
@@ -501,6 +509,13 @@ fn region_from(
     }
     blocks.sort();
     Region { enter, exit, guarded: guard.is_some(), blocks, checks }
+}
+
+/// Whether the terminator of `block` starts a clause evaluation.
+fn starts_evaluation(block: &BasicBlock, locals: &[LocalDecl]) -> bool {
+    matches!(&block.terminator.kind, TerminatorKind::Call { func, .. }
+        if matches!(callee(func, locals), Callee::Direct(instance)
+            if is_enter_guard(instance) || is_kani(instance, KaniModel::EnterContractClause)))
 }
 
 /// Whether the terminator of `block` calls `enter_contract_clause` or `exit_contract_clause`.
