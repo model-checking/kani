@@ -115,6 +115,7 @@ It runs after the passes that add instrumentation, so that their code is checked
    - `clause_write` before every write through a pointer, every intrinsic that writes memory, and, in a region, every write to a local that may exist before the region starts;
    - `clause_dealloc` before every deallocation;
    - `clause_forbid` before inline assembly, calls to foreign functions, except the allocator functions and `memcmp`, `bcmp`, `strlen` and `memchr`, and calls through a function pointer with a foreign ABI, which may point to a foreign function. A foreign function is classified by the symbol that it links to, not by its Rust name, which `#[link_name]` can change, and a symbol that a Rust function of the crate defines is never allowed: the call runs that body, which the pass does not see from the call. A function pointer to a foreign declaration of the Rust ABI, such as the hooks of `getrandom` or `critical-section`, runs the Rust body that defines its symbol: so when the clause code makes an indirect call, the Rust functions of the crate that give their symbol (`#[no_mangle]`, `#[export_name]`) are clause code too.
+   - Codegen also wraps every foreign function that the code takes as a function pointer, with a cast or in a constant (`codegen_foreign_fn_pointer`): the wrapper fails if a clause evaluation calls it. A foreign declaration of any ABI may link to a CBMC built-in (`memset`, `posix_memalign`) or to a function of `kani_lib.c` (`__rust_dealloc`), whose code the pass cannot instrument, and a call through a pointer of the Rust ABI escapes both the check of direct calls and the rule for foreign ABIs. Direct calls do not go through the wrapper. The rule for foreign ABIs stays, since C code may give a pointer to a C function that no wrapper covers. The wrapper is conservative: it also fails for a foreign declaration whose symbol a Rust function of the crate defines, although that body is clause code.
 
    A write to a local of a function of the clause code needs no check: such a function was called by the evaluation, so its frame is newer than the evaluation.
    All these calls do nothing outside of an evaluation, and codegen guards them with the depth.
@@ -151,7 +152,8 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
   Their writes are not effects of the program.
 - The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
   Each match is exhaustive, so a new variant does not compile until it is classified.
-- The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory. A symbol that a Rust function of another crate defines with `#[no_mangle]` is not detected.
+- The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+- The Rust functions of the local crate that give their symbol. **Known limit:** a symbol that a Rust function of another crate defines with `#[no_mangle]` or `#[export_name]` is not detected, neither for a direct call of an allowlisted foreign function that links to it, nor for a call through a pointer to a foreign declaration of the Rust ABI that links to it. That body runs uninstrumented.
 - The call graph of reachability.
   A function that a clause reaches but that the call graph misses is not instrumented.
   The pass adds every indirect call target as soon as the clause code makes one indirect call.
@@ -160,6 +162,8 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
 - The shape of the code that the contract macros generate, which the pass and the loop contract pass match.
   The loop contract pass does not move the locals of a bracket to the loop head, and the pass treats the saved values, which only the macros write, as part of the evaluation.
 - That a move out of a variable of the program in a loop contract expression is rejected by the borrow checker (see the brackets above). A zero-sized value whose type has a destructor is the reason this check is not in MIR: its moves leave no trace there.
+- That the brackets without a guard come from the contract macros, whose expressions are all type-checked in closures. **Known limit:** for brackets written by hand with `kani::internal` (`#[doc(hidden)]`), the MIR check misses an exit into code that never returns, such as an infinite loop: the region reaches neither a `Return` nor another evaluation.
+- That a pointer of the Rust ABI to C code comes from Rust code, which wraps it. A pointer to C code that C code gives and that Rust transmutes to the Rust ABI, which is undefined behavior, is not caught.
 
 ## Updating Kani
 
