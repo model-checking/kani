@@ -57,7 +57,9 @@ jobs:
 
             Before merging, review the `CHANGELOG.md` section: it lists the PRs merged since the last release, without the routine ones (toolchain upgrades, cargo updates, dependabot and Charon bumps).
 
-            After merging, follow the remaining steps in [RELEASE.md](https://github.com/${{ github.repository }}/blob/main/RELEASE.md): push the `kani-${{ env.version }}` tag, review and publish the draft release, and `cargo publish` the `kani-verifier` crate.
+            PRs opened by workflows don't start CI by themselves. If no checks run, close and reopen this PR.
+
+            After merging, follow the remaining steps in [RELEASE.md](https://github.com/${{ github.repository }}/blob/main/RELEASE.md): push the `kani-${{ env.version }}` tag, then review and publish the draft release. Publishing it starts the `Publish crate` workflow, which publishes `kani-verifier` to crates.io.
 
       # PRs opened with the default `GITHUB_TOKEN` don't trigger CI. Start the required checks on
       # the PR branch. If this fails, close and reopen the PR.

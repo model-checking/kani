@@ -16,7 +16,7 @@ The releases planned around the move to Rust stable releases:
 
 | Kani | Release PR opens | Rust toolchain |
 |---|---|---|
-| 0.69.0 | late December 2026, once `main` is on the 1.102 beta | a dated beta of Rust 1.102 |
+| 0.69.0 | 2026-12-22 (#5398) | `beta-2026-12-22`, the first 1.102 beta |
 | 0.70.0 | 2027-01-01 | a dated beta of Rust 1.102 |
 | 0.71.0 | 2027-01-15 | a dated beta of Rust 1.102 |
 | 0.72.0 | 2027-02-01 | a dated beta of Rust 1.102 |
@@ -41,16 +41,15 @@ pinned exactly**, for example `channel = "1.102.0"`:
   with `RUSTC_BOOTSTRAP=1`, which enables them on a stable compiler. Kani sets it itself; you don't
   need to set it.
 
-Until then, Kani uses nightlies, and from late December 2026 the dated betas of Rust 1.102
-(`beta-YYYY-MM-DD`).
+Until then, Kani uses the dated betas of Rust 1.102 (`beta-YYYY-MM-DD`), since 2026-12-22.
 
 ## How quickly Kani follows a new Rust release
 
 Rust releases a new stable version every 6 weeks, and sometimes a patch release in between.
 
 1. Kani prepares each release ahead of time, on a `rust-next` branch that follows Rust nightlies
-   and then the release's beta. (Rust 1.102.0 is the exception: `main` itself is on the 1.102 beta
-   and moves to 1.102.0 directly. `rust-next` supplies the `.0` upgrades from 1.103.0 on.)
+   and then the release's beta (planned in #5354). Rust 1.102.0 is the exception: `main` itself is
+   on the 1.102 beta and moves to 1.102.0 directly.
 2. Kani's `main` branch moves to a new stable release, or a patch release, **within 4 days** of its
    release.
 3. The **next Kani release** on the 1st or 15th ships it. So a Kani release supports a new Rust
@@ -77,9 +76,9 @@ Everything is automated except the maintainer's review, the tag push and the pub
    version to X.Y.Z" from the `release-X.Y.Z` branch. It bumps the version of every Kani crate,
    updates `Cargo.lock`, and adds a `## [X.Y.Z]` section to `CHANGELOG.md` that lists the PRs merged
    since the last release, without the routine ones (toolchain upgrades, cargo updates, dependabot
-   and Charon bumps). PRs opened by workflows don't start CI by themselves, so the workflow starts
-   it with `scripts/ci/start_pr_checks.sh`: the required checks, and the `Release Bundle` workflow,
-   which builds and tests the bundles for all four hosts.
+   and Charon bumps). PRs opened by workflows don't start CI by themselves, so a maintainer closes
+   and reopens the PR to start it. (#5357 will start it automatically.) CI includes the
+   `Release Bundle` workflow, which builds and tests the bundles for all four hosts.
 2. **Review (maintainer).** Check the `CHANGELOG.md` section: highlight breaking changes and drop
    entries that don't matter to users. Then merge the PR.
 3. **Tag (maintainer).** Push the `kani-X.Y.Z` tag on the merge commit:
@@ -102,20 +101,18 @@ Everything is automated except the maintainer's review, the tag push and the pub
 
 Toolchain upgrades are automated too. Each one opens a PR that a maintainer reviews and merges:
 
-- until Rust 1.102.0, the daily `Attempt toolchain update` workflow moves `main` to the next nightly
-  up to the last one before the 1.102 branch, then to each dated 1.102 beta;
-- the `Rust stable upgrade` workflow checks for new stable and patch releases every 3 hours, and
-  opens "Upgrade toolchain to Rust 1.N.P";
-- the `rust-next-upgrade` job moves the `rust-next` branch forward every day;
-- the weekly `Attempt Charon update` job (Charon is used by the LLBC backend and follows Rust
-  nightly) updates `main` while `main` is on a nightly, and `rust-next` once `main` is on a beta or
-  a stable release. Charon upgrades then reach `main` with each stable upgrade from `rust-next`.
+- until Rust 1.102.0, the daily `Attempt toolchain update` workflow moves `main` to each new dated
+  1.102 beta;
+- from Rust 1.102.0 on, a workflow will open "Upgrade toolchain to Rust 1.N.P" for each new stable
+  and patch release (planned in #5355), and a daily job will move the `rust-next` branch forward
+  (planned in #5354);
+- the weekly `Attempt Charon update` job updates Charon, which the LLBC backend uses.
 
 ## If something fails
 
-- **A bot PR has no checks.** The release PR and the toolchain, cargo, CBMC, Charon and Z3 update
-  PRs start their CI with `scripts/ci/start_pr_checks.sh`. If that step failed, run
-  `scripts/ci/start_pr_checks.sh <branch> <PR number>` yourself, or close and reopen the PR.
+- **A bot PR has no checks.** PRs opened by workflows, such as the release PR and the toolchain,
+  cargo, CBMC, Charon and Z3 update PRs, don't start CI by themselves. Close and reopen the PR to
+  start it. (#5357 will start it automatically.)
 - **No release PR was opened.** Check the `Release PR` workflow run. It skips the PR if the
   `release-X.Y.Z` branch already exists. You can also run the workflow by hand, with an explicit
   `version`.
