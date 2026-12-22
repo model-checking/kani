@@ -9,15 +9,19 @@
 //!
 //! The check is syntactic. It does not look into nested closures, `async` blocks, `const`
 //! blocks and items, whose `return` and `?` belong to them. It looks into the arguments of a
-//! macro call that parse as expressions, and otherwise scans the tokens of the call for `return`
-//! and `?`. The run-time check of the clause guard (see `ContractClauseGuard` in `kani_core`)
-//! catches an early exit that the macro hides from this check.
+//! macro call that parse as expressions, with the syntax of `matches!` (an expression and a
+//! pattern with a guard) or with the syntax of `vec![value; count]`. It leaves the arguments of
+//! other macro calls, which it cannot parse, to the checks after macro expansion: the run-time
+//! check of the clause guard (see `ContractClauseGuard` in `kani_core`) for function contracts,
+//! and `ClauseEffectPass` for loop contracts. These also catch an early exit that a macro
+//! produces.
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::Span;
+use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, Lifetime, Macro, Token};
+use syn::{Expr, Lifetime, Macro, Pat, Token};
 
 /// The first expression in `expr` that leaves the clause `clause`, if any.
 pub fn early_exit_error(expr: &Expr, clause: &str) -> Option<EarlyExit> {
@@ -115,22 +119,30 @@ impl ExitFinder<'_> {
         body(self);
         self.targets.pop();
     }
+}
 
-    /// The tokens of a macro call that does not parse as expressions: reject `return` and `?`.
-    fn scan_tokens(&mut self, tokens: TokenStream) {
-        for token in tokens {
-            match token {
-                TokenTree::Ident(ident) if ident == "return" && !self.in_closure() => {
-                    self.report(ident.span(), "`return`")
-                }
-                TokenTree::Punct(punct) if punct.as_char() == '?' => {
-                    self.report(punct.span(), "the `?` operator")
-                }
-                TokenTree::Group(group) => self.scan_tokens(group.stream()),
-                _ => {}
-            }
-        }
+/// The expressions in the arguments of a macro with the syntax of `matches!` or `assert_matches!`:
+/// an expression, a pattern with an optional guard, and optional expressions, such as the message
+/// of `assert_matches!`.
+fn parse_pattern_args(input: ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut exprs = vec![input.parse::<Expr>()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        exprs.push(input.parse()?);
     }
+    while input.parse::<Option<Token![,]>>()?.is_some() && !input.is_empty() {
+        exprs.push(input.parse()?);
+    }
+    if input.is_empty() { Ok(exprs) } else { Err(input.error("unexpected tokens")) }
+}
+
+/// The expressions in the arguments of a macro with the syntax of `vec![value; count]`.
+fn parse_repeat_args(input: ParseStream) -> syn::Result<Vec<Expr>> {
+    let value = input.parse::<Expr>()?;
+    input.parse::<Token![;]>()?;
+    let count = input.parse::<Expr>()?;
+    if input.is_empty() { Ok(vec![value, count]) } else { Err(input.error("unexpected tokens")) }
 }
 
 impl<'ast> Visit<'ast> for ExitFinder<'_> {
@@ -194,10 +206,17 @@ impl<'ast> Visit<'ast> for ExitFinder<'_> {
     fn visit_expr_const(&mut self, _: &'ast syn::ExprConst) {}
     fn visit_item(&mut self, _: &'ast syn::Item) {}
 
+    // The arguments of a macro call that it cannot parse are left to the checks after macro
+    // expansion (see the module documentation): a scan of their tokens cannot tell a `return` or
+    // a `?` in a closure from one that leaves the clause.
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        match mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
-            Ok(args) => args.iter().for_each(|arg| self.visit_expr(arg)),
-            Err(_) => self.scan_tokens(mac.tokens.clone()),
+        let args = mac
+            .parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+            .map(|args| args.into_iter().collect())
+            .or_else(|_| mac.parse_body_with(parse_pattern_args))
+            .or_else(|_| mac.parse_body_with(parse_repeat_args));
+        if let Ok(args) = args {
+            args.iter().for_each(|arg| self.visit_expr(arg));
         }
     }
 }
@@ -231,12 +250,21 @@ mod tests {
         })));
         assert!(rejects(parse_quote!(assert_eq!(f(x)?, 1))));
         assert!(rejects(parse_quote!(matches!(f(x)?, Some(_)))));
+        assert!(rejects(parse_quote!(matches!(Some(x), Some(v) if helper(v)? > 0))));
+        assert!(rejects(parse_quote!(matches!(Some(x), Some(v) if { return true; }))));
+        assert!(rejects(parse_quote!(assert_matches!(x, Some(_), "{}", f(x)?))));
+        assert!(rejects(parse_quote!(vec![f(x)?; 2].is_empty())));
     }
 
     #[test]
     fn accepts_inner_jumps_and_closures() {
         assert!(!rejects(parse_quote!(helper(x).is_some_and(|v| v > 0))));
         assert!(!rejects(parse_quote!(matches!(helper(x), Some(v) if v > 0))));
+        assert!(!rejects(parse_quote!(matches!(Some(1u8), Some(v) if (|| { return v > 0; })()))));
+        assert!(!rejects(parse_quote!(matches!(x, Some(v) if (|| -> Option<u8> {
+            Some(helper(v)?)
+        })()
+        .is_some()))));
         assert!(!rejects(parse_quote!(v.iter().all(|x| {
             if *x == 0 {
                 return false;

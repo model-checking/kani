@@ -49,7 +49,8 @@ The loop invariant is evaluated in a closure, which ends with the check. `run_lo
 The macros also reject at compile time a `return`, a `?` or a `break` or `continue` that leaves a clause (`library/kani_macros/src/sysroot/early_exit.rs`).
 Such an exit would skip the end of the evaluation ([#5364](https://github.com/model-checking/kani/issues/5364)).
 The check is syntactic, so it cannot see an exit that a user macro produces.
-For a macro call, it parses the arguments as expressions, or else looks for `return` and `?` in the tokens.
+For a macro call, it parses the arguments as expressions, with the syntax of `matches!` (an expression and a pattern with a guard), or with the syntax of `vec![value; count]`.
+It leaves the arguments of other macro calls to the backstops, since a scan of their tokens cannot tell a `return` or a `?` in a closure from one that leaves the clause.
 There are two backstops:
 
 - For function contracts, the guard: dropping it before the clause produced its value fails verification.
