@@ -1,0 +1,6 @@
+- Description: "contract clause calls the foreign function `posix_memalign` through a function pointer"
+- Description: "contract clause calls the foreign function `memset` through a function pointer"
+- Description: "contract clause calls the foreign function `__rust_dealloc` through a function pointer"
+Verification failed for - memalign_stub
+Verification failed for - memset_stub
+Verification failed for - dealloc_contract

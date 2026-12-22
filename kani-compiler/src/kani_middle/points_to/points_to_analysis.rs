@@ -125,7 +125,7 @@ impl<'a, 'tcx> PointsToAnalysis<'a, 'tcx> {
         // preceding to it, which means every possible execution is taken into account.
         let mut results = PointsToGraph::empty();
         for (idx, bb) in body.basic_blocks.iter().enumerate() {
-            if let TerminatorKind::Return = bb.terminator().kind {
+            if let TerminatorKind::Return = bb.terminator.kind {
                 // Switch the cursor to the end of the block ending with `Return`.
                 cursor.seek_to_block_end(idx.into());
                 // Retrieve the dataflow state and join into the results graph.
@@ -196,6 +196,7 @@ impl<'tcx> Analysis<'tcx> for PointsToAnalysis<'_, 'tcx> {
             | StatementKind::SetDiscriminant { .. }
             | StatementKind::StorageLive(..)
             | StatementKind::StorageDead(..)
+            | StatementKind::StorageAlloc(..)
             | StatementKind::PlaceMention(..)
             | StatementKind::AscribeUserType(..)
             | StatementKind::Coverage(..)
@@ -518,8 +519,11 @@ impl<'tcx> PointsToAnalysis<'_, 'tcx> {
         }
 
         // A missing link is the connections between the arguments in the caller and parameters in
-        // the callee, add it to the graph.
-        if self.tcx.is_closure_like(instance.def.def_id()) {
+        // the callee, add it to the graph. A coroutine is closure-like, but its body takes its
+        // arguments one by one, like a function's (the `next` of a `gen` block passes only the
+        // coroutine), so it is connected as a regular call.
+        let def_id = instance.def.def_id();
+        if self.tcx.is_closure_like(def_id) && !self.tcx.is_coroutine(def_id) {
             // This means we encountered a closure call.
             // Sanity check. The first argument is the closure itself and the second argument is the tupled arguments from the caller.
             assert!(args.len() == 2);

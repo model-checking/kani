@@ -1,3 +1,5 @@
+warning: the `kani::recursion` attribute is deprecated and has no effect: Kani now detects recursion when it checks a function contract
+
 panic\
 - Status: FAILURE\
 - Description: "internal error: entered unreachable code: fail on two"

@@ -33,6 +33,14 @@ jobs:
       - name: Execute Kani regression
         run: ./scripts/kani-regression.sh
 
+      # Run `kani verify-std` from a plain shell, as users and verify-rust-std do. The regression suite
+      # runs under `cargo run`, which sets `RUSTC_BOOTSTRAP=1` from `.cargo/config.toml`, so it cannot
+      # catch a cargo command that Kani runs without `RUSTC_BOOTSTRAP=1`. A stable toolchain rejects
+      # such a command. This reuses the build of the regression step, on one OS only.
+      - name: Run kani verify-std from a plain shell
+        if: ${{ matrix.os == 'ubuntu-24.04' }}
+        run: ./scripts/check-verify-std-plain-shell.sh
+
   benchcomp-tests:
     runs-on: ubuntu-24.04
     permissions:

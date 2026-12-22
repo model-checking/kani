@@ -13,6 +13,8 @@ use rustc_public::{
 };
 use rustc_public_bridge::IndexedVal;
 
+use crate::kani_middle::abi::primitive_size;
+
 /// What the bytes of a [DataBytes] chunk hold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum ByteKind {
@@ -235,7 +237,7 @@ fn data_bytes_for_ty(
         FieldsShape::Primitive if layout.size.bytes() == 0 => Ok(vec![]),
         FieldsShape::Primitive => Ok(vec![match layout.value_repr {
             ValueRepr::Scalar(Scalar::Initialized { value, .. }) => {
-                DataBytes::data(current_offset, value.size(machine_info))
+                DataBytes::data(current_offset, primitive_size(value, machine_info))
             }
             _ => unreachable!("FieldsShape::Primitive with a different ABI than ValueRepr::Scalar"),
         }]),
@@ -294,7 +296,7 @@ fn data_bytes_for_ty(
                                     ValueRepr::Scalar(Scalar::Initialized { value, .. }) => {
                                         Ok(vec![DataBytes::data(
                                             current_offset,
-                                            value.size(machine_info),
+                                            primitive_size(value, machine_info),
                                         )])
                                     }
                                     _ => Err(LayoutComputationError::EnumWithNicheEncoding(ty)),
@@ -303,7 +305,7 @@ fn data_bytes_for_ty(
                                     // Retrieve data bytes for the tag.
                                     let tag_size = match tag {
                                         Scalar::Initialized { value, .. } => {
-                                            value.size(machine_info)
+                                            primitive_size(value, machine_info)
                                         }
                                         Scalar::Union { .. } => {
                                             unreachable!("Enum tag should not be a union.")
@@ -421,7 +423,7 @@ fn data_bytes_for_ty(
                 RigidTy::RawPtr(_, _) | RigidTy::Ref(_, _, _) => Ok(match layout.value_repr {
                     ValueRepr::Scalar(Scalar::Initialized { value, .. }) => {
                         // Thin pointer, ABI is a single scalar.
-                        vec![DataBytes::data(current_offset, value.size(machine_info))]
+                        vec![DataBytes::data(current_offset, primitive_size(value, machine_info))]
                     }
                     ValueRepr::ScalarPair {
                         a: Scalar::Initialized { value: value_first, .. },
@@ -437,11 +439,11 @@ fn data_bytes_for_ty(
                         vec![
                             DataBytes::data(
                                 current_offset + offsets[0].bytes(),
-                                value_first.size(machine_info),
+                                primitive_size(value_first, machine_info),
                             ),
                             DataBytes::data(
                                 current_offset + offsets[1].bytes(),
-                                value_second.size(machine_info),
+                                primitive_size(value_second, machine_info),
                             ),
                         ]
                     }

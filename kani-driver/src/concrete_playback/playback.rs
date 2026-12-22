@@ -85,6 +85,8 @@ fn build_test(install: &InstallType, args: &KaniPlaybackArgs) -> Result<PathBuf>
 
     let mut cmd = Command::new(install.kani_compiler()?);
     cmd.pass_rustc_args(&rustc_args, PassTo::OnlyLocalCrate);
+    // This is only required for stable but is a no-op for nightly channels
+    cmd.env("RUSTC_BOOTSTRAP", "1");
 
     session::run_terminal(&args.playback.common_opts, cmd)?;
 

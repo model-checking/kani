@@ -134,8 +134,13 @@ fn build_kani_lib(
         // https://github.com/model-checking/kani/issues/1740
         "--config",
         "profile.dev.debug-assertions=false",
+        // `nightly_diagnostics` makes `proc-macro2-diagnostics` (used by `kani_macros`) report
+        // errors through `proc_macro::Diagnostic`. Its build script only sets it on a nightly
+        // channel. Without it, on a stable toolchain, the macros expand errors to
+        // `::core::compile_error!`, which drops their notes and does not resolve in a Rust 2015
+        // crate. `RUSTC_BOOTSTRAP` allows the feature it needs.
         "--config",
-        "host.rustflags=[\"--cfg=kani\", \"--cfg=kani_sysroot\"]",
+        "host.rustflags=[\"--cfg=kani\", \"--cfg=kani_sysroot\", \"--cfg=nightly_diagnostics\"]",
         "--target",
         target,
         "--message-format",

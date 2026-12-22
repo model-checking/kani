@@ -1,0 +1,3 @@
+error: the `?` operator cannot be used in a `requires` clause
+question_mark.rs:14:42
+help: a contract clause must evaluate to a value. For a fallible helper, write e.g. `matches!(helper(x), Some(v) if v > 0)` or `helper(x).is_some_and(|v| v > 0)`

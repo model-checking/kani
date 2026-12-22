@@ -1,0 +1,20 @@
+h::<B>::{closure#1}.assertion\
+- Status: FAILURE\
+- Description: "|_| *p == 1"
+
+h::<B>.safety_check\
+- Status: FAILURE\
+- Description: "`h::<B>` is not the instance of `h` whose `modifies` clause Kani enforces in this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
+
+f::<B>.safety_check\
+- Status: FAILURE\
+- Description: "`f::<B>` is not the instance of `f` whose `modifies` clause Kani enforces in this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
+
+f::<B>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE\
+- Description: "Check that *var_7 is assignable"
+
+Verification failed for - extern_post
+Verification failed for - extern_alias
+Verification failed for - only_b
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

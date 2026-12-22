@@ -1,0 +1,10 @@
+error: the `?` operator cannot be used in an `old` expression
+every_clause.rs:13:40
+error: `return` cannot be used in a `modifies` clause
+every_clause.rs:18:37
+error: the `?` operator cannot be used in a `panics_if` clause
+every_clause.rs:21:43
+error: a `continue` that leaves the clause cannot be used in a `panics_only_if` clause
+every_clause.rs:26:26
+error: the `?` operator cannot be used in a `ensures` clause
+every_clause.rs:31:37

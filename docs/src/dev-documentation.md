@@ -13,9 +13,12 @@ developers (including external contributors):
  2. [Useful command-line instructions for Kani/CBMC/Git](./cheat-sheets.md).
  3. [Development setup recommendations for working with `cbmc`](./cbmc-hacks.md).
  4. [Development setup recommendations for working with `rustc`](./rustc-hacks.md).
- 5. [Guide for testing in Kani](./testing.md).
- 6. [Transition to StableMIR](./stable-mir.md).
- 7. [Profiling Kani's performance](./profiling.md)
+ 5. [Transition to StableMIR](./stable-mir.md).
+ 6. [Demonic non-determinism in CBMC and Kani](./demonic-nondet.md).
+ 7. [Guide for testing in Kani](./testing.md).
+ 8. [Performance comparisons for Kani](./performance-comparisons.md).
+ 9. [Profiling Kani's performance](./profiling.md).
+ 10. [The contract clause effect check](./contract-clause-effects.md).
 
 > **NOTE**: The developer documentation is intended for Kani developers and not
 users. At present, the project is under heavy development and some items

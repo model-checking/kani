@@ -21,6 +21,7 @@ use crate::codegen_cprover_gotoc::overrides::{
     GotocHooks, QUANTIFIER_SAFETY_CHECK_ERROR, fn_hooks, has_quantifier_safety_check,
 };
 use crate::codegen_cprover_gotoc::utils::full_crate_name;
+use crate::kani_middle::kani_functions::KaniFunction;
 use crate::kani_middle::transform::BodyTransformation;
 use crate::kani_queries::QueryDb;
 use cbmc::goto_program::{
@@ -38,7 +39,7 @@ use rustc_middle::ty::layout::{
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_public::mir::Body;
 use rustc_public::mir::mono::Instance;
-use rustc_public::ty::{Allocation, PolyFnSig};
+use rustc_public::ty::{Allocation, FnDef, PolyFnSig};
 use rustc_span::Span;
 use rustc_span::respan;
 use rustc_span::span_bug;
@@ -108,6 +109,13 @@ pub struct GotocCtx<'tcx, 'r> {
     pub quantifier_spans: HashMap<InternedString, Span>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
+    /// The foreign functions that the harness takes as function pointers, by symbol, with their
+    /// name, their address and the location where the harness first takes it (see
+    /// `codegen_foreign_fn_pointer`).
+    pub clause_foreign_fn_ptrs: Vec<(InternedString, String, Expr, Location)>,
+    /// The instance of the function under contract verification whose `modifies` clause the
+    /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
+    pub enforced_contract_instance: Option<Instance>,
 }
 
 /// Constructor
@@ -117,8 +125,9 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         queries: QueryDb,
         machine_model: &MachineModel,
         transformer: &'r mut BodyTransformation,
+        kani_functions: &HashMap<KaniFunction, FnDef>,
     ) -> GotocCtx<'tcx, 'r> {
-        let fhks = fn_hooks();
+        let fhks = fn_hooks(kani_functions);
         let symbol_table = SymbolTable::new(machine_model.clone());
         let emit_vtable_restrictions = queries.args().emit_vtable_restrictions;
         GotocCtx {
@@ -142,6 +151,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
+            clause_foreign_fn_ptrs: vec![],
+            enforced_contract_instance: None,
         }
     }
 

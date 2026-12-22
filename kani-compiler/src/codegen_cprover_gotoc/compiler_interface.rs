@@ -12,8 +12,11 @@ use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
+use crate::kani_middle::kani_functions::KaniFunction;
 use crate::kani_middle::provide;
-use crate::kani_middle::reachability::{collect_reachable_items, filter_crate_items};
+use crate::kani_middle::reachability::{
+    CallGraph, Reach, collect_reachable_items, filter_crate_items,
+};
 use crate::kani_middle::target::required_target_features;
 use crate::kani_middle::transform::{BodyTransformation, GlobalPasses};
 use crate::kani_queries::QUERY_DB;
@@ -31,24 +34,25 @@ use rustc_codegen_ssa::back::link::link_binary;
 use rustc_codegen_ssa::traits::CodegenBackend;
 use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
 use rustc_data_structures::fx::FxHashMap;
-use rustc_data_structures::unord::{UnordMap, UnordSet};
+use rustc_data_structures::unord::UnordSet;
 use rustc_hir::def_id::{DefId as InternalDefId, LOCAL_CRATE};
 use rustc_metadata::EncodedMetadata;
-use rustc_middle::dep_graph::{WorkProduct, WorkProductId};
+use rustc_middle::dep_graph::IncrCompSession;
 use rustc_middle::ty::TyCtxt;
 use rustc_middle::util::Providers;
 use rustc_public::CrateDef;
-use rustc_public::mir::mono::{Instance, MonoItem};
+use rustc_public::mir::mono::{Instance, InstanceKind, MonoItem};
 use rustc_public::rustc_internal;
 use rustc_public::ty::FnDef;
-use rustc_session::config::{OutputFilenames, OutputType};
+use rustc_session::config::OutputFilenames;
+use rustc_session::output::OutputType;
 use rustc_session::output::out_filename;
-use rustc_session::{EarlySession, IncrCompSession, Session};
+use rustc_session::{CodegenBackendInit, EarlySession, Session};
 use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
 use std::cmp::min;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::fs::File;
 use std::io::BufWriter;
@@ -87,6 +91,7 @@ impl GotocCodegenBackend {
         check_contract: Option<InternalDefId>,
         mut global_passes: GlobalPasses,
         transformer: &mut BodyTransformation,
+        kani_functions: &HashMap<KaniFunction, FnDef>,
         thread_pool: &ThreadPool,
     ) -> (MinimalGotocCtx, Vec<MonoItem>, Option<AssignsContract>) {
         // This runs reachability analysis before global passes are applied.
@@ -100,6 +105,11 @@ impl GotocCodegenBackend {
             || collect_reachable_items(tcx, transformer, starting_items),
             "codegen reachability analysis",
         );
+
+        // The instance of the function under contract verification whose check the harness
+        // runs (see `check_contract_instance`).
+        let checked_instance = check_contract
+            .and_then(|def_id| check_contract_instance(tcx, starting_items, &call_graph, def_id));
 
         // Retrieve all instances from the currently codegened items.
         let instances = items
@@ -134,8 +144,10 @@ impl GotocCodegenBackend {
 
         // Follow rustc naming convention (cx is abbrev for context).
         // https://rustc-dev-guide.rust-lang.org/conventions.html#naming-conventions
-        let mut gcx =
-            QUERY_DB.with(|db| GotocCtx::new(tcx, db.borrow().clone(), machine_model, transformer));
+        let mut gcx = QUERY_DB.with(|db| {
+            GotocCtx::new(tcx, db.borrow().clone(), machine_model, transformer, kani_functions)
+        });
+        gcx.enforced_contract_instance = checked_instance;
         check_reachable_items(gcx.tcx, &gcx.queries, &items);
 
         let contract_info = with_timer(
@@ -188,7 +200,7 @@ impl GotocCodegenBackend {
                     }
                 }
 
-                check_contract.map(|check_id| gcx.handle_check_contract(check_id, &items))
+                checked_instance.map(|instance| gcx.handle_check_contract(instance))
             },
             "codegen",
         );
@@ -207,6 +219,10 @@ impl GotocCodegenBackend {
         } else {
             None
         };
+
+        // Post-pass: define the check of the calls through function pointers in clause code, now
+        // that every foreign function that the harness takes as a pointer is known.
+        gcx.define_clause_fn_ptr_check();
 
         // Post-pass: inline remaining function calls in quantifier bodies.
         // build_quantifier_predicate handles checked arithmetic (StatementExpression
@@ -294,22 +310,23 @@ impl CodegenBackend for GotocCodegenBackend {
         "kani-cprover"
     }
 
-    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
+    fn init(&mut self, sess: &EarlySession) -> (CodegenBackendInit, TargetConfig) {
         let target_features = required_target_features(sess);
         let has_reliable_f128 = true;
         let has_reliable_f16 = true;
 
-        TargetConfig {
+        let target_config = TargetConfig {
             // As of nightly-2026-08-21 the separate stable/unstable `Vec<Symbol>` feature lists
             // are a single `UnordSet`, so there is no longer an unstable list to populate.
-            internal_target_features: UnordSet::from_iter(target_features),
+            rust_target_features: UnordSet::from_iter(target_features),
             has_reliable_f16,
             has_reliable_f16_math: has_reliable_f16,
             // CBMC has no bfloat16 type, so `f16b` is not supported.
             has_reliable_f16b: false,
             has_reliable_f128,
             has_reliable_f128_math: has_reliable_f128,
-        }
+        };
+        (CodegenBackendInit::default(), target_config)
     }
 
     fn target_cpu(&self, sess: &Session) -> String {
@@ -369,6 +386,11 @@ impl CodegenBackend for GotocCodegenBackend {
             if reachability == ReachabilityType::None {
                 return codegen_results();
             }
+
+            // The functions of the Kani library, looked up once for the crate. The thread-local
+            // `QUERY_DB` does not cache them, so each `GotocCtx` would otherwise look them up
+            // again (see `QueryDb::kani_functions`).
+            let kani_functions = queries.kani_functions();
 
             // Create an empty thread pool. We will set the size later once we
             // concretely know the # of harnesses we need to analyze.
@@ -438,6 +460,7 @@ impl CodegenBackend for GotocCodegenBackend {
                                     .map(|def| rustc_internal::internal(tcx, def.def_id())),
                                 template_passes.clone(),
                                 transformer,
+                                kani_functions,
                                 &export_thread_pool,
                             );
                             if min_gcx.has_loop_contracts {
@@ -479,6 +502,7 @@ impl CodegenBackend for GotocCodegenBackend {
                         Default::default(),
                         GlobalPasses::new(&queries, tcx),
                         &mut transformer,
+                        kani_functions,
                         &export_thread_pool,
                     );
                     assert!(contract_info.is_none());
@@ -518,12 +542,20 @@ impl CodegenBackend for GotocCodegenBackend {
         &self,
         ongoing_codegen: Box<dyn Any>,
         _sess: &Session,
-        _incr_comp_session: Option<&IncrCompSession>,
-        _filenames: &OutputFilenames,
+        _incr_comp_session: Option<&mut IncrCompSession>,
+    ) -> Box<dyn Any> {
+        // Kani has no LTO to wait for: pass the modules on to `perform_lto`.
+        ongoing_codegen
+    }
+
+    fn perform_lto(
+        &self,
+        pending_lto: Box<dyn Any>,
+        _sess: &Session,
+        _incr_comp_session: Option<&mut IncrCompSession>,
         _crate_info: &CrateInfo,
-    ) -> (CompiledModules, UnordMap<WorkProductId, WorkProduct>) {
-        match ongoing_codegen.downcast::<(CompiledModules, UnordMap<WorkProductId, WorkProduct>)>()
-        {
+    ) -> CompiledModules {
+        match pending_lto.downcast::<CompiledModules>() {
             Ok(val) => *val,
             Err(val) => panic!("unexpected error: {:?}", (*val).type_id()),
         }
@@ -587,6 +619,139 @@ impl ArchiveBuilderBuilder for ArArchiveBuilderBuilder {
     fn new_archive_builder<'a>(&self, sess: &'a Session) -> Box<dyn ArchiveBuilder + 'a> {
         Box::new(ArArchiveBuilder::new(sess, &DEFAULT_OBJECT_READER))
     }
+}
+
+/// The instance of the function under contract verification `def_id` whose contract a harness
+/// checks, i.e., the instance whose `modifies` wrapper the contract instrumentation enforces.
+///
+/// The check of the function under contract verification starts at the first call to any of
+/// its instances (see `kani::internal::contract_check_mode`), and calls to other instances made
+/// during the check run inside it, where the instrumentation checks their writes against the
+/// frame of the checked instance. So the instances whose check a harness may run are the ones it
+/// reaches without going through an instance of the function. The instrumentation enforces the
+/// frame of one function per harness.
+///
+/// Kani picks the instance on the call graph of the harness, before it knows which instance the
+/// harness checks at run time. It enforces the instance that the harness reaches by the fewest
+/// edges, then the first by name (see `CallGraph::first_reached`), so that the choice is the same
+/// on every run. The graph counts code that does not run, such as a branch that the harness rules
+/// out or a function pointer that it never calls. It leaves out most of the code of the functions
+/// that the harness replaces with `stub_verified`: their original body never runs, and a call in
+/// their clauses cannot start a check. The call graph has no positions, so the rule is approximate.
+/// The code of such a function is the function and every item defined inside it, including the
+/// closures, functions and types that the user writes in a clause. From that code, the search
+/// follows the direct calls to Kani functions (such as `kani::any` and `write_any`), to shims (such
+/// as drop glue) and to its own items, wherever they are, also in a clause or in the original body.
+/// It does not follow its other direct calls, or what they reach through direct calls. It follows
+/// every function pointer and trait object, but the same rule applies to the calls of an item
+/// defined inside the verified stub. Both approximations can only make the pick wrong: a false
+/// failure, never a false pass (#5350). If no instance is left, it uses all of them.
+///
+/// Codegen passes the result to `contract_check_mode` (see
+/// `GotocCtx::enforced_contract_instance`), which fails verification at run time when a check
+/// starts on another instance, or when a second check starts. So the pick never makes a harness
+/// pass. But if it is not the instance that the harness checks, the harness fails, even if that
+/// instance respects its frame (see #5350). Kani warns if the whole call graph, including the code
+/// that the pick leaves out, reaches more than one instance.
+///
+/// The run-time check also covers the calls that the call graph misses. The call graph has the
+/// edge to a function pointer or a trait object where it is created, so it misses an instance
+/// that the harness reaches through a pointer or an object that the checked instance returns,
+/// and calls after the first check ended. It also does not link an `extern` declaration to the
+/// Rust function that defines it, so the first check at run time can be of another instance.
+///
+/// Returns `None` if the harness does not reach the function, which `check_reachable_items`
+/// reports.
+fn check_contract_instance(
+    tcx: TyCtxt,
+    starting_items: &[MonoItem],
+    call_graph: &CallGraph,
+    def_id: InternalDefId,
+) -> Option<Instance> {
+    let is_target = |item: &MonoItem| {
+        matches!(item, MonoItem::Fn(instance)
+            if rustc_internal::internal(tcx, instance.def.def_id()) == def_id)
+    };
+    let harness = starting_items
+        .iter()
+        .find_map(|item| if let MonoItem::Fn(instance) = item { Some(*instance) } else { None })
+        .expect("a contract harness is a function");
+    let verified_stubs: Vec<InternalDefId> = KaniAttributes::for_instance(tcx, harness)
+        .interpret_stub_verified_attribute()
+        .into_iter()
+        .map(|stub| rustc_internal::internal(tcx, stub.def_id()))
+        .collect();
+    // The code of a verified stub: the function itself, and the closures and items that it
+    // defines, such as its contract closures.
+    let in_verified_stub = |item: &MonoItem| {
+        let MonoItem::Fn(instance) = item else { return false };
+        let mut def = Some(rustc_internal::internal(tcx, instance.def.def_id()));
+        while let Some(id) = def {
+            if verified_stubs.contains(&id) {
+                return true;
+            }
+            def = tcx.opt_parent(id);
+        }
+        false
+    };
+    // A call that a verified stub makes outside its contract clauses: a shim, such as the drop
+    // glue of an argument, a Kani function, such as `kani::any` for its return value or
+    // `write_any` for its `modifies` targets, or its own contract closures and helpers.
+    let runs_outside_clauses = |item: &MonoItem| {
+        let MonoItem::Fn(instance) = item else { return true };
+        instance.kind == InstanceKind::Shim
+            || KaniFunction::try_from(*instance).is_ok()
+            || in_verified_stub(item)
+    };
+    let reach = |from: &MonoItem, how: Reach, to: &MonoItem, direct: bool| match how {
+        // A function pointer or a trait object can be called later, in live code.
+        _ if !direct => Reach::Live,
+        Reach::ClauseOnly => Reach::ClauseOnly,
+        Reach::Live if !in_verified_stub(from) || runs_outside_clauses(to) => Reach::Live,
+        // A call in a contract clause, or in the original body, which never runs.
+        Reach::Live => Reach::ClauseOnly,
+    };
+    let instances = |items: Vec<MonoItem>| -> Vec<Instance> {
+        items
+            .into_iter()
+            .filter_map(
+                |item| if let MonoItem::Fn(instance) = item { Some(instance) } else { None },
+            )
+            .collect()
+    };
+    let all =
+        instances(call_graph.first_reached(starting_items, is_target, |_, _, _, _| Reach::Live));
+    let ranked = instances(call_graph.first_reached(starting_items, is_target, reach));
+    let enforced = *ranked.first().or(all.first())?;
+    if all.len() <= 1 {
+        return Some(enforced);
+    }
+    let fn_name = tcx.def_path_str(def_id);
+    let names =
+        all.iter().map(|instance| format!("`{}`", instance.trimmed_name())).collect::<Vec<_>>();
+    tcx.dcx()
+        .struct_span_warn(
+            rustc_internal::internal(tcx, harness.def.span()),
+            format!(
+                "the harness `{}` may check the contract of more than one instance of \
+                 `{fn_name}`: {}",
+                harness.trimmed_name(),
+                names.join(", ")
+            ),
+        )
+        .with_note(format!(
+            "Kani enforces the `modifies` clause (the frame) of only one instance of `{fn_name}` \
+             in a harness: `{}`, the nearest one on its call graph. A check of another instance \
+             fails verification, even if that instance respects its frame. See \
+             https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions",
+            enforced.trimmed_name()
+        ))
+        .with_help(format!(
+            "check each instance of `{fn_name}` in a harness that does not mention any other \
+             instance of `{fn_name}`"
+        ))
+        .emit();
+    Some(enforced)
 }
 
 fn check_target(session: &Session) {
@@ -658,8 +823,7 @@ fn check_options(session: &Session) {
 /// itself and passes it to `codegen_crate` and `link`, so there is nothing crate-specific to report
 /// here.
 fn codegen_results() -> Box<dyn Any> {
-    let work_products = UnordMap::<WorkProductId, WorkProduct>::default();
-    Box::new((CompiledModules { modules: vec![], allocator_module: None }, work_products))
+    Box::new(CompiledModules { modules: vec![], allocator_module: None })
 }
 
 pub fn write_file<T>(base_path: &Path, file_type: ArtifactType, source: &T, pretty: bool)

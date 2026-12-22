@@ -21,9 +21,14 @@ fn independent<T: kani::Arbitrary + Copy + Eq>() -> Wrapper<T> {
     Wrapper(kani::any())
 }
 
+// A harness checks the contract of one instance of `Wrapper::new`.
 #[kani::proof_for_contract(Wrapper::new)]
-fn constructor_contract() {
+fn constructor_contract_u8() {
     Wrapper::new(kani::any::<u8>());
+}
+
+#[kani::proof_for_contract(Wrapper::new)]
+fn constructor_contract_u64() {
     Wrapper::new(kani::any::<u64>());
 }
 
