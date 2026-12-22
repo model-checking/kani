@@ -136,7 +136,7 @@ impl BodyTransformation {
         transformer.add_pass(queries, FunctionWithContractPass::new(tcx, queries, unit));
         // This has to come after the contract pass since we want this to only replace the closure
         // body that is relevant for this harness.
-        transformer.add_pass(queries, AnyModifiesPass::new(tcx, queries, unit));
+        transformer.add_pass(queries, AnyModifiesPass::new(queries));
         transformer.add_pass(
             queries,
             ValidValuePass {
