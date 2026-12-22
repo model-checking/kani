@@ -22,7 +22,7 @@ use crate::cbmc_output_parser::{
     CheckStatus, ParserItem, Property, VerificationOutput, extract_results, process_cbmc_output,
 };
 use crate::cbmc_property_renderer::{
-    format_coverage, format_result, is_vacuous_harness_cover, kani_cbmc_output_filter,
+    format_coverage, format_result, kani_cbmc_output_filter, vacuity,
 };
 use crate::coverage::cov_results::{CoverageCheck, CoverageResults};
 use crate::coverage::cov_results::{CoverageRegion, CoverageTerm};
@@ -422,15 +422,95 @@ impl KaniSession {
     ) -> Result<()> {
         let solver = self.resolved_solver(harness_solver);
 
-        // Check if the specified binary exists in path
-        if let CbmcSolver::Binary(solver_binary) = solver
-            && which::which(solver_binary).is_err()
+        if let Some(program) =
+            missing_solver_program(solver, &self.args.cbmc_args, |p| which::which(p).is_ok())
         {
-            bail!("the specified solver \"{solver_binary}\" was not found in path")
+            bail!("the specified solver \"{program}\" was not found in path")
         }
         args.extend(solver_flags(solver));
         Ok(())
     }
+}
+
+/// The program that CBMC would start for `solver` and `cbmc_args`, if `found` says it is missing.
+/// CBMC runs SMT solvers and external SAT solvers as separate programs, found in PATH; when one is
+/// missing, CBMC reports every property as an error and gives no reason. The program is the one
+/// CBMC actually runs, so a solver flag or `--external-smt2-solver` in `cbmc_args` takes the place
+/// of `solver` as CBMC would let it.
+fn missing_solver_program(
+    solver: &CbmcSolver,
+    cbmc_args: &[OsString],
+    found: impl Fn(&str) -> bool,
+) -> Option<String> {
+    effective_solver(cbmc_args, solver)?.program.filter(|program| !found(program))
+}
+
+/// CBMC's SMT backends, highest priority first, with the program CBMC starts for each. CBMC picks
+/// the first one present, whatever the argument order: `--cvc5 --z3` and `--z3 --cvc5` both run
+/// CVC 5.
+const SMT_SOLVER_PRIORITY: [(&str, &str, &str); 7] = [
+    ("--bitwuzla", "bitwuzla", "bitwuzla"),
+    ("--boolector", "boolector", "boolector"),
+    ("--cprover-smt2", "cprover-smt2", "smt2_solver"),
+    ("--mathsat", "mathsat", "mathsat"),
+    ("--cvc5", "cvc5", "cvc5"),
+    ("--yices", "yices", "yices"),
+    ("--z3", "z3", "z3"),
+];
+
+/// The solver CBMC runs for a harness.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EffectiveSolver {
+    /// The name `--export-json` reports: the program CBMC starts, or the name of a solver built
+    /// into CBMC.
+    pub name: String,
+    /// The program CBMC starts and looks up in PATH, or `None` for a SAT solver built into CBMC.
+    pub program: Option<String>,
+}
+
+/// The solver CBMC runs for Kani's own solver flags followed by `--cbmc-args`, or `None` when
+/// CBMC chooses for itself (bare `--smt2`). CBMC uses the first occurrence of a repeated
+/// `--sat-solver`, `--external-sat-solver`, `--external-smt2-solver` or `--unwind`, so a
+/// `--cbmc-args --sat-solver` does not replace the one Kani passes. A named SMT solver flag keeps
+/// its dialect while `--external-smt2-solver` swaps in another executable, which is what runs.
+/// CBMC rejects an SMT flag together with `--external-sat-solver`, or a named one with
+/// `--incremental-smt2-solver`; the harness then does not complete, so the result is best effort.
+pub(crate) fn effective_solver(
+    cbmc_args: &[OsString],
+    base: &CbmcSolver,
+) -> Option<EffectiveSolver> {
+    let argv: Vec<OsString> =
+        solver_flags(base).into_iter().chain(cbmc_args.iter().cloned()).collect();
+    let argv: Vec<Option<&str>> = argv.iter().map(|arg| arg.to_str()).collect();
+    let has = |flag: &str| argv.contains(&Some(flag));
+    let value = |flag: &str| {
+        let position = argv.iter().position(|arg| *arg == Some(flag))?;
+        argv.get(position + 1).copied().flatten().map(str::to_string)
+    };
+    let program = |name: String| EffectiveSolver { program: Some(name.clone()), name };
+
+    if let Some((_, name, executable)) = SMT_SOLVER_PRIORITY.iter().find(|(flag, ..)| has(flag)) {
+        return Some(match value("--external-smt2-solver") {
+            Some(executable) => program(executable),
+            None => {
+                EffectiveSolver { name: name.to_string(), program: Some(executable.to_string()) }
+            }
+        });
+    }
+    if let Some(executable) =
+        value("--incremental-smt2-solver").or_else(|| value("--external-smt2-solver"))
+    {
+        return Some(program(executable));
+    }
+    if has("--smt2") {
+        return None;
+    }
+    if let Some(executable) = value("--external-sat-solver") {
+        return Some(program(executable));
+    }
+    // No solver flag at all is CBMC's own default.
+    let name = value("--sat-solver").unwrap_or_else(|| "minisat".to_string());
+    Some(EffectiveSolver { name, program: None })
 }
 
 /// The CBMC flags that select `solver`.
@@ -552,7 +632,7 @@ impl VerificationResult {
             let (mut status, mut failed_properties) =
                 verification_outcome_from_properties(&results, should_panic);
             // `format_result` prints the explanation.
-            if results.iter().any(is_vacuous_harness_cover) {
+            if results.iter().any(|prop| vacuity(prop).is_some()) {
                 status = VerificationStatus::Failure;
                 failed_properties = FailedProperties::Other;
             }
@@ -1138,6 +1218,76 @@ pub(crate) mod tests {
             assert_eq!(truncated, 5);
             assert_eq!(warnings[0].message, "warning 0");
         });
+    }
+
+    #[test]
+    fn effective_solver_program_per_solver() {
+        let program = |solver: CbmcSolver| effective_solver(&[], &solver).and_then(|s| s.program);
+        assert_eq!(program(CbmcSolver::Bitwuzla).as_deref(), Some("bitwuzla"));
+        assert_eq!(program(CbmcSolver::Cvc5).as_deref(), Some("cvc5"));
+        assert_eq!(program(CbmcSolver::Kissat).as_deref(), Some("kissat"));
+        assert_eq!(program(CbmcSolver::Z3).as_deref(), Some("z3"));
+        assert_eq!(
+            program(CbmcSolver::Binary("my-solver".to_string())).as_deref(),
+            Some("my-solver")
+        );
+        assert_eq!(program(CbmcSolver::Cadical), None);
+        assert_eq!(program(CbmcSolver::Minisat), None);
+    }
+
+    #[test]
+    fn missing_solver_program_reported() {
+        let none: [OsString; 0] = [];
+        let missing = |solver: &CbmcSolver, args: &[OsString]| {
+            missing_solver_program(solver, args, |_| false)
+        };
+        let some = |program: &str| Some(program.to_string());
+        assert_eq!(missing(&CbmcSolver::Z3, &none), some("z3"));
+        assert_eq!(missing(&CbmcSolver::Cvc5, &none), some("cvc5"));
+        assert_eq!(missing(&CbmcSolver::Bitwuzla, &none), some("bitwuzla"));
+        assert_eq!(missing(&CbmcSolver::Kissat, &none), some("kissat"));
+        assert_eq!(missing(&CbmcSolver::Cadical, &none), None);
+        assert_eq!(missing(&CbmcSolver::Minisat, &none), None);
+        // A program found in PATH is not reported.
+        assert_eq!(missing_solver_program(&CbmcSolver::Z3, &none, |p| p == "z3"), None);
+    }
+
+    /// The check looks for the program CBMC runs once `--cbmc-args` are added, not for the solver
+    /// Kani passes.
+    #[test]
+    fn missing_solver_program_follows_cbmc_args() {
+        let args = |flags: &[&str]| flags.iter().map(OsString::from).collect::<Vec<_>>();
+        // CBMC prefers Bitwuzla over Z3 whatever the order, so only Bitwuzla has to be in PATH.
+        let bitwuzla = args(&["--bitwuzla"]);
+        assert_eq!(missing_solver_program(&CbmcSolver::Z3, &bitwuzla, |p| p == "bitwuzla"), None);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &bitwuzla, |p| p == "z3"),
+            Some("bitwuzla".to_string())
+        );
+        // `--external-smt2-solver` names the program CBMC runs instead of the named SMT solver.
+        let custom = args(&["--external-smt2-solver", "/opt/z3/bin/z3"]);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &custom, |p| p == "/opt/z3/bin/z3"),
+            None
+        );
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &custom, |p| p == "z3"),
+            Some("/opt/z3/bin/z3".to_string())
+        );
+        // A SAT solver built into CBMC needs no program.
+        let cadical = args(&["--sat-solver", "cadical"]);
+        assert_eq!(missing_solver_program(&CbmcSolver::Minisat, &cadical, |_| false), None);
+        // `--cprover-smt2` runs CBMC's `smt2_solver` program.
+        let cprover = args(&["--cprover-smt2"]);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Cadical, &cprover, |_| false),
+            Some("smt2_solver".to_string())
+        );
+        // A bare `--smt2` lets CBMC choose, so there is nothing to check.
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Cadical, &args(&["--smt2"]), |_| false),
+            None
+        );
     }
 
     #[test]

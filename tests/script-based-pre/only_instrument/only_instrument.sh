@@ -8,6 +8,20 @@
 set -eu
 trap 'rm -f ./*.instrumented.out ./*.instrumented.cbmc.json' EXIT
 
+# CBMC reports a satisfied cover as a FAILURE, which Kani reads as SATISFIED. A contract check
+# covers that an execution reaches the check and satisfies the precondition, so, as for Kani,
+# only the other properties decide the verdict. The arguments are the CBMC command to run.
+verdict() {
+    local results
+    results=$("$@" 2>&1 | grep -E '^\[[^]]*\] .*: (SUCCESS|FAILURE)$')
+    [ -n "$results" ] || { echo "error: no CBMC results from $*"; return; }
+    if grep -vE '^\[[^]]*\.cover\.[0-9]+\]' <<< "$results" | grep -q ': FAILURE$'; then
+        echo "VERIFICATION FAILED"
+    else
+        echo "VERIFICATION SUCCESSFUL"
+    fi
+}
+
 # --harness-timeout only checks that the timeout is recorded: the script runs CBMC itself.
 out=$(kani contracts.rs -Z unstable-options -Z function-contracts --only-instrument \
     --no-assertion-reach-checks --harness-timeout 2m)
@@ -37,7 +51,7 @@ for harness in check_increment check_increment_and_reset check_loop; do
         done
         echo "${harness} timeout: $(field "$command_file" timeout_secs)s"
     fi
-    echo "${harness}: $("${command[@]}" 2>&1 | grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$')"
+    echo "${harness}: $(verdict "${command[@]}")"
 done
 
 # A failed write of the CBMC command must not leave the binary behind either.

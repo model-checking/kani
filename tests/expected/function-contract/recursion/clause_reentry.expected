@@ -1,0 +1,5 @@
+f.unsupported_construct\
+- Status: FAILURE\
+- Description: "Kani could not detect at compile time that `f` is recursive, so it cannot check the contract of `f` by induction. A recursion that Kani does not detect at compile time, such as a call through a function pointer or a trait object created outside of `f`, is not currently supported by Kani"
+
+VERIFICATION:- FAILED

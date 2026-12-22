@@ -134,9 +134,13 @@ impl<'a> ContractConditionsHandler<'a> {
             redefs_mut_only,
         );
         let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+        // The other attributes add their statements around these ones: the preconditions are
+        // assumed before them, so `contract_precondition_holds` is reached only if an input
+        // satisfies the preconditions.
         parse_quote!(
             let #wrapper_arg_ident = (#mut_recv);
             #modifies_closure
+            kani::internal::contract_precondition_holds();
             let #result : #return_type = #modifies_ident(#wrapper_arg_ident);
             #result
         )
@@ -222,15 +226,6 @@ impl<'a> ContractConditionsHandler<'a> {
                     FnArg::Receiver(syn::Receiver { mutability: Some(_), reference: None, .. },)
                 )
             })
-            .unwrap_or(false)
-    }
-
-    /// Return whether the original function takes `self` by value (an owned
-    /// receiver), e.g. `fn into_inner(self)`.
-    pub fn has_owned_receiver(&self) -> bool {
-        let first_arg = self.annotated_fn.sig.inputs.first();
-        first_arg
-            .map(|arg| matches!(arg, FnArg::Receiver(syn::Receiver { reference: None, .. },)))
             .unwrap_or(false)
     }
 

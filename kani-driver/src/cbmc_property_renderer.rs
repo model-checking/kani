@@ -155,6 +155,28 @@ const UNWINDING_ASSERT_DESC: &str = "unwinding assertion loop";
 const UNWINDING_ASSERT_REC_DESC: &str = "recursion unwinding assertion";
 const UNDEFINED_FUNCTION_DESC: &str = "undefined function should be unreachable";
 const VACUITY_COVER_DESC: &str = kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX;
+const CONTRACT_VACUITY_COVER_DESC: &str = kani_metadata::CONTRACT_VACUITY_COVER;
+const CONTRACT_PRECONDITION_COVER_DESC: &str = kani_metadata::CONTRACT_PRECONDITION_COVER;
+
+/// An internal cover of a contract check: its description, and the function of
+/// `kani::internal` that reaches it. A cover is this cover only if it is internal (see
+/// [`is_internal_cover`]) and both match, so that a user cover with the same description is
+/// still a user cover.
+struct ContractCover {
+    description: &'static str,
+    function: &'static str,
+}
+
+/// The cover that `kani::internal::contract_check_mode` reaches when the check starts.
+const CHECK_COVER: ContractCover =
+    ContractCover { description: CONTRACT_VACUITY_COVER_DESC, function: "contract_check_mode" };
+
+/// The cover that `kani::internal::contract_precondition_holds` reaches when the check assumed
+/// the precondition.
+const PRECONDITION_COVER: ContractCover = ContractCover {
+    description: CONTRACT_PRECONDITION_COVER_DESC,
+    function: "contract_precondition_holds",
+};
 
 impl ParserItem {
     /// Determines if an item must be skipped or not.
@@ -266,8 +288,7 @@ fn format_item_terse(_item: &ParserItem) -> Option<String> {
 /// arithmetic overflow checks) and cover properties (specified using the
 /// `kani::cover` macro) separately. Cover properties currently do not impact
 /// the overall verification success or failure, except that a harness fails
-/// when no input reaches its autoharness vacuity cover (see
-/// `is_vacuous_harness_cover`).
+/// when one of Kani's internal vacuity covers is not satisfied (see [vacuity]).
 ///
 /// TODO: We could `write!` to `result_str` instead
 /// <https://github.com/model-checking/kani/issues/1480>
@@ -289,6 +310,8 @@ pub fn format_result(
     let mut number_covers_undetermined = 0;
     let mut number_covers_unreachable = 0;
     let mut number_covers_unsatisfiable = 0;
+    // The internal contract covers that make a harness vacuous are listed, but not counted.
+    let mut number_internal_covers = 0;
 
     if show_checks {
         result_str.push_str("\nRESULTS:\n");
@@ -300,34 +323,38 @@ pub fn format_result(
         let description = &prop.description;
         let location = &prop.source_location;
 
-        match status {
-            CheckStatus::Failure => {
-                number_checks_failed += 1;
-                failed_tests.push(prop);
-            }
-            CheckStatus::Undetermined => {
-                if prop.is_cover_property() {
-                    number_covers_undetermined += 1;
-                } else {
-                    number_checks_undetermined += 1;
+        if is_internal_contract_cover(prop) {
+            number_internal_covers += 1;
+        } else {
+            match status {
+                CheckStatus::Failure => {
+                    number_checks_failed += 1;
+                    failed_tests.push(prop);
                 }
-            }
-            CheckStatus::Unreachable => {
-                if prop.is_cover_property() {
-                    number_covers_unreachable += 1;
-                } else {
-                    number_checks_unreachable += 1;
+                CheckStatus::Undetermined => {
+                    if prop.is_cover_property() {
+                        number_covers_undetermined += 1;
+                    } else {
+                        number_checks_undetermined += 1;
+                    }
                 }
+                CheckStatus::Unreachable => {
+                    if prop.is_cover_property() {
+                        number_covers_unreachable += 1;
+                    } else {
+                        number_checks_unreachable += 1;
+                    }
+                }
+                CheckStatus::Satisfied => {
+                    assert!(prop.is_cover_property());
+                    number_covers_satisfied += 1;
+                }
+                CheckStatus::Unsatisfiable => {
+                    assert!(prop.is_cover_property());
+                    number_covers_unsatisfiable += 1;
+                }
+                _ => (),
             }
-            CheckStatus::Satisfied => {
-                assert!(prop.is_cover_property());
-                number_covers_satisfied += 1;
-            }
-            CheckStatus::Unsatisfiable => {
-                assert!(prop.is_cover_property());
-                number_covers_unsatisfiable += 1;
-            }
-            _ => (),
         }
 
         if show_checks {
@@ -358,7 +385,7 @@ pub fn format_result(
         + number_covers_unsatisfiable
         + number_covers_undetermined;
 
-    let number_properties = properties.len() - number_cover_properties;
+    let number_properties = properties.len() - number_cover_properties - number_internal_covers;
 
     let summary = format!("\n ** {number_checks_failed} of {number_properties} failed");
     result_str.push_str(&summary);
@@ -407,8 +434,8 @@ pub fn format_result(
         let failure_message = build_failure_message(prop.description.clone(), &prop.trace.clone());
         result_str.push_str(&failure_message);
     }
-    for message in properties.iter().filter_map(vacuity_message) {
-        let vacuity_line = format!("{message}\n");
+    for vacuity in properties.iter().filter_map(vacuity) {
+        let vacuity_line = format!("{}\n", vacuity.message());
         result_str.push_str(&vacuity_line);
     }
 
@@ -417,7 +444,12 @@ pub fn format_result(
     } else {
         style("FAILED").red()
     };
-    let should_panic_info = if should_panic {
+    // A vacuous harness fails because it checks nothing, not because of the panics, which happen
+    // before the check, if at all.
+    let vacuous = || properties.iter().find_map(vacuity);
+    let should_panic_info = if should_panic && let Some(vacuity) = vacuous() {
+        vacuity.should_panic_suffix()
+    } else if should_panic {
         match failed_properties {
             FailedProperties::None => " (encountered no panics, but at least one was expected)",
             FailedProperties::PanicsOnly => " (encountered one or more panics as expected)",
@@ -569,22 +601,159 @@ pub fn postprocess_result(properties: Vec<Property>, extra_ptr_checks: bool) -> 
     let updated_properties =
         update_properties_with_reach_status(properties_filtered, has_fundamental_failures);
     let results_after_code_coverage = update_results_of_code_covererage_checks(updated_properties);
-    update_results_of_cover_checks(results_after_code_coverage)
+    let results_after_cover_checks = update_results_of_cover_checks(results_after_code_coverage);
+    filter_contract_vacuity_cover(results_after_cover_checks)
 }
 
-/// Whether `prop` is a `cover_function_reached` cover (kani-compiler, `automatic.rs`) that no
-/// input can satisfy, which makes the harness vacuous.
-pub fn is_vacuous_harness_cover(prop: &Property) -> bool {
-    prop.is_cover_property()
-        && prop.description.starts_with(VACUITY_COVER_DESC)
-        && matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
+/// Remove the covers that a `proof_for_contract` harness reaches when it starts the contract
+/// check (see `kani::internal::contract_check_mode`), and when the check assumed the
+/// precondition (see `kani::internal::contract_precondition_holds`), unless no execution reaches
+/// one of them, which makes the harness vacuous. They are internal checks, so they do not show up
+/// in the results or count as cover properties of the harness. Only the first cover that no
+/// execution reaches is kept: if no execution reaches the check, none satisfies the precondition
+/// either. An automatic harness run with `--constructor-args` has its own vacuity cover, which
+/// comes before the contract check, so its cover of the contract check is always removed. Only
+/// such a harness has that cover (see [`is_autoharness_cover`]); other automatic harnesses use the
+/// covers of the contract check, as `proof_for_contract` harnesses do.
+fn filter_contract_vacuity_cover(properties: Vec<Property>) -> Vec<Property> {
+    let has_autoharness_cover = properties.iter().any(is_autoharness_cover);
+    let check_unreached =
+        properties.iter().any(|prop| is_contract_cover(prop, &CHECK_COVER) && is_unsatisfied(prop));
+    properties
+        .into_iter()
+        .filter(|prop| {
+            if is_contract_cover(prop, &CHECK_COVER) {
+                !has_autoharness_cover && is_unsatisfied(prop)
+            } else if is_contract_cover(prop, &PRECONDITION_COVER) {
+                !check_unreached && is_unsatisfied(prop)
+            } else {
+                true
+            }
+        })
+        .collect()
 }
 
-/// The line reporting a vacuous harness, if `prop` is a cover that makes it vacuous.
-pub fn vacuity_message(prop: &Property) -> Option<String> {
-    let function = prop.description.strip_prefix(VACUITY_COVER_DESC)?;
-    is_vacuous_harness_cover(prop)
-        .then(|| format!("Vacuous harness: no generated input reaches {function}"))
+/// Whether `prop` is one of the internal covers of a contract check (see
+/// [`filter_contract_vacuity_cover`]), which are not user cover properties.
+pub fn is_internal_contract_cover(prop: &Property) -> bool {
+    is_contract_cover(prop, &CHECK_COVER) || is_contract_cover(prop, &PRECONDITION_COVER)
+}
+
+/// Whether `prop` is the internal contract cover `cover`: an internal cover (see
+/// [`is_internal_cover`]) with its description, in its function of `kani::internal`
+/// (`core::kani::internal` when Kani verifies the standard library). The function alone is not
+/// enough: an item of the local crate prints without the crate name, so a user module
+/// `crate::kani::internal` has the same path.
+fn is_contract_cover(prop: &Property, cover: &ContractCover) -> bool {
+    is_internal_cover(prop)
+        && prop.description == cover.description
+        && prop.property_id.fn_name.as_deref().is_some_and(|name| {
+            ["kani::internal::", "core::kani::internal::"]
+                .iter()
+                .any(|module| name.strip_prefix(module) == Some(cover.function))
+        })
+}
+
+/// Whether `prop` is a cover of one of Kani's own vacuity checks, which kani-compiler generates
+/// with a location that has no file (see `kani::internal_cover`). The location of an ordinary
+/// user `kani::cover!` has a file, so a user cover with the same text is not internal. This does
+/// not hold against deliberate misuse, such as path remapping to an empty file.
+fn is_internal_cover(prop: &Property) -> bool {
+    prop.is_cover_property() && prop.source_location.file.as_deref().is_none_or(str::is_empty)
+}
+
+/// Whether `prop` is the cover that an automatic harness reaches before it calls the function
+/// under test (`cover_function_reached` in kani-compiler's `automatic.rs`). Only automatic
+/// harnesses have it.
+fn is_autoharness_cover(prop: &Property) -> bool {
+    is_internal_cover(prop) && prop.description.starts_with(VACUITY_COVER_DESC)
+}
+
+/// Whether no execution satisfies the cover `prop`.
+fn is_unsatisfied(prop: &Property) -> bool {
+    matches!(prop.status, CheckStatus::Unsatisfiable | CheckStatus::Unreachable)
+}
+
+/// Why a harness is vacuous: the reason that one of Kani's internal vacuity covers gives when no
+/// execution reaches it (see [vacuity]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vacuity<'a> {
+    /// No input that an automatic harness generates reaches `function` (the cover of
+    /// `cover_function_reached` in kani-compiler's `automatic.rs`).
+    Autoharness { function: &'a str },
+    /// A `proof_for_contract` harness reaches the contract check, but no input satisfies the
+    /// precondition (the cover of `kani::internal::contract_precondition_holds`).
+    PreconditionNeverHolds,
+    /// No execution of a `proof_for_contract` harness reaches the contract check (the cover of
+    /// `kani::internal::contract_check_mode`).
+    CheckNeverReached,
+}
+
+/// The vacuity that `prop` reports, if it is one of Kani's internal vacuity covers and no
+/// execution satisfies it.
+pub fn vacuity(prop: &Property) -> Option<Vacuity<'_>> {
+    if !is_unsatisfied(prop) {
+        return None;
+    }
+    if is_autoharness_cover(prop) {
+        let function = prop.description.strip_prefix(VACUITY_COVER_DESC)?;
+        Some(Vacuity::Autoharness { function })
+    } else if is_contract_cover(prop, &PRECONDITION_COVER) {
+        Some(Vacuity::PreconditionNeverHolds)
+    } else {
+        is_contract_cover(prop, &CHECK_COVER).then_some(Vacuity::CheckNeverReached)
+    }
+}
+
+impl Vacuity<'_> {
+    /// The line that reports the vacuous harness.
+    pub fn message(self) -> String {
+        match self {
+            Vacuity::Autoharness { function } => {
+                format!("Vacuous harness: no generated input reaches {function}")
+            }
+            Vacuity::PreconditionNeverHolds => "Vacuous harness: the precondition of the function \
+                under verification is never satisfied. No input of the harness satisfies its \
+                `requires` clauses, so the contract check checks nothing."
+                .to_string(),
+            Vacuity::CheckNeverReached => "Vacuous harness: no execution reaches the contract \
+                check of the function under verification. A call made while Kani evaluates a \
+                contract clause does not check the contract."
+                .to_string(),
+        }
+    }
+
+    /// The reason in the status line of a vacuous `should_panic` harness.
+    pub fn should_panic_suffix(self) -> &'static str {
+        match self {
+            Vacuity::Autoharness { .. } => {
+                " (vacuous harness: no generated input reaches the function under test)"
+            }
+            Vacuity::PreconditionNeverHolds => {
+                " (vacuous harness: the precondition of the contract is never satisfied)"
+            }
+            Vacuity::CheckNeverReached => {
+                " (vacuous harness: the contract check was never reached)"
+            }
+        }
+    }
+
+    /// The SARIF rule id and its short description.
+    pub fn sarif_rule(self) -> (&'static str, &'static str) {
+        match self {
+            Vacuity::Autoharness { .. } => {
+                ("kani.autoharness.vacuous", "No generated input reaches the function under test")
+            }
+            Vacuity::PreconditionNeverHolds => (
+                "kani.contract.vacuous_precondition",
+                "No input satisfies the precondition of the function under verification",
+            ),
+            Vacuity::CheckNeverReached => (
+                "kani.contract.vacuous",
+                "No execution reaches the contract check of the function under verification",
+            ),
+        }
+    }
 }
 
 /// Determines if there is property with status `FAILURE` and the given description
@@ -850,6 +1019,103 @@ fn annotate_properties_with_reach_results(
 mod tests {
     use super::*;
     use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+    use crate::cbmc_output_parser::{PropertyId, SourceLocation};
+
+    /// A cover in the function `fn_name`, in the file `file`, which kani-compiler leaves out for
+    /// its internal covers.
+    fn cover_in(
+        file: Option<&str>,
+        fn_name: &str,
+        description: &str,
+        status: CheckStatus,
+    ) -> Property {
+        Property {
+            description: description.to_string(),
+            property_id: PropertyId {
+                fn_name: Some(fn_name.to_string()),
+                class: "cover".to_string(),
+                id: 1,
+            },
+            source_location: SourceLocation {
+                file: file.map(str::to_string),
+                line: Some("3".to_string()),
+                column: None,
+                function: Some(fn_name.to_string()),
+            },
+            status,
+            reach: None,
+            trace: None,
+        }
+    }
+
+    fn cover(fn_name: &str, description: &str, status: CheckStatus) -> Property {
+        cover_in(None, fn_name, description, status)
+    }
+
+    /// Only the internal cover of an automatic harness, whose location has no file, is
+    /// recognized as such. A user cover with its text is a user cover, and it does not hide the
+    /// vacuity of a contract harness.
+    #[test]
+    fn autoharness_cover_needs_its_marker() {
+        let text = format!("{VACUITY_COVER_DESC}`f`");
+        let unsat = CheckStatus::Unsatisfiable;
+        for file in [None, Some("")] {
+            let internal = cover_in(file, "kani::internal::automatic_harness", &text, unsat);
+            assert!(is_autoharness_cover(&internal));
+            assert!(matches!(vacuity(&internal), Some(Vacuity::Autoharness { .. })));
+        }
+        let user = cover_in(Some("src/lib.rs"), "my_harness", &text, unsat);
+        assert!(!is_autoharness_cover(&user));
+        assert!(vacuity(&user).is_none());
+        let check =
+            cover("kani::internal::contract_check_mode", CONTRACT_VACUITY_COVER_DESC, unsat);
+        let user_sat = cover_in(Some("src/lib.rs"), "my_harness", &text, CheckStatus::Satisfied);
+        let kept = filter_contract_vacuity_cover(vec![user_sat.clone(), check.clone()]);
+        assert_eq!(kept, vec![user_sat, check]);
+    }
+
+    /// The internal contract covers are recognized by their description and their function. A
+    /// user cover with the same description is a user cover: it is counted, it is not removed,
+    /// and it does not make the harness vacuous.
+    #[test]
+    fn internal_contract_covers_need_their_function() {
+        let unsat = CheckStatus::Unsatisfiable;
+        for (function, description) in [
+            ("contract_check_mode", CONTRACT_VACUITY_COVER_DESC),
+            ("contract_precondition_holds", CONTRACT_PRECONDITION_COVER_DESC),
+        ] {
+            for module in ["kani::internal::", "core::kani::internal::"] {
+                let internal = cover(&format!("{module}{function}"), description, unsat);
+                assert!(is_internal_contract_cover(&internal));
+                assert!(vacuity(&internal).is_some());
+            }
+            let user = cover("my_harness", description, unsat);
+            assert!(!is_internal_contract_cover(&user));
+            assert!(vacuity(&user).is_none());
+            let other = cover("my::kani::internal::contract_check_mode", description, unsat);
+            assert!(!is_internal_contract_cover(&other));
+            // A user module `crate::kani::internal` prints like the real one, but its cover has
+            // a file.
+            let local = cover_in(
+                Some("src/lib.rs"),
+                &format!("kani::internal::{function}"),
+                description,
+                unsat,
+            );
+            assert!(!is_internal_contract_cover(&local));
+            assert!(vacuity(&local).is_none());
+        }
+        let user = cover("my_harness", CONTRACT_VACUITY_COVER_DESC, CheckStatus::Satisfied);
+        assert_eq!(filter_contract_vacuity_cover(vec![user.clone()]), vec![user.clone()]);
+        let result = format_result(
+            &vec![user],
+            VerificationStatus::Success,
+            false,
+            FailedProperties::None,
+            false,
+        );
+        assert!(result.contains("1 of 1 cover properties satisfied"), "{result}");
+    }
 
     #[test]
     fn streamed_fixture_preserves_live_message_order() {

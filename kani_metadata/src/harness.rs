@@ -13,8 +13,8 @@ pub struct AssignsContract {
     /// Mangled symbol of the generated closure that carries the contract.
     /// The function the contract is for is in `HarnessKind::ProofForContract::target_fn`.
     pub contracted_function_name: String,
-    /// A static global variable used to track recursion that must not be havocked.
-    /// This is only needed if the function is tagged with `#[kani::recursive]`
+    /// Always `None`: Kani no longer uses a recursion tracker. Kept for the `--export-json`
+    /// schema.
     pub recursion_tracker: Option<String>,
 }
 

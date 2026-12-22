@@ -1,0 +1,23 @@
+warning: the harness `nearest` may check the contract of more than one instance of `f`: `f::<B>`, `f::<A>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<B>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `either` may check the contract of more than one instance of `f`: `f::<A>`, `f::<B>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<A>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+warning: the harness `clause_around` may check the contract of more than one instance of `set`: `set::<A>`, `set::<B>`
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `set` in a harness: `set::<A>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+
+f::<A>.safety_check\
+- Status: FAILURE\
+- Description: "`f::<A>` is not the instance of `f` whose `modifies` clause Kani enforces in this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
+
+f::<B>.safety_check\
+- Status: FAILURE\
+- Description: "`f::<B>` is not the instance of `f` whose `modifies` clause Kani enforces in this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
+
+f::<B>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE\
+- Description: "Check that *var_5 is assignable"
+
+Verification failed for - nearest
+Verification failed for - either
+Verification failed for - check_b
+Complete - 3 successfully verified harnesses, 3 failures, 6 total.

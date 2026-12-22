@@ -80,7 +80,6 @@ impl<'a> ContractConditionsHandler<'a> {
         let assert_name = generate_name("assert");
         let check_name = generate_name("check");
         let replace_name = generate_name("replace");
-        let recursion_name = generate_name("recursion_check");
         let modifies_name = generate_name("modifies");
 
         Ok(Self {
@@ -90,7 +89,6 @@ impl<'a> ContractConditionsHandler<'a> {
             output,
             check_name,
             replace_name,
-            recursion_name,
             assert_name,
             modify_name: modifies_name,
         })
