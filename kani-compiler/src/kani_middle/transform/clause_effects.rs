@@ -65,6 +65,9 @@ pub struct ClauseCode {
     functions: HashSet<Instance>,
     regions: HashMap<Instance, HashSet<BasicBlockIdx>>,
     unbracketed: HashMap<Instance, HashSet<BasicBlockIdx>>,
+    /// The symbols that the Rust functions of the local crate define (see
+    /// [`ClauseEffectPass::extern_fns`]).
+    defined_symbols: HashSet<String>,
 }
 
 impl ClauseCode {
@@ -79,6 +82,13 @@ impl ClauseCode {
     /// calls that track the depth of evaluation: the fast path removed them.
     pub fn always_contains(&self, instance: Instance, bb: BasicBlockIdx) -> bool {
         self.unbracketed.get(&instance).is_some_and(|blocks| blocks.contains(&bb))
+    }
+
+    /// Whether a Rust function of the local crate defines `symbol` (`#[no_mangle]`,
+    /// `#[export_name]`): a foreign declaration that links to it runs that body, which is clause
+    /// code when a clause calls it through a function pointer.
+    pub fn defines_symbol(&self, symbol: &str) -> bool {
+        self.defined_symbols.contains(symbol)
     }
 }
 
@@ -339,7 +349,9 @@ impl GlobalPass for ClauseEffectPass {
             roots.iter().map(|(instance, root)| (*instance, root.unbracketed.clone())).collect();
         let mut functions = functions;
         functions.extend(transformer.clause_state.region_functions.iter().copied());
-        transformer.clause_code = ClauseCode { functions, regions, unbracketed };
+        let defined_symbols =
+            self.extern_fns(tcx).iter().map(|(_, symbol)| symbol.clone()).collect();
+        transformer.clause_code = ClauseCode { functions, regions, unbracketed, defined_symbols };
         modified
     }
 }

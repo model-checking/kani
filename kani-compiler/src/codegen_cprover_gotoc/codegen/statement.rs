@@ -1036,6 +1036,7 @@ impl GotocCtx<'_, '_> {
             }
             // Function call through a pointer
             TyKind::RigidTy(RigidTy::FnPtr(fn_sig)) => {
+                let abi = fn_sig.value.abi.clone();
                 if self.is_unsupported_variadic_fn_ptr(fn_sig.clone()) {
                     return self.codegen_unimplemented_stmt(
                         "Variadic function with a non-C calling convention",
@@ -1053,13 +1054,20 @@ impl GotocCtx<'_, '_> {
                         .unwrap(),
                 );
                 let fargs = self.codegen_funcall_args(&fn_ptr_abi, args);
-                let func_expr = self.codegen_operand_stable(func).dereference();
+                let fn_ptr = self.codegen_operand_stable(func);
+                // A pointer of the Rust ABI may point to a foreign function. The clause effect
+                // check forbids a call through a pointer of a foreign ABI in a clause already.
+                let check = if matches!(abi, Abi::Rust | Abi::RustCall | Abi::RustCold) {
+                    self.codegen_clause_fn_ptr_check(fn_ptr.clone(), loc)
+                } else {
+                    None
+                };
+                let func_expr = fn_ptr.dereference();
                 // Actually generate the function call and return.
+                let call =
+                    self.codegen_expr_to_place_stable(destination, func_expr.call(fargs), loc);
                 Stmt::block(
-                    vec![
-                        self.codegen_expr_to_place_stable(destination, func_expr.call(fargs), loc),
-                        self.codegen_end_call(*target, loc),
-                    ],
+                    check.into_iter().chain([call, self.codegen_end_call(*target, loc)]).collect(),
                     loc,
                 )
             }

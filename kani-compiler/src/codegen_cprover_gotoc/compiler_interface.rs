@@ -220,6 +220,10 @@ impl GotocCodegenBackend {
             None
         };
 
+        // Post-pass: define the check of the calls through function pointers in clause code, now
+        // that every foreign function that the harness takes as a pointer is known.
+        gcx.define_clause_fn_ptr_check();
+
         // Post-pass: inline remaining function calls in quantifier bodies.
         // build_quantifier_predicate handles checked arithmetic (StatementExpression
         // flattening, overflow simplification), but user-defined function calls

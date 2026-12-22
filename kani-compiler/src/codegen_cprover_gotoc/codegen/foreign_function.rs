@@ -11,10 +11,9 @@ use std::collections::HashSet;
 
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
-use crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
 use crate::kani_middle::nonnull_pointee;
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
-use cbmc::goto_program::{Expr, ExprValue, Location, Stmt, Symbol, Type};
+use cbmc::goto_program::{Expr, Location, Stmt, Symbol, Type};
 use cbmc::{InternString, InternedString};
 use lazy_static::lazy_static;
 use rustc_public::CrateDef;
@@ -41,6 +40,12 @@ lazy_static! {
         ])
     };
 }
+
+/// The function that checks the target of a call through a function pointer in code that may run
+/// in a clause evaluation (see [`GotocCtx::codegen_clause_fn_ptr_check`]). The `__VERIFIER` prefix
+/// makes DFCC treat it as verification-internal, like the other functions of the clause effect
+/// check.
+const CLAUSE_FN_PTR_CHECK: &str = "__VERIFIER_kani_clause_fn_ptr_check";
 
 impl GotocCtx<'_, '_> {
     /// Generate the symbol and symbol table entry for foreign items.
@@ -101,66 +106,80 @@ impl GotocCtx<'_, '_> {
     /// The address of the foreign function `instance`, taken to call it through a function
     /// pointer (a `ReifyFnPointer` cast, or a function pointer in a constant).
     ///
-    /// In a harness that evaluates contract clauses, this is the address of a wrapper that fails
-    /// if a clause evaluation calls it, and then calls the function. The clause effect check
-    /// forbids a direct call of a foreign function in a clause, since it cannot see the effects
-    /// of its code (a C function, a CBMC built-in, a function of `kani_lib.c`). A call through a
-    /// pointer, which may have the Rust ABI, is indirect: the wrapper catches it, whatever the
-    /// ABI and whichever harness creates the pointer. Direct calls do not go through it.
+    /// The clause effect check forbids a direct call of a foreign function in a clause, since it
+    /// cannot see the effects of its code (a C function, a CBMC built-in, a function of
+    /// `kani_lib.c`). A call through a pointer, which may have the Rust ABI, is indirect: Kani
+    /// records the function here, and a call through a pointer in code that may run in a clause
+    /// fails if the pointer is one of the recorded functions ([`Self::codegen_clause_fn_ptr_check`]).
+    /// The pointer is the address of the function itself, so that it is equal to the same
+    /// function taken anywhere else, such as by C code or as the Rust function that defines its
+    /// symbol. A foreign declaration whose symbol a Rust function of the crate defines is not
+    /// recorded: a call through the pointer runs that body, which is clause code.
     pub fn codegen_foreign_fn_pointer(&mut self, instance: Instance, loc: Location) -> Expr {
-        let target = self.codegen_func_expr(instance, loc);
-        let depth = self.symbol_table.lookup(CLAUSE_DEPTH_SYMBOL).map(|depth| depth.to_expr());
-        let (Some(depth), ExprValue::Symbol { identifier }, Type::Code { parameters, return_type }) =
-            (depth, target.value(), target.typ())
-        else {
-            // The harness evaluates no clause, or the function is variadic, which Kani does not
-            // support.
-            return target.address_of();
-        };
-        let wrapper_name: InternedString = format!("{identifier}::kani_clause_pointer").intern();
-        if !self.symbol_table.contains(wrapper_name) {
-            let (parameters, return_type) = (parameters.clone(), (**return_type).clone());
-            let params: Vec<_> = parameters
-                .iter()
-                .enumerate()
-                .map(|(idx, param)| {
-                    let name = format!("{wrapper_name}::param_{idx}");
-                    let base_name = format!("param_{idx}");
-                    let typ = param.typ().clone();
-                    let sym = Symbol::variable(&name, &base_name, typ.clone(), loc)
-                        .with_is_parameter(true);
-                    let arg = sym.to_expr();
-                    self.symbol_table.insert(sym);
-                    (typ.as_parameter(Some(name.into()), Some(base_name.into())), arg)
-                })
-                .collect();
-            let zero = Expr::int_constant(0, depth.typ().clone());
-            let check = self.codegen_assert(
-                depth.eq(zero),
-                PropertyClass::ContractClause,
-                &format!(
-                    "contract clause calls the foreign function `{}` through a function pointer",
-                    instance.trimmed_name()
-                ),
-                loc,
-            );
-            let call = target.call(params.iter().map(|(_, arg)| arg.clone()).collect());
-            let ret = if return_type.is_empty() {
-                Stmt::block(vec![call.as_stmt(loc), Stmt::ret(None, loc)], loc)
-            } else {
-                Stmt::ret(Some(call), loc)
-            };
-            let typ = Type::code(params.into_iter().map(|(param, _)| param).collect(), return_type);
-            let body = Stmt::block(vec![check, ret], loc);
-            self.symbol_table.insert(Symbol::function(
-                wrapper_name,
-                typ,
-                Some(body),
-                format!("{}::kani_clause_pointer", instance.name()),
-                loc,
-            ));
+        let ptr = self.codegen_func_expr(instance, loc).address_of();
+        let symbol = instance.mangled_name();
+        if !self.transformer.clause_code().defines_symbol(&symbol) {
+            let symbol = symbol.intern();
+            if !self.clause_foreign_fn_ptrs.iter().any(|(recorded, ..)| *recorded == symbol) {
+                self.clause_foreign_fn_ptrs.push((
+                    symbol,
+                    instance.trimmed_name(),
+                    ptr.clone(),
+                    loc,
+                ));
+            }
         }
-        self.symbol_table.lookup(wrapper_name).unwrap().to_expr().address_of()
+        ptr
+    }
+
+    /// A statement to run before a call through the function pointer `ptr`, if the code may run
+    /// in a clause evaluation: it fails if the evaluation calls one of the foreign functions that
+    /// the harness takes as a function pointer ([`Self::codegen_foreign_fn_pointer`]). The check
+    /// is a call to a function that [`Self::define_clause_fn_ptr_check`] defines once the code of
+    /// the harness is generated, when all these functions are known.
+    pub fn codegen_clause_fn_ptr_check(&mut self, ptr: Expr, loc: Location) -> Option<Stmt> {
+        let depth = self.clause_depth_in_clause_code()?;
+        let check = self
+            .ensure(CLAUSE_FN_PTR_CHECK, |gcx, name| {
+                let param_name = format!("{name}::ptr");
+                let param = Symbol::variable(&param_name, "ptr", Type::void_pointer(), loc)
+                    .with_is_parameter(true);
+                gcx.symbol_table.insert(param);
+                let param =
+                    Type::void_pointer().as_parameter(Some(param_name.into()), Some("ptr".into()));
+                Symbol::function(name, Type::code(vec![param], Type::empty()), None, name, loc)
+            })
+            .to_expr();
+        let zero = Expr::int_constant(0, depth.typ().clone());
+        let call = check.call(vec![ptr.cast_to(Type::void_pointer())]).as_stmt(loc);
+        Some(depth.neq(zero).if_then_else(call, None, loc))
+    }
+
+    /// Define the function that [`Self::codegen_clause_fn_ptr_check`] calls, if the harness calls
+    /// it: it fails for each foreign function that the harness takes as a function pointer, with
+    /// the location where the harness first takes it.
+    pub fn define_clause_fn_ptr_check(&mut self) {
+        let Some(param) = self.symbol_table.lookup(format!("{CLAUSE_FN_PTR_CHECK}::ptr")) else {
+            return;
+        };
+        let ptr = param.to_expr();
+        let mut stmts: Vec<Stmt> = self
+            .clause_foreign_fn_ptrs
+            .iter()
+            .map(|(_, name, target, loc)| {
+                self.codegen_assert(
+                    ptr.clone().neq(target.clone().cast_to(Type::void_pointer())),
+                    PropertyClass::ContractClause,
+                    &format!("contract clause calls the foreign function `{name}` through a function pointer"),
+                    *loc,
+                )
+            })
+            .collect();
+        stmts.push(Stmt::ret(None, Location::none()));
+        self.symbol_table.update_fn_declaration_with_definition(
+            CLAUSE_FN_PTR_CHECK,
+            Stmt::block(stmts, Location::none()),
+        );
     }
 
     /// Generate a function call to a foreign function by potentially casting arguments and return value, since

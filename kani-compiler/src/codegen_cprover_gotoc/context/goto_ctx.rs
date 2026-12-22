@@ -109,6 +109,10 @@ pub struct GotocCtx<'tcx, 'r> {
     pub quantifier_spans: HashMap<InternedString, Span>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
+    /// The foreign functions that the harness takes as function pointers, by symbol, with their
+    /// name, their address and the location where the harness first takes it (see
+    /// `codegen_foreign_fn_pointer`).
+    pub clause_foreign_fn_ptrs: Vec<(InternedString, String, Expr, Location)>,
     /// The instance of the function under contract verification whose `modifies` clause the
     /// contract instrumentation enforces in this harness, if any (see `check_contract_instance`).
     pub enforced_contract_instance: Option<Instance>,
@@ -147,6 +151,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
             checked_quantifiers: HashSet::new(),
+            clause_foreign_fn_ptrs: vec![],
             enforced_contract_instance: None,
         }
     }
