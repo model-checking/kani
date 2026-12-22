@@ -1,0 +1,31 @@
+lane0.safety_check\
+- Status: SUCCESS\
+- Description: "`lane0` is replaced by its contract, so its reference argument `v` must be non-null, aligned and dereferenceable"
+
+safety_check\
+- Status: SUCCESS\
+- Description: "`CustomSimd::<T, LANES>::first` is replaced by its contract, so its reference argument `self` must be non-null, aligned and dereferenceable"
+
+tag_of.safety_check\
+- Status: SUCCESS\
+- Description: "`tag_of` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable"
+
+wrapper_lane0.safety_check\
+- Status: SUCCESS\
+- Description: "`wrapper_lane0` is replaced by its contract, so its reference argument `w` must be non-null, aligned and dereferenceable"
+
+last_lane0.safety_check\
+- Status: SUCCESS\
+- Description: "`last_lane0` is replaced by its contract, so its reference argument `a` must be non-null, aligned and dereferenceable"
+
+count.safety_check\
+- Status: SUCCESS\
+- Description: "`count` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable"
+
+Failed Checks: `lane0` is replaced by its contract, so its reference argument `v` must be non-null, aligned and dereferenceable
+Failed Checks: `tag_of` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable
+Failed Checks: `count` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable
+Failed Checks: Checking the alignment of a reference to a value that holds a SIMD vector with a padded layout (Kani models the vector without its padding) is not currently supported by Kani
+Failed Checks: Checking a reference to `Tail<[U8x10]>` (Kani models the SIMD vectors that it holds without the padding of their layout) is not currently supported by Kani
+
+Complete - 16 successfully verified harnesses, 5 failures, 21 total.

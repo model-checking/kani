@@ -570,6 +570,60 @@ impl GotocHook for IsAllocated {
     }
 }
 
+/// `kani::mem::modeled_size_of_val(ptr)`: the number of bytes that Kani's model of the pointee of
+/// `ptr` occupies, see [GotocCtx::modeled_size_of_val]. A pointee type for which Kani cannot
+/// compute it is reported as unsupported.
+struct ModeledSizeOfVal;
+impl GotocHook for ModeledSizeOfVal {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let ptr = fargs.pop().unwrap();
+        let pointee_ty = instance.args().0[0].expect_ty().to_owned();
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let Some(size) = gcx.modeled_size_of_val(pointee_ty, ptr) else {
+            return gcx.codegen_unimplemented_stmt(
+                &format!(
+                    "Checking a reference to `{pointee_ty}` (Kani models the SIMD vectors that it \
+                     holds without the padding of their layout)"
+                ),
+                loc,
+                "https://github.com/model-checking/kani/issues/new/choose",
+            );
+        };
+        let ret_type = ret_place.goto_expr.typ().clone();
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(size.cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
 /// This is the hook for the `kani::float::float_to_int_in_range` intrinsic
 /// TODO: This should be replaced by a Rust function instead so that it's
 /// independent of the backend
@@ -1758,6 +1812,7 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
+        (KaniHook::ModeledSizeOfVal, Rc::new(ModeledSizeOfVal)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),

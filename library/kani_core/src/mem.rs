@@ -251,6 +251,10 @@ macro_rules! kani_mem {
         /// alignment of an unsized pointee come from the metadata of `ptr`. The pointee does not
         /// have to be initialized, nor to hold a valid value.
         ///
+        /// The bytes are those of Kani's model of the pointee, see [modeled_size_of_val], since
+        /// an allocation of a value only holds those: for a SIMD vector whose layout is padded,
+        /// they are fewer than the layout's.
+        ///
         /// Only meaningful in an assertion: for a pointer that is not valid, `is_allocated` may
         /// return either value. The compiler asserts it for the references in the arguments of a
         /// function that a harness replaces by its contract (`kani::stub_verified`), since the
@@ -259,10 +263,35 @@ macro_rules! kani_mem {
         #[kanitool::fn_marker = "IsDereferenceableRefModel"]
         fn is_dereferenceable_ref<T: $size_bound>(ptr: *const T) -> bool {
             let Some(size) = checked_size_of_raw(ptr) else { return false };
+            let modeled_size = modeled_size_of_val(ptr);
             let thin_ptr = ptr as *const ();
+            if modeled_size < size && !thin_ptr.is_null() && !is_ptr_aligned(ptr) {
+                // Without the padding of the vectors, a value that follows one in memory, such as
+                // the second element of an array of vectors, is not at its offset in the layout,
+                // so Kani cannot tell whether it is aligned.
+                crate::kani::unsupported(
+                    "Checking the alignment of a reference to a value that holds a SIMD vector \
+                     with a padded layout (Kani models the vector without its padding) is not \
+                     currently supported by Kani",
+                );
+            }
             !thin_ptr.is_null()
                 && is_ptr_aligned(ptr)
-                && (size == 0 || unsafe { is_allocated(thin_ptr, size) })
+                && (size == 0 || unsafe { is_allocated(thin_ptr, modeled_size) })
+        }
+
+        /// The number of bytes that Kani's model of the pointee of `ptr` occupies. It is the size
+        /// of the pointee in its layout, except for a SIMD vector whose layout is padded, such as
+        /// 10 lanes of `u8` in 16 bytes, which Kani models without the padding, and for a value
+        /// that holds such vectors. The size of a value with an unsized tail whose model Kani
+        /// cannot compute is reported as unsupported.
+        ///
+        /// The metadata of `ptr` must be valid, see [checked_size_of_raw].
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "ModeledSizeOfValHook"]
+        #[inline(never)]
+        fn modeled_size_of_val<T: $size_bound>(_ptr: *const T) -> usize {
+            kani_intrinsic()
         }
 
         /// Check if the pointer `_ptr` contains an allocated address of size equal or greater than `_size`.

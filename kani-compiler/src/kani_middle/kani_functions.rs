@@ -252,6 +252,8 @@ pub enum KaniHook {
     InitContracts,
     #[strum(serialize = "IsAllocatedHook")]
     IsAllocated,
+    #[strum(serialize = "ModeledSizeOfValHook")]
+    ModeledSizeOfVal,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]
