@@ -51,11 +51,10 @@ impl TargetFinder for InstrumentationVisitor<'_, '_> {
                 for (local, decl) in body.locals().iter().enumerate().skip(1).take(body.arg_count())
                 {
                     let place = Place::from(local);
-                    let info = PointeeInfo::from_ty(decl.ty);
-                    if let Ok(PointeeLayout::Sized { union_mask, .. }) =
-                        info.as_ref().map(PointeeInfo::layout)
+                    if self.needs_set(&place)
+                        && let Ok(info) = PointeeInfo::from_ty(decl.ty)
+                        && let PointeeLayout::Sized { union_mask, .. } = info.layout()
                         && union_mask.is_empty()
-                        && self.needs_set(&place)
                     {
                         self.push_target(MemoryInitOp::SetRef {
                             operand: Operand::Copy(place),
