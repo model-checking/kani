@@ -702,13 +702,15 @@ impl GotocCtx<'_, '_> {
     /// does for other locals, so that a later use of a pointer to them fails the dead object
     /// check. A dropped argument counts as address-taken: its drop passes its address to the drop
     /// glue, and a `Drop` implementation can keep it. Unsized arguments passed by value are fat
-    /// pointers to the caller's memory and are left alone.
+    /// pointers to the caller's memory and are left alone, and so are zero-sized arguments, whose
+    /// references are not their address (see `codegen_place_ref_stable`).
     fn codegen_dead_arguments(&mut self, loc: Location) -> Vec<Stmt> {
         let args: Vec<Local> = (1..=self.current_fn().arg_count())
             .filter(|local| {
                 (self.current_fn().is_address_taken_local(*local)
                     || self.current_fn().is_dropped_local(*local))
                     && !self.is_unsized_by_value_arg(*local)
+                    && !self.is_zst_stable(self.local_ty_stable(*local))
             })
             .collect();
         args.into_iter().map(|local| self.codegen_dead_object(local, loc)).collect()
