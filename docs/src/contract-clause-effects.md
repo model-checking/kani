@@ -125,6 +125,9 @@ A harness that does not reach `enter_contract_clause` evaluates no clause, so th
 
 Codegen inlines the code of a quantifier predicate (`kani::forall!`, `kani::exists!`) into the quantified expression, which cannot contain the calls of the instrumentation.
 So the pass inserts nothing in that code: it reports an effect there as a compile error, and omits the marks of the objects that the evaluation creates.
+The quantified expression keeps the value of the predicate, but not the checks of its code: a panic or an assumption (see the definedness below).
+So in code that may run in an evaluation, codegen also calls the predicate on a nondeterministic value of the range before the quantified expression (`codegen_quantifier_definedness`), where these checks apply, if the predicate has an assertion, an assumption or a call.
+The call changes no memory of the program, since the pass rejects the effects of that code.
 
 The harnesses of a codegen unit share the bodies, so the pass processes each body once and keeps what the next harnesses need (`ClauseState`).
 

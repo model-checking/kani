@@ -1693,6 +1693,7 @@ fn handle_quantifier(
     let lower_bound_comparison = lower_bound.clone().le(new_variable_expr.clone());
     let upper_bound_comparison = new_variable_expr.clone().lt(upper_bound.clone());
     let range = lower_bound_comparison.and(upper_bound_comparison);
+    let definedness = codegen_quantifier_definedness(gcx, &instance, &fargs, loc);
 
     let quantifier_expr = match quantifier_kind {
         QuantifierKind::ForAll => {
@@ -1705,18 +1706,57 @@ fn handle_quantifier(
         }
     };
 
-    Stmt::block(
-        vec![
-            unwrap_or_return_codegen_unimplemented_stmt!(
-                gcx,
-                gcx.codegen_place_stable(assign_to, loc)
-            )
+    let assign =
+        unwrap_or_return_codegen_unimplemented_stmt!(gcx, gcx.codegen_place_stable(assign_to, loc))
             .goto_expr
-            .assign(quantifier_expr.cast_to(Type::CInteger(CIntType::Bool)), loc),
-            Stmt::goto(bb_label(target), loc),
-        ],
+            .assign(quantifier_expr.cast_to(Type::CInteger(CIntType::Bool)), loc);
+    Stmt::block(
+        definedness.into_iter().chain([assign, Stmt::goto(bb_label(target), loc)]).collect(),
         loc,
     )
+}
+
+/// In code that may run in a clause evaluation, a call of the predicate of a quantifier on a
+/// nondeterministic value of its range, before the quantified expression.
+///
+/// The code that a clause runs must be defined and must not assume a condition that may not
+/// hold, which codegen checks in that code (see `codegen_panic_in_clause_code`). The quantified
+/// expression keeps the value of the predicate, but not the checks of its code, such as a
+/// division by zero, a failed `assert!` or a `kani::assume`. The call runs that code with its
+/// checks, so a clause fails if they fail for some value of the range. The call changes no memory
+/// of the program: `ClauseEffectPass` rejects an effect in the code of a quantifier predicate.
+/// Without checks in the predicate (no assertion, assumption or call), there is nothing to keep.
+fn codegen_quantifier_definedness(
+    gcx: &mut GotocCtx,
+    instance: &Instance,
+    fargs: &[Expr],
+    loc: Location,
+) -> Option<Stmt> {
+    gcx.clause_depth_in_clause_code()?;
+    let closure = find_closure_instance(instance)?;
+    let body = match &gcx.symbol_table.lookup(closure.mangled_name())?.value {
+        SymbolValues::Stmt(stmt) => stmt.clone(),
+        _ => return None,
+    };
+    if !scan_quantifier_statement(&body, QuantifierScan::MayDiscard) {
+        return None;
+    }
+    let (lower_bound, upper_bound, predicate) = (&fargs[0], &fargs[1], &fargs[2]);
+    let typ = lower_bound.typ().clone();
+    let (value, value_decl) = gcx.decl_temp_variable(typ.clone(), Some(Expr::nondet(typ)), loc);
+    let mut stmts = vec![value_decl];
+    let env = if predicate.is_symbol() {
+        predicate.clone().address_of()
+    } else {
+        let (env, env_decl) =
+            gcx.decl_temp_variable(predicate.typ().clone(), Some(predicate.clone()), loc);
+        stmts.push(env_decl);
+        env.address_of()
+    };
+    let call = gcx.codegen_func_expr(closure, loc).call(vec![env, value.clone()]).as_stmt(loc);
+    let in_range = lower_bound.clone().le(value.clone()).and(value.lt(upper_bound.clone()));
+    stmts.push(in_range.if_then_else(call, None, loc));
+    Some(Stmt::block(stmts, loc))
 }
 
 /// Build a pure expression for the quantifier predicate by looking up the

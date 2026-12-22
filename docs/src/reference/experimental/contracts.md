@@ -145,6 +145,7 @@ error: the `?` operator cannot be used in a `requires` clause
 These expressions are allowed inside a closure of the clause, and a `break` or `continue` may target a loop or a labeled block inside the clause.
 
 Kani also rejects at compile time an effect in the predicate of a quantifier (`kani::forall!`, `kani::exists!`) in a clause, since it cannot check the code of a quantifier at run time.
+The predicate must also be defined, and must not assume, for every value of its range, whether or not the quantifier needs that value: for example, `kani::forall!(|i in (0, 2)| 10 / x > i)` fails for `x == 0`.
 
 To rewrite a clause that Kani rejects:
 
