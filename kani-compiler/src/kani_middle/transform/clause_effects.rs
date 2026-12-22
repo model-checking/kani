@@ -125,15 +125,33 @@ impl ClauseEffectPass {
         let def = self.kani_functions[&function.into()];
         Instance::resolve(def, &GenericArgs(vec![])).unwrap()
     }
+
+    /// Whether a harness that reaches `instances` may evaluate a clause. Every clause evaluation
+    /// calls `enter_contract_clause`, also through the clause guard, so the harness evaluates no
+    /// clause if it does not reach that function. The exception is a body with clause regions
+    /// that an earlier harness of the codegen unit analyzed: the fast path may have removed the
+    /// bracket of its regions, and codegen still needs to know about them.
+    fn may_evaluate_clauses(
+        &self,
+        instances: &[Instance],
+        transformer: &BodyTransformation,
+    ) -> bool {
+        let enter = self.kani_functions.get(&KaniModel::EnterContractClause.into());
+        instances.iter().any(|instance| {
+            enter.is_some_and(|enter| instance.def.def_id() == enter.def_id())
+                || transformer.clause_state.roots.contains_key(instance)
+        })
+    }
 }
 
 impl GlobalPass for ClauseEffectPass {
-    fn is_enabled(&self, query_db: &QueryDb) -> bool {
-        query_db
-            .args()
-            .unstable_features
-            .iter()
-            .any(|feature| feature == "function-contracts" || feature == "loop-contracts")
+    /// The pass does not depend on `-Z function-contracts` or `-Z loop-contracts`, since Kani
+    /// evaluates clauses without these options too: by default, it asserts the contracts of the
+    /// functions that a harness calls, and the loop contract macros evaluate the expressions of
+    /// `on_entry`, `prev`, `loop_modifies` and `loop_decreases` in the function that contains
+    /// the loop. A harness that evaluates no clause costs nothing (see [`Self::transform`]).
+    fn is_enabled(&self, _query_db: &QueryDb) -> bool {
+        true
     }
 
     fn transform(
@@ -144,6 +162,10 @@ impl GlobalPass for ClauseEffectPass {
         instances: Vec<Instance>,
         transformer: &mut BodyTransformation,
     ) -> bool {
+        if !self.may_evaluate_clauses(&instances, transformer) {
+            transformer.clause_code = ClauseCode::default();
+            return false;
+        }
         // The harnesses of a codegen unit share the body cache, and this pass runs for each of
         // them: process each body once, and keep what the next harnesses need.
         let mut modified = false;

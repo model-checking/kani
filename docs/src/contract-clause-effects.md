@@ -106,6 +106,8 @@ The contract macros assume the preconditions and postconditions themselves with 
 
 `ClauseEffectPass` (`kani-compiler/src/kani_middle/transform/clause_effects.rs`) is a global pass.
 It runs after the passes that add instrumentation, so that their code is checked too.
+It runs with or without `-Z function-contracts` and `-Z loop-contracts`, since Kani evaluates clauses without them: it asserts the contracts of the functions that a harness calls by default, and the loop contract macros evaluate the expressions of `on_entry`, `prev`, `loop_modifies` and `loop_decreases` in the function.
+A harness that does not reach `enter_contract_clause` evaluates no clause, so the pass returns before it looks at the bodies, unless an earlier harness of the codegen unit found clause regions in a body that this harness reaches (the fast path may have removed their bracket).
 
 1. It finds the *clause regions* of each body: the blocks from the call that starts an evaluation to the end of the evaluation.
 2. It computes the *clause code*: the functions that the regions reach in the call graph.
