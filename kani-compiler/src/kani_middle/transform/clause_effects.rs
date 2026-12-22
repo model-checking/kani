@@ -411,6 +411,9 @@ struct Region {
     /// A block of the region that leaves the evaluation without ending it: a `Return`, or the
     /// block that starts the evaluation again (a jump back before the clause).
     exit: Option<BasicBlockIdx>,
+    /// Whether the region reaches a block with other nested evaluations open than before: the
+    /// code left one of them before its end (see [`region_from`]).
+    unmatched: bool,
     /// Whether the evaluation uses a clause guard, which ends it when it is dropped.
     guarded: bool,
     blocks: Vec<BasicBlockIdx>,
@@ -483,19 +486,34 @@ fn find_regions(body: &Body) -> Vec<Region> {
         else {
             continue;
         };
-        let Callee::Direct(instance) = callee(func, locals) else { continue };
-        let guard = if is_enter_guard(instance) {
-            Some(destination.local)
-        } else if is_kani(instance, KaniModel::EnterContractClause) {
-            None
-        } else {
-            continue;
-        };
+        let Some(guard) = bracket_start(func, destination, locals) else { continue };
         regions.push(region_from(body, enter, *target, guard));
     }
     regions
 }
 
+/// If the call of `func` with `destination` starts a clause evaluation, the guard of the
+/// evaluation, if it has one.
+fn bracket_start(
+    func: &Operand,
+    destination: &Place,
+    locals: &[LocalDecl],
+) -> Option<Option<Local>> {
+    match callee(func, locals) {
+        Callee::Direct(instance) if is_enter_guard(instance) => Some(Some(destination.local)),
+        Callee::Direct(instance) if is_kani(instance, KaniModel::EnterContractClause) => Some(None),
+        _ => None,
+    }
+}
+
+/// The region of the evaluation that the call in `enter` starts, which continues in `start`.
+///
+/// The evaluation may start other evaluations inline before its end, which nest in it: e.g. the
+/// `loop_decreases` or `on_entry` of a loop with a loop contract in a `requires` clause, which
+/// the loop contract macros evaluate in the body that contains the loop. Their code is part of
+/// this evaluation, so the traversal goes through them: it keeps the nested evaluations that are
+/// open, innermost last, with their guard if they have one, and only the end of this evaluation
+/// ends the region. Nested evaluations through calls are in other bodies.
 fn region_from(
     body: &Body,
     enter: BasicBlockIdx,
@@ -506,63 +524,83 @@ fn region_from(
     let mut blocks = vec![];
     let mut checks = vec![];
     let mut exit = None;
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::from([start]);
-    while let Some(bb) = queue.pop_front() {
-        if !visited.insert(bb) {
+    let mut unmatched = false;
+    let mut visited: HashMap<BasicBlockIdx, Vec<Option<Local>>> = HashMap::new();
+    let mut queue = VecDeque::from([(start, vec![])]);
+    while let Some((bb, mut nested)) = queue.pop_front() {
+        if let Some(seen) = visited.get(&bb) {
+            // Evaluations nest like the code that the macros generate: a block reached with
+            // other open evaluations was reached by leaving one of them before its end.
+            if *seen != nested {
+                unmatched = true;
+                exit.get_or_insert(bb);
+            }
             continue;
         }
+        visited.insert(bb, nested.clone());
         blocks.push(bb);
-        // A `Return`, the block that starts this evaluation, or the start of another evaluation
-        // of the same body: the code that the evaluation reaches before its end cannot start
-        // another bracket of the contract macros, so the evaluation was left (e.g. by a `break`
-        // to an outer loop, after which a loop contract evaluates its expressions). Nested
-        // evaluations through calls are in other bodies.
-        if bb == enter
-            || matches!(body.blocks[bb].terminator.kind, TerminatorKind::Return)
-            || starts_evaluation(&body.blocks[bb], locals)
-        {
+        // A `Return`, or the block that starts this evaluation: the evaluation was left (e.g. by
+        // a `break` to an outer loop).
+        if bb == enter {
+            exit.get_or_insert(bb);
+            continue;
+        }
+        let block = &body.blocks[bb];
+        if matches!(block.terminator.kind, TerminatorKind::Return) {
             exit.get_or_insert(bb);
         }
-        // `guard.done = true` follows the end of the evaluation. It ends the region also when the
-        // fast path removed the check.
-        let done = guard.is_some_and(|guard| {
-            body.blocks[bb].statements.iter().any(|stmt| {
+        // `guard.done = true` follows the end of an evaluation with a guard. It ends it also when
+        // the fast path removed the check.
+        let current = nested.last().copied().unwrap_or(guard);
+        let done = current.is_some_and(|guard| {
+            block.statements.iter().any(|stmt| {
                 matches!(&stmt.kind, StatementKind::Assign(place, _)
                     if place.local == guard && !place.projection.is_empty())
             })
         });
         if done {
-            continue;
-        }
-        let terminator = &body.blocks[bb].terminator;
-        let end = match &terminator.kind {
-            TerminatorKind::Drop { place, .. } => {
-                guard.is_some_and(|guard| place.local == guard && place.projection.is_empty())
+            if nested.pop().is_none() {
+                continue;
             }
-            TerminatorKind::Call { func, .. } => match callee(func, locals) {
-                Callee::Direct(instance) if is_kani(instance, KaniHook::ClauseEffectsCheck) => {
-                    checks.push(bb);
-                    true
+        }
+        let current = nested.last().copied().unwrap_or(guard);
+        // Whether the terminator ends the innermost open evaluation.
+        let end = match &block.terminator.kind {
+            TerminatorKind::Drop { place, .. } => {
+                current.is_some_and(|guard| place.local == guard && place.projection.is_empty())
+            }
+            TerminatorKind::Call { func, destination, .. } => {
+                if let Some(nested_guard) = bracket_start(func, destination, locals) {
+                    nested.push(nested_guard);
+                    false
+                } else {
+                    match callee(func, locals) {
+                        // The check of a nested evaluation does not end it, its exit does.
+                        Callee::Direct(instance)
+                            if is_kani(instance, KaniHook::ClauseEffectsCheck) =>
+                        {
+                            if nested.is_empty() {
+                                checks.push(bb);
+                            }
+                            nested.is_empty()
+                        }
+                        Callee::Direct(instance) => {
+                            is_kani(instance, KaniModel::ExitContractClause)
+                                && nested.last().is_none_or(|nested_guard| nested_guard.is_none())
+                        }
+                        Callee::Indirect => false,
+                    }
                 }
-                Callee::Direct(instance) => is_kani(instance, KaniModel::ExitContractClause),
-                Callee::Indirect => false,
-            },
+            }
             _ => false,
         };
-        if !end {
-            queue.extend(terminator.successors());
+        if end && nested.pop().is_none() {
+            continue;
         }
+        queue.extend(block.terminator.successors().into_iter().map(|bb| (bb, nested.clone())));
     }
     blocks.sort();
-    Region { enter, exit, guarded: guard.is_some(), blocks, checks }
-}
-
-/// Whether the terminator of `block` starts a clause evaluation.
-fn starts_evaluation(block: &BasicBlock, locals: &[LocalDecl]) -> bool {
-    matches!(&block.terminator.kind, TerminatorKind::Call { func, .. }
-        if matches!(callee(func, locals), Callee::Direct(instance)
-            if is_enter_guard(instance) || is_kani(instance, KaniModel::EnterContractClause)))
+    Region { enter, exit, unmatched, guarded: guard.is_some(), blocks, checks }
 }
 
 /// Whether the terminator of `block` calls `enter_contract_clause` or `exit_contract_clause`.
@@ -1618,7 +1656,9 @@ fn leak_saved_values(body: &mut Body, saved: &HashSet<Local>) -> bool {
 /// evaluation would skip its check, and leave the depth of evaluation raised, so that the
 /// following evaluations would check nothing.
 fn reject_early_exit(tcx: TyCtxt, body: &Body, region: &Region) {
-    if region.guarded || region.exit.is_none() {
+    // The guard ends an evaluation that a `Return` leaves, but not a nested one that the code
+    // left.
+    if !region.unmatched && (region.guarded || region.exit.is_none()) {
         return;
     }
     // The call that starts the evaluation has the span of the clause.
