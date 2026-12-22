@@ -347,9 +347,9 @@ are the model's, and that the head forgets the stored tags of every object the h
 **Function contracts.** `proof_for_contract` checks the function with the aliasing checks, as any
 harness, and its `requires` and `ensures` clauses run in spec mode. A call that a contract
 replaces (`stub_verified`, and the inner calls of a recursive function under
-`proof_for_contract`) fails as unsupported, unless it runs inside a contract clause or the function
-has a footprint: a contract describes the values a function reads and writes, not its Tree
-Borrows events (see "Rationale").
+`proof_for_contract`) fails as unsupported, inside a contract clause too, unless the function has a
+footprint: a contract describes the values a function reads and writes, not its Tree Borrows events
+(see "Rationale").
 
 **CBMC dependency.** The feature needs two CBMC changes, both merged but not yet in a release
 (Kani pins CBMC 6.11.0, which predates them), so it should merge only once Kani's CBMC pin moves
