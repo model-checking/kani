@@ -700,12 +700,14 @@ impl GotocCtx<'_, '_> {
     /// `StorageDead` for them, and CBMC keeps the parameters of a goto function alive after the
     /// call. Mark the arguments whose address is taken as dead before the return, as `StorageDead`
     /// does for other locals, so that a later use of a pointer to them fails the dead object
-    /// check. Unsized arguments passed by value are fat pointers to the caller's memory and are
-    /// left alone.
+    /// check. A dropped argument counts as address-taken: its drop passes its address to the drop
+    /// glue, and a `Drop` implementation can keep it. Unsized arguments passed by value are fat
+    /// pointers to the caller's memory and are left alone.
     fn codegen_dead_arguments(&mut self, loc: Location) -> Vec<Stmt> {
         let args: Vec<Local> = (1..=self.current_fn().arg_count())
             .filter(|local| {
-                self.current_fn().is_address_taken_local(*local)
+                (self.current_fn().is_address_taken_local(*local)
+                    || self.current_fn().is_dropped_local(*local))
                     && !self.is_unsized_by_value_arg(*local)
             })
             .collect();

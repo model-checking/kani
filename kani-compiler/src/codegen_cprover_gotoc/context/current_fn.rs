@@ -12,7 +12,7 @@ use rustc_public::CrateDef;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
     BasicBlockIdx, Body, Local, LocalDecl, Operand, Place, ProjectionElem, Rvalue, StatementKind,
-    TerminatorKind, visit::Location, visit::MirVisitor,
+    Terminator, TerminatorKind, visit::Location, visit::MirVisitor,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{RigidTy, Span, TyKind};
@@ -38,6 +38,9 @@ pub struct CurrentFnCtx<'tcx> {
     local_names: HashMap<Local, InternedString>,
     /// Collection of variables that are used in a reference or address-of expression.
     address_taken_locals: HashSet<Local>,
+    /// Locals that a `Drop` terminator drops, in whole or in part, with drop glue that is not
+    /// empty.
+    dropped_locals: HashSet<Local>,
     /// Locals of contract-clause closures that hold copies of by-reference closure
     /// captures. See [CurrentFnCtx::is_capture_ref_local] for what qualifies.
     capture_ref_locals: HashSet<Local>,
@@ -84,24 +87,48 @@ pub struct LoopDecreases {
     pub span: Span,
 }
 
-struct AddressTakenLocalsCollector {
+struct AddressTakenLocalsCollector<'a> {
+    /// The local declarations of the body, for the types of dropped places.
+    locals: &'a [LocalDecl],
     /// Locals whose address, or the address of a part of which (a field, an element, a variant's
     /// field), appears in `Rvalue::Ref` or `Rvalue::AddressOf` expressions.
     address_taken_locals: HashSet<Local>,
+    /// Locals that a `Drop` terminator drops, in whole or in part, with drop glue that is not
+    /// empty. The drop passes the address of the place to the glue (see `codegen_drop`), and a
+    /// `Drop` implementation can keep that address. A drop with empty glue generates no code.
+    dropped_locals: HashSet<Local>,
 }
 
-impl MirVisitor for AddressTakenLocalsCollector {
+/// Whether `place` is in the memory of its local, i.e. does not go through a `Deref` (a place
+/// that does is in the memory a pointer points to).
+fn is_in_local(place: &Place) -> bool {
+    !place.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+}
+
+impl MirVisitor for AddressTakenLocalsCollector<'_> {
     fn visit_rvalue(&mut self, rvalue: &Rvalue, _location: Location) {
         match rvalue {
-            // A place that goes through a `Deref` is in the memory a pointer points to, not in the
-            // local itself.
-            Rvalue::Ref(_, _, p) | Rvalue::AddressOf(_, p)
-                if !p.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref)) =>
-            {
+            Rvalue::Ref(_, _, p) | Rvalue::AddressOf(_, p) if is_in_local(p) => {
                 self.address_taken_locals.insert(p.local);
             }
             _ => (),
         }
+    }
+
+    fn visit_terminator(&mut self, term: &Terminator, location: Location) {
+        if let TerminatorKind::Drop { place, .. } = &term.kind
+            && is_in_local(place)
+        {
+            // Without the type, assume that the glue runs code.
+            let has_glue = match place.ty(self.locals) {
+                Ok(ty) => !Instance::resolve_drop_in_place(ty).is_empty_shim(),
+                Err(_) => true,
+            };
+            if has_glue {
+                self.dropped_locals.insert(place.local);
+            }
+        }
+        self.super_terminator(term, location);
     }
 }
 
@@ -140,7 +167,11 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             .iter()
             .filter_map(|info| info.local().map(|local| (local, (&info.name).into())))
             .collect::<HashMap<_, _>>();
-        let mut visitor = AddressTakenLocalsCollector { address_taken_locals: HashSet::new() };
+        let mut visitor = AddressTakenLocalsCollector {
+            locals: body.locals(),
+            address_taken_locals: HashSet::new(),
+            dropped_locals: HashSet::new(),
+        };
         visitor.visit_body(body);
         let capture_ref_locals = compute_capture_ref_locals(
             gcx.tcx,
@@ -157,6 +188,7 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             arg_count,
             local_names,
             address_taken_locals: visitor.address_taken_locals,
+            dropped_locals: visitor.dropped_locals,
             capture_ref_locals,
             name,
             interned_readable_name: (&readable_name).into(),
@@ -240,6 +272,12 @@ impl<'tcx> CurrentFnCtx<'tcx> {
 
     pub fn is_address_taken_local(&self, local: Local) -> bool {
         self.address_taken_locals.contains(&local)
+    }
+
+    /// Whether a `Drop` terminator of the current function drops `local`, or a part of it, with
+    /// drop glue that is not empty.
+    pub fn is_dropped_local(&self, local: Local) -> bool {
+        self.dropped_locals.contains(&local)
     }
 
     /// Whether this function has any locals qualifying as capture-reference
