@@ -558,10 +558,8 @@ fn region_from(
                     if place.local == guard && !place.projection.is_empty())
             })
         });
-        if done {
-            if nested.pop().is_none() {
-                continue;
-            }
+        if done && nested.pop().is_none() {
+            continue;
         }
         let current = nested.last().copied().unwrap_or(guard);
         // Whether the terminator ends the innermost open evaluation.
