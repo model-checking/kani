@@ -982,10 +982,13 @@ impl ClauseEffectPass {
         for bb in blocks.iter().copied() {
             let fresh = fresh.get(&bb);
             // The terminator first, then the statements in reverse order, so that the splits
-            // keep the indices of the instructions that are still to be instrumented.
+            // keep the indices of the instructions that are still to be instrumented. The
+            // instrumentation of the terminator appends its temporaries to the statements of the
+            // block: only the statements that were there before are instrumented.
+            let statements = body.blocks()[bb].statements.len();
             let ops = self.terminator_ops(body, bb, fresh);
             insert(body, SourceInstruction::Terminator { bb }, ops);
-            for idx in (0..body.blocks()[bb].statements.len()).rev() {
+            for idx in (0..statements).rev() {
                 let ops = statement_ops(body, bb, idx, &address_taken, fresh);
                 insert(body, SourceInstruction::Statement { idx, bb }, ops);
             }
