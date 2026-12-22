@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - loop_modifies_write
+Verification failed for - loop_decreases_write

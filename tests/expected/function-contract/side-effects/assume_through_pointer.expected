@@ -1,0 +1,6 @@
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"
+
+Verification failed for - assume_check
+Verification failed for - assume_replace
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

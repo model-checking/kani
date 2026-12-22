@@ -1,0 +1,5 @@
+error: a contract clause must not exit early with `return`, `?`, `break` or `continue`
+hidden_exit.rs:24:5
+hidden_exit.rs:32:5
+hidden_exit.rs:40:5
+note: Kani checks the code of a loop contract expression after macro expansion, so this also applies to an exit that a macro produces

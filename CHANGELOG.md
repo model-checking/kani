@@ -4,6 +4,235 @@ This file contains notable changes (e.g. breaking changes, major changes, etc.) 
 
 This file was introduced starting Kani 0.23.0, so it only contains changes from version 0.23.0 onwards.
 
+## [0.69.0]
+
+### Rust toolchain
+Kani 0.69.0 uses `beta-2026-12-22`, the first Rust 1.102 beta, instead of a nightly toolchain. Kani follows the 1.102 betas until Rust 1.102.0 is released (2027-02-04), and then uses Rust stable releases.
+
+### Known issues
+The new check that contract clauses and loop contracts have no side effects (#5372) is not complete yet. It doesn't check a clause that runs inside another clause's evaluation, or the destructors of values that loop contract expressions create. A clause that calls a foreign `malloc` or `free` declared with integer types instead of pointers makes the compiler crash. A follow-up PR fixes these.
+
+### What's Changed
+* Add Arbitrary impl for char EscapeUnicode by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4784
+* Autoharness: configurable bounded-argument bounds, reported in the summary by @srivatsansamraj in https://github.com/model-checking/kani/pull/4793
+* docs: fix issue reference for the --restrict-vtable soundness caveat by @tautschnig in https://github.com/model-checking/kani/pull/4810
+* Autoharness: skip const-generic fns with const-block preconditions by @feliperodri in https://github.com/model-checking/kani/pull/4820
+* Treat optional hooks as optional in the missing-function check by @srivatsansamraj in https://github.com/model-checking/kani/pull/4799
+* Autoharness: support pattern types (RigidTy::Pat)  by @Tianshu-Huang in https://github.com/model-checking/kani/pull/4780
+* Resolve multi-candidate methods on impls defined outside the type's module by @kasimte in https://github.com/model-checking/kani/pull/4778
+* arbitrary.md: fix unclosed code block by @DanielEScherzer in https://github.com/model-checking/kani/pull/4845
+* verification-results.md: fix broken link to check results section by @DanielEScherzer in https://github.com/model-checking/kani/pull/4844
+* RFC: Structured verification results (export-json) by @ivmat in https://github.com/model-checking/kani/pull/4727
+* Normalize type projections when computing pointer metadata by @feliperodri in https://github.com/model-checking/kani/pull/4815
+* Walk the pattern type inside NonNull when codegenning a Box by @srivatsansamraj in https://github.com/model-checking/kani/pull/4801
+* Autoharness: verify all formatting trait implementations by @srivatsansamraj in https://github.com/model-checking/kani/pull/4802
+* Autoharness: support `&CStr` arguments under --bounded-arguments by @srivatsansamraj in https://github.com/model-checking/kani/pull/4804
+* Fix byte/char index desync in last_two_items_of_path_match by @kasimte in https://github.com/model-checking/kani/pull/4828
+* docs: fix concrete playback links in usage.md and verification-results.md by @NotAFlightRisk in https://github.com/model-checking/kani/pull/4878
+* Autoharness: support `&ByteStr` arguments under --bounded-arguments by @srivatsansamraj in https://github.com/model-checking/kani/pull/4806
+* Autoharness: support `&Formatter` and `&mut Formatter` arguments under --bounded-arguments by @srivatsansamraj in https://github.com/model-checking/kani/pull/4824
+* Recover from an interrupted Kani bundle download by @feliperodri in https://github.com/model-checking/kani/pull/4873
+* Fix stale signature assertion for the catch_unwind intrinsic by @feliperodri in https://github.com/model-checking/kani/pull/4819
+* Fix assert! and cover! expansions in expression contexts by @trevordcampbell in https://github.com/model-checking/kani/pull/4875
+* Add Arbitrary implementation for std::ascii::EscapeDefault by @acearyanarun in https://github.com/model-checking/kani/pull/4782
+* LLBC: translate wrapping arithmetic as wrapping, and cover what the Charon bump will touch by @feliperodri in https://github.com/model-checking/kani/pull/4881
+* Model SIMD pointer lanes as integers of the same width by @feliperodri in https://github.com/model-checking/kani/pull/4869
+* LLBC: name inherent methods instead of aborting, and deduplicate the name builders by @feliperodri in https://github.com/model-checking/kani/pull/4882
+* Move the Charon pin to current and drop the patch machinery by @feliperodri in https://github.com/model-checking/kani/pull/4883
+* Instantiate path generic arguments during type resolution by @kasimte in https://github.com/model-checking/kani/pull/4865
+* Re-enable the std_codegen test by @tautschnig in https://github.com/model-checking/kani/pull/4895
+* Re-enable loop_assigns_for_vec with an invariant that establishes the length by @tautschnig in https://github.com/model-checking/kani/pull/4896
+* Fix -Z uninit-checks compiler hang on cyclic points-to graphs by @tautschnig in https://github.com/model-checking/kani/pull/4898
+* Fix -Z uninit-checks panic on zero-sized primitive layouts by @tautschnig in https://github.com/model-checking/kani/pull/4899
+* Support -Z valid-value-checks for scalar niche-optimized enums by @tautschnig in https://github.com/model-checking/kani/pull/4900
+* Fix compiler_builtins upstream monomorphizations errors by inlining kani_contract_mode by @zjp-CN in https://github.com/model-checking/kani/pull/4312
+* Report the failure exit code under `--quiet` by @ivmat in https://github.com/model-checking/kani/pull/4771
+* Autoharness: support `&Wtf8` arguments under --bounded-arguments by @srivatsansamraj in https://github.com/model-checking/kani/pull/4809
+* Fetch a candidate's MIR with the provider that serves its body kind by @feliperodri in https://github.com/model-checking/kani/pull/4848
+* Strip the crate prefix from scanner names to match kani list by @Tianshu-Huang in https://github.com/model-checking/kani/pull/4903
+* Ignore empty and repeated whitespace in `RUSTFLAGS` by @feliperodri in https://github.com/model-checking/kani/pull/4835
+* Fix ICE on pattern types over wide pointers under -Z valid-value-checks by @Tianshu-Huang in https://github.com/model-checking/kani/pull/4856
+* Build and lint the LLBC backend with warnings denied in its CI job by @feliperodri in https://github.com/model-checking/kani/pull/4886
+* Handle failed constant evaluation gracefully in reachability by @feliperodri in https://github.com/model-checking/kani/pull/4818
+* Autoharness: generate `&Wtf8` values with unpaired surrogates by @srivatsansamraj in https://github.com/model-checking/kani/pull/4862
+* Autoharness: do not derive `Arbitrary` through a `NonNull` field by @srivatsansamraj in https://github.com/model-checking/kani/pull/4864
+* benchcomp: scale the solver-time threshold to whether the SAT instance changed by @feliperodri in https://github.com/model-checking/kani/pull/4846
+* Report variadic functions with a non-C ABI as unsupported by @feliperodri in https://github.com/model-checking/kani/pull/4836
+* Say why `kani_contract_mode` is `#[inline]` while the other contract markers are not by @feliperodri in https://github.com/model-checking/kani/pull/4912
+* Add a weekly Charon update job, and run the LLBC regression in the toolchain job by @tautschnig in https://github.com/model-checking/kani/pull/4920
+* Keep a rustc wrapper out of Kani's build by @feliperodri in https://github.com/model-checking/kani/pull/4872
+* Raise the harness timeout of the cargo_autoharness_fmt_impls test by @tautschnig in https://github.com/model-checking/kani/pull/4923
+* Stop after codegen with `-Z lean` instead of failing to link a goto model by @tautschnig in https://github.com/model-checking/kani/pull/4924
+* Fail verification when CBMC exits abnormally after reporting results by @Talha-Dmr in https://github.com/model-checking/kani/pull/4910
+* Remove the unreachable `deref_box` by @srivatsansamraj in https://github.com/model-checking/kani/pull/4861
+* Make the LLBC regression require Kani to exit successfully by @tautschnig in https://github.com/model-checking/kani/pull/4925
+* Report SIMD intrinsics on non-SIMD operands as unsupported by @srivatsansamraj in https://github.com/model-checking/kani/pull/4922
+* Resolve fn-pointer type arguments in contract target paths by @kasimte in https://github.com/model-checking/kani/pull/4916
+* Treat pointer and `Box` locals of function items as ordinary variables by @srivatsansamraj in https://github.com/model-checking/kani/pull/4892
+* Fill omitted defaulted generic parameters during type resolution by @kasimte in https://github.com/model-checking/kani/pull/4915
+* Use a null pointer for zero-sized slice targets of modifies clauses by @Talha-Dmr in https://github.com/model-checking/kani/pull/4932
+* Only use CBMC results that are followed by CBMC's overall status by @Talha-Dmr in https://github.com/model-checking/kani/pull/4928
+* Autoharness: try `()` when instantiating generic functions by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4880
+* Report a SIMD intrinsic monomorphized with a scalar instead of crashing by @feliperodri in https://github.com/model-checking/kani/pull/4927
+* Fix coverage region parsing for filenames with spaces by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4936
+* Keep loop attributes and labels when rewriting `while let` and `for` loops with a loop invariant by @Talha-Dmr in https://github.com/model-checking/kani/pull/4930
+* Only rewrite the jumps that leave a `prev` loop's body by @tautschnig in https://github.com/model-checking/kani/pull/4937
+* Stop a SIMD comparison with float mask lanes from aborting the crate by @feliperodri in https://github.com/model-checking/kani/pull/4951
+* Fix missing thread prefixes in parallel verification output by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4944
+* Fix codegen crashes on SVE tuples and non-power-of-two `Simd` on aarch64 by @feliperodri in https://github.com/model-checking/kani/pull/4964
+* CI: install z3 from its release on macOS by @feliperodri in https://github.com/model-checking/kani/pull/5038
+* Support `simd_reduce_max` and `simd_reduce_min` on integer lanes by @srivatsansamraj in https://github.com/model-checking/kani/pull/4934
+* Migrate --export-json to the RFC 0015 document shape by @ivmat in https://github.com/model-checking/kani/pull/4941
+* Fix compiletest help commands panicking after printing usage by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4945
+* Run each harness as its own rayon job so `-j N` workers do not idle at the end of a run by @jadenfix in https://github.com/model-checking/kani/pull/5031
+* Check `#[kani::loop_decreases]` clauses whose measure is a variable by @Talha-Dmr in https://github.com/model-checking/kani/pull/4946
+* Support the `abort_immediate` intrinsic by @kasimte in https://github.com/model-checking/kani/pull/5037
+* Handle let-chain conditions in #[kani::loop_invariant] by @kasimte in https://github.com/model-checking/kani/pull/4948
+* Fix seven compiler crashes found by @nuczyc by @feliperodri in https://github.com/model-checking/kani/pull/5006
+* Keep a contract's harnesses in kani list when the harness is declared first by @Tianshu-Huang in https://github.com/model-checking/kani/pull/5106
+* Restructure and update the autoharness reference page by @CYJ904 in https://github.com/model-checking/kani/pull/4991
+* Keep earlier PointerGenerator pointers valid when generating more by @feliperodri in https://github.com/model-checking/kani/pull/5108
+* Keep loop attributes on rewritten for loops and add loop-only locals to loop_modifies by @Talha-Dmr in https://github.com/model-checking/kani/pull/4947
+* Move an owned receiver into the replace closure so const fns with contracts compile by @kasimte in https://github.com/model-checking/kani/pull/4985
+* Make KaniIter for Range::len total so a symbolic range with start > end does not underflow by @kasimte in https://github.com/model-checking/kani/pull/4956
+* Fix projections after a subslice at mir-opt-level 2 by @srivatsansamraj in https://github.com/model-checking/kani/pull/4973
+* Fix compiler panics on structs and tuples with a slice tail by @sankalpsthakur in https://github.com/model-checking/kani/pull/5034
+* Report invalid SIMD splat/extract/insert/shuffle instantiations as unsupported by @srivatsansamraj in https://github.com/model-checking/kani/pull/4972
+* Report an invalid `bool` constant as undefined behavior by @srivatsansamraj in https://github.com/model-checking/kani/pull/4975
+* Autoharness: fail a harness that no generated input reaches by @srivatsansamraj in https://github.com/model-checking/kani/pull/4978
+* Evaluate `overflow_checks()` to the session's setting by @srivatsansamraj in https://github.com/model-checking/kani/pull/4980
+* Report simd_reduce_max/min with a result type other than the lane type as unsupported by @srivatsansamraj in https://github.com/model-checking/kani/pull/5044
+* Read constant pointer offsets and slice lengths from the pointer by @srivatsansamraj in https://github.com/model-checking/kani/pull/4976
+* Report downcast into uninhabited enum variant as unsupported instead of crashing by @CYJ904 in https://github.com/model-checking/kani/pull/5119
+* Rebase mined getter invariants onto the receiver's field path by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/5087
+* Ignore `min_length` of a constant index into an array by @srivatsansamraj in https://github.com/model-checking/kani/pull/4974
+* Do not panic in `kani-cov` on files without coverage results by @sankalpsthakur in https://github.com/model-checking/kani/pull/5139
+* Don't ICE when rustc changes the return type of `catch_unwind` by @paulocsanz in https://github.com/model-checking/kani/pull/4996
+* Write the RFC 0015 INCOMPLETE marker before --export-json verification by @ivmat in https://github.com/model-checking/kani/pull/5062
+* Autoharness: support MultiCharEq searcher arguments under --bounded-arguments by @CYJ904 in https://github.com/model-checking/kani/pull/5064
+* Resolve method-level generics in trait stubs and contracts by @v3risec in https://github.com/model-checking/kani/pull/5135
+* Fix nested quantifier capture projection and guard unsupported safety checks by @v3risec in https://github.com/model-checking/kani/pull/5136
+* Fix `--concrete-playback=inplace` inside a workspace member by @sankalpsthakur in https://github.com/model-checking/kani/pull/5142
+* Pin Z3 in kani-dependencies and bump it automatically by @feliperodri in https://github.com/model-checking/kani/pull/5039
+* Fix aliasing UB in the async executor and in a copy test by @feliperodri in https://github.com/model-checking/kani/pull/5058
+* Report explicit tail calls as unsupported instead of panicking by @mvanhorn in https://github.com/model-checking/kani/pull/5152
+* Switch the macos-14 CI jobs to macos-15 by @srivatsansamraj in https://github.com/model-checking/kani/pull/5138
+* Preserve specialization `default` in function contract attributes by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5153
+* Fix debug assertion in `determine_targets` for autoharness with `--harness` by @ivmat in https://github.com/model-checking/kani/pull/5063
+* Replace deprecated serde_yaml with serde-saphyr in compiletest by @jadhavgaurav in https://github.com/model-checking/kani/pull/5012
+* Fix ICE reading the discriminant of an enum whose niche starts above u64::MAX by @frederickjjoubert in https://github.com/model-checking/kani/pull/5066
+* Parse CBMC `--show-properties` output by @r-near in https://github.com/model-checking/kani/pull/5092
+* Fix loop contract attributes on loops in match arms by @v3risec in https://github.com/model-checking/kani/pull/5134
+* Fix value-validity checks for initialization stores and field projections by @v3risec in https://github.com/model-checking/kani/pull/5057
+* Avoid saturating method calls in contract clause depth helpers by @r-near in https://github.com/model-checking/kani/pull/5093
+* Fix atomic store reads and initialization tracking by @v3risec in https://github.com/model-checking/kani/pull/5115
+* Add end-to-end tests for the RFC 0015 export by @ivmat in https://github.com/model-checking/kani/pull/5154
+* Autoharness: skip fns whose `const {}` blocks depend on a substituted type by @acearyanarun in https://github.com/model-checking/kani/pull/4981
+* Respect explicit stubs when detecting contract-generation cycles by @Kieran-Hulsman in https://github.com/model-checking/kani/pull/5008
+* Autoharness: report bounded Rc/Arc reference-count models by @acearyanarun in https://github.com/model-checking/kani/pull/5070
+* Reuse the verify-std build when its inputs are unchanged by @srivatsansamraj in https://github.com/model-checking/kani/pull/5133
+* Support ordinary stubs of functions with contracts by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5204
+* Give the x87_f80_raw lang item its rustc size by @feliperodri in https://github.com/model-checking/kani/pull/5197
+* Do not reuse a static's storage for an equal-bytes constant by @r-near in https://github.com/model-checking/kani/pull/5089
+* Avoid dereferencing volatile loads of zero-sized types by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5159
+* LLBC: translate MIR without rustc's optimizations, so Aeneas accepts generic code by @feliperodri in https://github.com/model-checking/kani/pull/5045
+* Uninit checks: support pointers to trait objects by @feliperodri in https://github.com/model-checking/kani/pull/5192
+* Scope autoharness default bounds to automatic harnesses by @acearyanarun in https://github.com/model-checking/kani/pull/5112
+* Reset memory initialization state in automatic harnesses by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5183
+* Report recursive calls in delayed UB analysis instead of overflowing the stack by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5184
+* Keep delayed UB instrumentation specific to each harness by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5195
+* Accept source-built CBMC versions in the schema-validation test by @feliperodri in https://github.com/model-checking/kani/pull/5198
+* Reject ordinary stubs of contract targets by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5211
+* Lower native assertion failures through the GOTO panic hook by @v3risec in https://github.com/model-checking/kani/pull/5203
+* RFC: Panic conditions in function contracts by @tautschnig in https://github.com/model-checking/kani/pull/3893
+* Add panics_only_if and panics_if contract clauses by @tautschnig in https://github.com/model-checking/kani/pull/4230
+* Disable MIR inlining when stubbing is enabled by @r-near in https://github.com/model-checking/kani/pull/5095
+* C-FFI: declare C functions returning void as void by @sliedes in https://github.com/model-checking/kani/pull/5171
+* Preserve memory initialization checks at unresolved calls by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5172
+* Read a local unit value in the volatile ZST test by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5210
+* Fix arith_offset for zero-sized pointees by @v3risec in https://github.com/model-checking/kani/pull/5202
+* Build kissat for macOS 11.0 and check the bundle's minimum macOS by @feliperodri in https://github.com/model-checking/kani/pull/5161
+* Valid-value checks: check reads of untyped bytes, not untyped writes by @feliperodri in https://github.com/model-checking/kani/pull/5205
+* Update pin-project-lite to 0.2.19 by @xiaoxiangmoe in https://github.com/model-checking/kani/pull/5256
+* Fix -Z uninit-checks crash on cross-crate constructors used as functions by @acearyanarun in https://github.com/model-checking/kani/pull/5113
+* Document the (refcount) marker in the remaining autoharness passages by @acearyanarun in https://github.com/model-checking/kani/pull/5245
+* Add `--output <DIR>` to `list` and write `list --format` files to the target directory by @hiepnnguyentcu in https://github.com/model-checking/kani/pull/5227
+* Support sub-array projections in codegen by @feliperodri in https://github.com/model-checking/kani/pull/5219
+* Loop contracts: add nested loops' generated locals to an explicit loop_modifies by @feliperodri in https://github.com/model-checking/kani/pull/5209
+* Do not require a function's symbol for its function item value by @feliperodri in https://github.com/model-checking/kani/pull/5220
+* Uninit checks: support unions nested in other types and raw pointers to unions by @feliperodri in https://github.com/model-checking/kani/pull/5196
+* Accept PointeeSized pointers in the memory predicates by @PedroVIOliv in https://github.com/model-checking/kani/pull/5275
+* Uninit checks: taking the address of a place behind a raw pointer reads nothing by @tautschnig in https://github.com/model-checking/kani/pull/5283
+* Check the size of the layout passed to `__rust_realloc` by @tautschnig in https://github.com/model-checking/kani/pull/5284
+* Avoid CBMC aborts when copying padded unions with zero-sized fields by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5176
+* Move Arbitrary impl for Duration from kani into kani_core by @bardiharborow in https://github.com/model-checking/kani/pull/5270
+* Move `kani list --std` and `kani autoharness --list --std` output to `target/kani/` by @hiepnnguyentcu in https://github.com/model-checking/kani/pull/5278
+* Keep `modifies` target indices when skipping zero-sized targets by @hiepnnguyentcu in https://github.com/model-checking/kani/pull/5279
+* Fix ordering comparisons on symbolic booleans by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5234
+* Valid-value checks: accept mutable casts from an array to its element type by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5235
+* Compare unchecked shift distances as unsigned by @weiscadence in https://github.com/model-checking/kani/pull/5236
+* Havoc slice modifies targets element by element by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5266
+* Avoid building callee MIR when resolving calls for memory initialization checks by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5272
+* Uninit checks: keep the state of unions captured by a closure by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5274
+* Implement Arbitrary for Wrapping<T> and Saturating<T> by @bardiharborow in https://github.com/model-checking/kani/pull/5271
+* Support thin raw pointer returns in contract stubs by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5267
+* Apply loop contracts in generic functions instantiated with function pointers by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5265
+* LLBC: report the target features rustc requires by @craftsoldier in https://github.com/model-checking/kani/pull/5254
+* Build the aarch64 Linux release bundle on Ubuntu 22.04 by @lalvesl in https://github.com/model-checking/kani/pull/5261
+* Stream CBMC JSON-UI result properties by @Tiramisu-Cake in https://github.com/model-checking/kani/pull/5268
+* Resolve trait-object type arguments in contract target paths by @kasimte in https://github.com/model-checking/kani/pull/4986
+* Follow core::ffi::c_char for char signedness on aarch64 by @calef in https://github.com/model-checking/kani/pull/5251
+* Add `-Z print-formatting` to run the formatting code of the print macros by @feliperodri in https://github.com/model-checking/kani/pull/5313
+* Uninit checks: regression tests for reads of uninitialized memory by @feliperodri in https://github.com/model-checking/kani/pull/5303
+* Uninit checks: connect calls to coroutines like regular calls by @feliperodri in https://github.com/model-checking/kani/pull/5311
+* Report a call through a missing vtable slot as unsupported by @feliperodri in https://github.com/model-checking/kani/pull/5310
+* Fix kani::assert and kani::assume through function pointers by @jinyuanlu in https://github.com/model-checking/kani/pull/5361
+* Document demonic non-determinism by @tautschnig in https://github.com/model-checking/kani/pull/3895
+* Move the toolchain automation from nightlies to the 1.102 betas at the cap by @feliperodri in https://github.com/model-checking/kani/pull/5346
+* Make Kani work on beta and stable toolchains by @feliperodri in https://github.com/model-checking/kani/pull/5347
+* Upgrade the Rust toolchain from nightly-2026-11-23 to nightly-2026-12-18, the last nightly before the 1.102 fork by @feliperodri in https://github.com/model-checking/kani/pull/5344
+* Upgrade the Rust toolchain from nightly-2026-12-18 to beta-2026-12-22, the first 1.102 beta by @feliperodri in https://github.com/model-checking/kani/pull/5396
+* Check contract clauses and loop contracts for side effects by @feliperodri in https://github.com/model-checking/kani/pull/5372
+* Add --only-instrument to write instrumented goto binaries by @lucasccordeiro in https://github.com/model-checking/kani/pull/5380
+* Report a missing solver program instead of failing every property by @feliperodri in https://github.com/model-checking/kani/pull/5343
+* Run every OS of the CBMC Latest nightly to the end by @feliperodri in https://github.com/model-checking/kani/pull/5359
+* Detect recursion when checking a function contract by @feliperodri in https://github.com/model-checking/kani/pull/5337
+
+### New Contributors
+* @wodex1nhaoIeng made their first contribution in https://github.com/model-checking/kani/pull/4784
+* @srivatsansamraj made their first contribution in https://github.com/model-checking/kani/pull/4793
+* @kasimte made their first contribution in https://github.com/model-checking/kani/pull/4778
+* @DanielEScherzer made their first contribution in https://github.com/model-checking/kani/pull/4845
+* @NotAFlightRisk made their first contribution in https://github.com/model-checking/kani/pull/4878
+* @trevordcampbell made their first contribution in https://github.com/model-checking/kani/pull/4875
+* @acearyanarun made their first contribution in https://github.com/model-checking/kani/pull/4782
+* @zjp-CN made their first contribution in https://github.com/model-checking/kani/pull/4312
+* @Talha-Dmr made their first contribution in https://github.com/model-checking/kani/pull/4910
+* @jadenfix made their first contribution in https://github.com/model-checking/kani/pull/5031
+* @CYJ904 made their first contribution in https://github.com/model-checking/kani/pull/4991
+* @sankalpsthakur made their first contribution in https://github.com/model-checking/kani/pull/5034
+* @paulocsanz made their first contribution in https://github.com/model-checking/kani/pull/4996
+* @v3risec made their first contribution in https://github.com/model-checking/kani/pull/5135
+* @mvanhorn made their first contribution in https://github.com/model-checking/kani/pull/5152
+* @Tiramisu-Cake made their first contribution in https://github.com/model-checking/kani/pull/5153
+* @jadhavgaurav made their first contribution in https://github.com/model-checking/kani/pull/5012
+* @frederickjjoubert made their first contribution in https://github.com/model-checking/kani/pull/5066
+* @r-near made their first contribution in https://github.com/model-checking/kani/pull/5092
+* @Kieran-Hulsman made their first contribution in https://github.com/model-checking/kani/pull/5008
+* @sliedes made their first contribution in https://github.com/model-checking/kani/pull/5171
+* @xiaoxiangmoe made their first contribution in https://github.com/model-checking/kani/pull/5256
+* @hiepnnguyentcu made their first contribution in https://github.com/model-checking/kani/pull/5227
+* @PedroVIOliv made their first contribution in https://github.com/model-checking/kani/pull/5275
+* @bardiharborow made their first contribution in https://github.com/model-checking/kani/pull/5270
+* @weiscadence made their first contribution in https://github.com/model-checking/kani/pull/5236
+* @craftsoldier made their first contribution in https://github.com/model-checking/kani/pull/5254
+* @lalvesl made their first contribution in https://github.com/model-checking/kani/pull/5261
+* @calef made their first contribution in https://github.com/model-checking/kani/pull/5251
+* @jinyuanlu made their first contribution in https://github.com/model-checking/kani/pull/5361
+* @lucasccordeiro made their first contribution in https://github.com/model-checking/kani/pull/5380
+
+**Full Changelog**: https://github.com/model-checking/kani/compare/kani-0.68.0...kani-0.69.0
+
 ## [0.68.0]
 
 ### What's Changed

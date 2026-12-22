@@ -113,6 +113,24 @@ impl GotocCtx<'_, '_> {
             self.codegen_function_prelude(&body);
             self.codegen_declare_variables(&body, name.clone().into());
 
+            // Direct calls to Kani intrinsics are replaced at the call site. An indirect call
+            // through a function pointer reaches the intrinsic's body instead, so intrinsics
+            // that support reification must also emit their semantics in that body.
+            if let Some(hook) = self.hooks.hook_applies(self.tcx, instance) {
+                let parameters = self
+                    .symbol_table
+                    .lookup_parameters(&name)
+                    .into_iter()
+                    .flatten()
+                    .map(|parameter| self.symbol_table.lookup(*parameter).unwrap().to_expr())
+                    .collect();
+                if let Some(entry) =
+                    hook.codegen_function_entry(self, parameters, instance.def.span())
+                {
+                    self.current_fn_mut().push_onto_block(entry);
+                }
+            }
+
             // Get the order from internal body for now.
             let blocks: Vec<_> = reverse_postorder(&body).collect();
             if self.queries.args().unstable_features.iter().any(|arg| arg == "loop-contracts")

@@ -1,0 +1,19 @@
+- Status: FAILURE\
+- Description: "contract clause panics: clause"
+
+- Status: FAILURE\
+- Description: "contract clause panics: index out of bounds: the length is less than or equal to the given index"
+
+- Status: FAILURE\
+- Description: "contract clause panics: attempt to divide by zero"
+
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+
+Verification failed for - on_entry_panics
+Verification failed for - on_entry_index_out_of_bounds
+Verification failed for - prev_panics
+Verification failed for - loop_modifies_panics
+Verification failed for - loop_decreases_panics
+Verification failed for - invariant_index_out_of_bounds
+Verification failed for - invariant_division_by_zero
+Complete - 0 successfully verified harnesses, 7 failures, 7 total.

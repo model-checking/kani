@@ -39,10 +39,6 @@ impl GotocCtx<'_, '_> {
 
         let typ = self.codegen_ty_stable(instance.ty());
         let location = self.codegen_span_stable(def.span());
-        // Contracts instrumentation relies on `--nondet-static-exclude` to properly
-        // havoc static variables. Kani uses the location and pretty name to identify
-        // the correct variables. If the wrong name is used, CBMC may fail silently.
-        // More details at https://github.com/diffblue/cbmc/issues/8225.
         self.ensure_global_var(symbol_name, false, typ, location)
             .set_is_hidden(false) // Static items are always user defined.
             .set_pretty_name(pretty_name);

@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"
+
+Verification failed for - f_check
+Verification failed for - f_replace
