@@ -159,6 +159,7 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
 - The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
   Each match is exhaustive, so a new variant does not compile until it is classified.
 - The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+  An allocator function counts only if its declaration has the pointer types of its signature: the instrumentation tracks the object of a pointer, so a call of a declaration with other types, such as `fn free(ptr: usize)`, is forbidden in a clause like the call of any other foreign function.
 - The Rust functions of the local crate that give their symbol. **Known limit:** a symbol that a Rust function of another crate defines with `#[no_mangle]` or `#[export_name]` is not detected, neither for a direct call of an allowlisted foreign function that links to it, nor for a call through a pointer to a foreign declaration of the Rust ABI that links to it. That body runs uninstrumented.
 - The call graph of reachability.
   A function that a clause reaches but that the call graph misses is not instrumented.

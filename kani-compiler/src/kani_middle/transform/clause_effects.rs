@@ -1223,6 +1223,21 @@ impl ClauseEffectPass {
                     } else {
                         symbol.as_str()
                     };
+                    // The allocator functions are known only with the pointer types of their
+                    // signature. A declaration with other types (e.g. `fn free(ptr: usize)`)
+                    // links to the same function, whose effect on the memory of its argument the
+                    // instrumentation cannot track: such a call is forbidden.
+                    let pointer = |operand: Option<&Operand>| {
+                        operand.and_then(|operand| operand.ty(locals).ok()).is_some_and(is_pointer)
+                    };
+                    let result = || destination.ty(locals).is_ok_and(is_pointer);
+                    let known_signature = match kind {
+                        "__rust_alloc" | "__rust_alloc_zeroed" | "malloc" | "calloc" => result(),
+                        "__rust_dealloc" | "free" => pointer(args.first()),
+                        "__rust_realloc" | "realloc" => pointer(args.first()) && result(),
+                        _ => true,
+                    };
+                    let kind = if known_signature { kind } else { "" };
                     match kind {
                         "__rust_alloc" | "__rust_alloc_zeroed" | "malloc" | "calloc" => {
                             ops.push(Op::MarkPtr(destination.clone()))
@@ -1333,7 +1348,8 @@ impl ClauseEffectPass {
 
     /// Cast the pointer `ptr` to `*const ()` and pass it to `function`. A `NonNull`, which the
     /// allocation shims take and return, is converted to its raw pointer. Ends the storage of
-    /// `temps`, and of the temporaries that it creates, after the call.
+    /// `temps`, and of the temporaries that it creates, after the call. The type of `ptr` must
+    /// satisfy [`is_pointer`].
     fn call_ptr(
         &self,
         body: &mut MutableBody,
@@ -1345,11 +1361,9 @@ impl ClauseEffectPass {
     ) {
         let unit = Ty::new_tuple(&[]);
         let mut ty = ptr.ty(body.locals()).unwrap();
-        if let TyKind::RigidTy(RigidTy::Adt(def, args)) = ty.kind()
-            && def.trimmed_name() == "NonNull"
+        if let Some(field_ty) = non_null_field(ty)
             && let Operand::Copy(place) | Operand::Move(place) = &ptr
         {
-            let field_ty = def.variants_iter().next().unwrap().fields()[0].ty_with_args(&args);
             let mut place = place.clone();
             place.projection.push(ProjectionElem::Field(0, field_ty));
             ptr = Operand::Copy(place);
@@ -1369,6 +1383,29 @@ impl ClauseEffectPass {
         body.insert_call(&function, source, position, vec![Operand::Copy(thin.into())], ret.into());
         end_temps(body, source, position, temps);
     }
+}
+
+/// The type of the field of `ty`, if `ty` is the `NonNull` of `core`, which holds its pointer.
+fn non_null_field(ty: Ty) -> Option<Ty> {
+    match ty.kind() {
+        TyKind::RigidTy(RigidTy::Adt(def, args))
+            if def.krate().name == "core" && def.trimmed_name() == "NonNull" =>
+        {
+            Some(def.variants_iter().next()?.fields().first()?.ty_with_args(&args))
+        }
+        _ => None,
+    }
+}
+
+/// Whether [`ClauseEffectPass::call_ptr`] can pass a value of type `ty` as a pointer: a raw
+/// pointer, or a `NonNull`, whose field is a raw pointer or a pattern type over one.
+fn is_pointer(ty: Ty) -> bool {
+    let ty = non_null_field(ty).unwrap_or(ty);
+    let ty = match ty.kind() {
+        TyKind::RigidTy(RigidTy::Pat(inner, _)) => inner,
+        _ => ty,
+    };
+    ty.kind().is_raw_ptr()
 }
 
 /// A new local with its storage started at `source`, recorded in `temps`.
