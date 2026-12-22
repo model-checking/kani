@@ -1,0 +1,7 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - check_g
+Verification failed for - check_loop
+Verification failed for - check_stub
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

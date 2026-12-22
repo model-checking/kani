@@ -228,13 +228,23 @@ macro_rules! assert_spanned_err {
 /// use [`bracket_clause_stmt`], which keeps the clause expression as a direct
 /// argument to `assume`/`assert`.
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_local("__kani_clause_guard");
+    let value = clause_local("__kani_clause_value");
     quote::quote!({
-        let mut __kani_clause_guard = kani::internal::enter_contract_clause_guard();
-        let __kani_clause_value = #expr;
-        let __kani_clause_value = kani::internal::clause_effects_check(__kani_clause_value);
-        __kani_clause_guard.done = true;
-        __kani_clause_value
+        let mut #guard = kani::internal::enter_contract_clause_guard();
+        let #value = #expr;
+        let #value = kani::internal::clause_effects_check(#value);
+        #guard.done = true;
+        #value
     })
+}
+
+/// The identifier of a local that the brackets of the contract macros declare around the tokens
+/// of a clause, such as the clause guard. It has mixed-site hygiene, so that the tokens of the
+/// clause, and the macros that they call, cannot name the local: a clause that marks the guard
+/// as done and then returns early would skip its evaluation without a failure.
+pub fn clause_local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
 }
 
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
@@ -249,10 +259,11 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
 /// https://github.com/model-checking/kani/issues/3009). The guard is still
 /// dropped on all exits from the scope, including unwinding.
 pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_local("__kani_clause_guard");
     quote::quote!({
-        let mut __kani_clause_guard = kani::internal::enter_contract_clause_guard();
+        let mut #guard = kani::internal::enter_contract_clause_guard();
         #stmt
         kani::internal::clause_effects_check(());
-        __kani_clause_guard.done = true;
+        #guard.done = true;
     })
 }

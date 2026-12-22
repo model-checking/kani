@@ -643,6 +643,9 @@ An expression of `on_entry`, `prev` or `loop_decreases` must not move a value ou
 A target of `loop_modifies` must not move a value out of a variable of the program either: Kani type-checks it as the body of an `FnMut` closure.
 For example, `on_entry({ core::mem::forget(d); 0 })` would remove the drop of `d` when the loop ends.
 The values that `on_entry` and `prev` save are never dropped, since the program does not have them.
+The other values that an expression creates are dropped in its evaluation, where Kani checks their destructors.
+So a target of `loop_modifies` must not borrow a temporary, such as `&Noisy` or `&v.clone()`: the temporary would not exist during the loop, and the compiler rejects the target with `temporary value dropped while borrowed` (E0716).
+Bind the value to a variable before the loop, and use a reference to the variable as the target.
 Write the expression without them, for example with `is_some_and` or `matches!`, or move the logic into a helper function that returns a `bool`.
 
 ## Limitations
