@@ -1039,7 +1039,15 @@ impl GotocHook for LoopInvariantRegister {
         _instance_name: &str,
         kani_tool_attr: Option<&String>,
     ) -> bool {
-        kani_tool_attr.is_some_and(|marker| marker == "kani_register_loop_contract")
+        kani_tool_attr.is_some_and(|marker| {
+            matches!(
+                marker.as_str(),
+                "kani_register_loop_contract"
+                    | "RunCalleeLoopContract0Model"
+                    | "RunCalleeLoopContract1Model"
+                    | "RunCalleeLoopContract2Model"
+            )
+        })
     }
 
     fn handle(

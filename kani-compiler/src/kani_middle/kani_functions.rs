@@ -193,6 +193,12 @@ pub enum KaniModel {
     RunContractCheck,
     #[strum(serialize = "RunLoopContractModel")]
     RunLoopContract,
+    #[strum(serialize = "RunCalleeLoopContract0Model")]
+    RunCalleeLoopContract0,
+    #[strum(serialize = "RunCalleeLoopContract1Model")]
+    RunCalleeLoopContract1,
+    #[strum(serialize = "RunCalleeLoopContract2Model")]
+    RunCalleeLoopContract2,
     #[strum(serialize = "SetPtrInitializedModel")]
     SetPtrInitialized,
     #[strum(serialize = "SetSliceChunkPtrInitializedModel")]

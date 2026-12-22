@@ -875,6 +875,40 @@ macro_rules! kani_intrinsics {
                 func()
             }
 
+            /// Evaluates a call-site loop invariant closure (arity 0) attached to an inlined
+            /// callee/combinator loop (`kani#4893`).
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "RunCalleeLoopContract0Model"]
+            fn run_callee_loop_contract_0<F: Fn() -> bool>(func: &F) -> bool {
+                func()
+            }
+
+            /// Evaluates a call-site loop invariant closure (arity 1: accumulator/collection)
+            /// attached to an inlined callee/combinator loop (`kani#4893`).
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "RunCalleeLoopContract1Model"]
+            fn run_callee_loop_contract_1<F: Fn(&A) -> bool, A>(func: &F, acc: &A) -> bool {
+                func(acc)
+            }
+
+            /// Evaluates a call-site loop invariant closure (arity 2: accumulator and iterator)
+            /// attached to an inlined callee/combinator loop (`kani#4893`).
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "RunCalleeLoopContract2Model"]
+            fn run_callee_loop_contract_2<F: Fn(&A, &I) -> bool, A, I>(
+                func: &F,
+                acc: &A,
+                iter: &I,
+            ) -> bool {
+                func(acc, iter)
+            }
+
             /// This is used by contracts to select which version of the contract to use during codegen.
             #[doc(hidden)]
             pub type Mode = u8;
