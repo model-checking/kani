@@ -9,6 +9,9 @@ This file was introduced starting Kani 0.23.0, so it only contains changes from 
 ### Rust toolchain
 Kani 0.69.0 uses `beta-2026-12-22`, the first Rust 1.102 beta, instead of a nightly toolchain. Kani follows the 1.102 betas until Rust 1.102.0 is released (2027-02-04), and then uses Rust stable releases.
 
+### Known issues
+The new check that contract clauses and loop contracts have no side effects (#5372) is not complete yet. It doesn't check a clause that runs inside another clause's evaluation, or the destructors of values that loop contract expressions create. A clause that calls a foreign `malloc` or `free` declared with integer types instead of pointers makes the compiler crash. A follow-up PR fixes these.
+
 ### What's Changed
 * Add Arbitrary impl for char EscapeUnicode by @wodex1nhaoIeng in https://github.com/model-checking/kani/pull/4784
 * Autoharness: configurable bounded-argument bounds, reported in the summary by @srivatsansamraj in https://github.com/model-checking/kani/pull/4793
@@ -189,6 +192,7 @@ Kani 0.69.0 uses `beta-2026-12-22`, the first Rust 1.102 beta, instead of a nigh
 * Make Kani work on beta and stable toolchains by @feliperodri in https://github.com/model-checking/kani/pull/5347
 * Upgrade the Rust toolchain from nightly-2026-11-23 to nightly-2026-12-18, the last nightly before the 1.102 fork by @feliperodri in https://github.com/model-checking/kani/pull/5344
 * Upgrade the Rust toolchain from nightly-2026-12-18 to beta-2026-12-22, the first 1.102 beta by @feliperodri in https://github.com/model-checking/kani/pull/5396
+* Check contract clauses and loop contracts for side effects by @feliperodri in https://github.com/model-checking/kani/pull/5372
 * Add --only-instrument to write instrumented goto binaries by @lucasccordeiro in https://github.com/model-checking/kani/pull/5380
 * Report a missing solver program instead of failing every property by @feliperodri in https://github.com/model-checking/kani/pull/5343
 * Run every OS of the CBMC Latest nightly to the end by @feliperodri in https://github.com/model-checking/kani/pull/5359
