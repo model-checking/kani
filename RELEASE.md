@@ -113,9 +113,9 @@ Toolchain upgrades are automated too. Each one opens a PR that a maintainer revi
 - **A bot PR has no checks.** PRs opened by workflows, such as the release PR and the toolchain,
   cargo, CBMC, Charon and Z3 update PRs, don't start CI by themselves. Close and reopen the PR to
   start it. (#5357 will start it automatically.)
-- **No release PR was opened.** Check the `Release PR` workflow run. It skips the PR if the
-  `release-X.Y.Z` branch already exists. You can also run the workflow by hand, with an explicit
-  `version`.
+- **No release PR was opened.** Check the `Release PR` workflow run. If a `release-X.Y.Z` PR is
+  already open, the workflow updates it instead of opening a new one. You can also run the
+  workflow by hand, with an explicit `version`.
 - **The tag doesn't match the crate version.** The release job fails. Delete the tag, fix the
   version on `main`, and tag again.
 - **A bundle job fails.** Fix the problem on `main`, then move the tag before publishing anything:
@@ -123,4 +123,6 @@ Toolchain upgrades are automated too. Each one opens a PR that a maintainer revi
 - **The crate was not published.** Check the `Publish crate` workflow run, fix the problem, and
   re-run it. As a last resort, run `cargo publish -p kani-verifier` from the tagged commit.
 - **A tag pushed by automation didn't start the release.** Tags pushed with the default
-  `GITHUB_TOKEN` don't trigger workflows. Run `gh workflow run release.yml --ref kani-X.Y.Z`.
+  `GITHUB_TOKEN` don't trigger workflows, and `release.yml` only releases on a tag push. Delete
+  the remote tag and push it again with your own credentials:
+  `git push origin :refs/tags/kani-X.Y.Z` and `git push origin kani-X.Y.Z`.
