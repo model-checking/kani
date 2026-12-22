@@ -1426,7 +1426,10 @@ fn statement_ops(
         StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) => {
             vec![Op::WritePtr(copy_operand(&copy.dst))]
         }
+        // `StorageAlloc` is a no-op in Kani: a local gets its storage at `StorageLive` (see
+        // `codegen_statement`).
         StatementKind::StorageLive(_)
+        | StatementKind::StorageAlloc(_)
         | StatementKind::StorageDead(_)
         | StatementKind::FakeRead(..)
         | StatementKind::PlaceMention(_)
@@ -1468,6 +1471,7 @@ fn trivial_blocks(
                 }
                 StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(_)) => false,
                 StatementKind::StorageLive(_)
+                | StatementKind::StorageAlloc(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::FakeRead(..)
                 | StatementKind::PlaceMention(_)
