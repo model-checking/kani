@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Zfunction-contracts
 
-//! Check whether Kani fails if users forgot to annotate recursive
-//! functions with `#[kani::recursion]` when using function contracts.
+//! A recursive function without `#[kani::recursion]`. Kani used to fail this check because
+//! the attribute was missing. It now detects the recursion and checks the contract by
+//! induction, so the check fails like `../fail_on_two.rs`: the second call of the harness
+//! can reach `unreachable!`.
 
 #[kani::ensures(|result : &i32| *result < 3)]
 fn fail_on_two(i: i32) -> i32 {

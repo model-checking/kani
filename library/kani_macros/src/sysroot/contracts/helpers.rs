@@ -90,15 +90,6 @@ pub fn find_contract_closure<'a>(
     })
 }
 
-/// Find a closure defined in one of the provided statements.
-///
-/// Panic if no closure was found.
-pub fn expect_closure<'a>(stmts: &'a mut [Stmt], name: &'static str) -> &'a mut Stmt {
-    find_contract_closure(stmts, name).unwrap_or_else(|| {
-        panic!("Internal Failure: Expected to find `{name}` closure, but found none")
-    })
-}
-
 /// Find a closure inside a match block.
 ///
 /// Panic if no closure was found.

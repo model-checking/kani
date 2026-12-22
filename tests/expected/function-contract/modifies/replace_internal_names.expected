@@ -1,0 +1,6 @@
+stub_write_both.panic\
+- Status: FAILURE\
+- Description: ""write_both keeps b""
+
+Verification failed for - stub_write_both
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.

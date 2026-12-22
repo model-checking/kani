@@ -1,0 +1,18 @@
+ ** 1 of 1 cover properties satisfied\
+\
+Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.\
+\
+VERIFICATION:- FAILED
+
+ ** 1 of 1 cover properties satisfied\
+\
+\
+VERIFICATION:- SUCCESSFUL
+
+ ** 0 of 1 cover properties satisfied\
+\
+\
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - never_reaches_autoharness_text
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.

@@ -72,8 +72,6 @@ const KANI_ENTER_CONTRACT_CLAUSE: KaniFunction =
     KaniFunction::Model(KaniModel::EnterContractClause);
 const KANI_EXIT_CONTRACT_CLAUSE: KaniFunction = KaniFunction::Model(KaniModel::ExitContractClause);
 const KANI_IN_CONTRACT_CLAUSE: KaniFunction = KaniFunction::Model(KaniModel::InContractClause);
-const KANI_RESET_CONTRACT_CLAUSE_DEPTH: KaniFunction =
-    KaniFunction::Model(KaniModel::ResetContractClauseDepth);
 // The panic-permission functions access verifier-internal statics, like the
 // contract-clause-depth functions above.
 const KANI_SET_PANICS_ONLY_IF: KaniFunction = KaniFunction::Model(KaniModel::SetPanicsOnlyIf);
@@ -102,10 +100,12 @@ const SKIPPED_ITEMS: &[KaniFunction] = &[
     KANI_ENTER_CONTRACT_CLAUSE,
     KANI_EXIT_CONTRACT_CLAUSE,
     KANI_IN_CONTRACT_CLAUSE,
-    KANI_RESET_CONTRACT_CLAUSE_DEPTH,
     KANI_SET_PANICS_ONLY_IF,
     KANI_SET_PANICS_IF,
     KANI_RESTORE_PANIC_PERMISSION,
+    // Access the verifier-internal state of the contract check, like the functions above.
+    KaniFunction::Model(KaniModel::ContractCheckMode),
+    KaniFunction::Model(KaniModel::EndContractCheck),
     // Initializes the shadow memory and the argument buffer, which hold no user data.
     KaniFunction::Model(KaniModel::InitializeMemoryInitializationState),
     // The state of `-Z valid-value-checks`, which `ValidValuePass` instruments the program with.
