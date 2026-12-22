@@ -82,18 +82,26 @@ A `let` keeps alive the temporaries that its initializer borrows in an extending
 
 The check keeps a few scalar globals, which codegen creates (see `ClauseHook` in `kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs`):
 
-- `__CPROVER_kani_clause_target`: the object that the outermost evaluation tracks;
+- `__CPROVER_kani_clause_tracked_depth`: the depth of the evaluation that the check tracks, or 0 if it tracks none;
+- `__CPROVER_kani_clause_target`: the object that the tracked evaluation tracks;
 - `__CPROVER_kani_clause_target_owned`: whether the evaluation created that object;
 - `__CPROVER_kani_clause_tracking`, `__CPROVER_kani_clause_tracked` and `__CPROVER_kani_clause_tracked_value`: whether the evaluation saved a byte of the object, its address and its value.
 
-When an outermost evaluation starts, it chooses the object nondeterministically.
+The check tracks one evaluation at a time.
+When an evaluation starts and the check tracks none, it chooses nondeterministically whether to track this one, at any depth, and then the object, also nondeterministically.
 The first write to that object, if the evaluation did not create it, saves one byte of the object, also chosen nondeterministically, before the write changes it.
-At the end of the evaluation, `clause_effects_check` asserts that this byte has its saved value.
-A deallocation asserts that the object is not the tracked object, or that the evaluation created it.
+At the end of the tracked evaluation, `clause_effects_check` asserts that this byte has its saved value.
+A deallocation during the tracked evaluation asserts that the object is not the tracked object, or that the evaluation created it.
+The evaluations nested in the tracked one are part of it: their writes and deallocations count against its object, and the objects that they create are its own.
+
+An evaluation nested in another one is checked against the objects and bytes that existed when it started, including the objects that the outer evaluation created before it.
+Nested evaluations happen whenever a clause calls code that evaluates clauses: a function with a loop contract (its `on_entry`, `prev`, `loop_modifies`, `loop_decreases` and invariant), or a function replaced by its contract (its `requires`, `ensures` and `modifies`).
+Checking only the outermost evaluation would miss the effect of a nested one on an object that the outer evaluation created, such as a local of a function that the outer clause calls, and on an object that the outer evaluation restores afterwards.
+Both change the value that the outer clause computes, since the program without contracts never runs the nested clause.
 
 This is demonic non-determinism (see [Demonic non-determinism](./demonic-nondet.md)).
-The solver considers every choice of object and byte.
-If some evaluation leaves some byte of some object changed, some choice tracks that byte, and the assertion fails for it.
+The solver considers every choice of evaluation, object and byte.
+If some evaluation leaves some byte of some object that existed when it started changed, some choice tracks that evaluation and that byte, and the assertion fails for it.
 A per-object or per-byte table would be more direct, but CBMC encodes a table indexed by object as an array of `2^object-bits` entries, which is far more costly.
 
 The state is written only in functions whose names start with `__VERIFIER_` (`__VERIFIER_kani_enter_contract_clause`, `__VERIFIER_kani_clause_mark_owned`, ...), which the contract instrumentation of CBMC (DFCC) does not instrument.
