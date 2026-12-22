@@ -786,15 +786,22 @@ fn take_loop_modifies(loop_stmt: &mut Stmt) -> syn::Result<Option<Vec<Expr>>> {
 /// is dropped in the evaluation, where its destructor is checked. A target that borrows such a
 /// temporary (e.g. `&Noisy`) would dangle during the loop: the use of the binding after the
 /// assignment makes the borrow checker reject it (E0716).
+///
+/// The bindings have mixed-site hygiene, so they don't shadow a variable of the program with the
+/// same name: a target, the loop body and the code after the loop still see the program's
+/// variable. The compiler finds the bindings by their names in the debug info, which hygiene
+/// doesn't change.
 fn loop_modifies_binding(targets: &[Expr]) -> Vec<Stmt> {
-    let loop_assign_ident = format_ident!("kani_loop_modifies");
+    let mixed_site = proc_macro2::Span::mixed_site();
+    let loop_assign_ident = proc_macro2::Ident::new("kani_loop_modifies", mixed_site);
     if targets.is_empty() {
         // An empty clause: the loop modifies nothing outside of it. Bind a reference to a local
         // of zero size, which codegen does not use as a target, rather than `()`, which MIR
         // optimizations remove, so that codegen still sees that the loop has a clause.
+        let empty = proc_macro2::Ident::new("__kani_empty_loop_clause", mixed_site);
         parse_quote! {
-            let __kani_empty_loop_clause = ();
-            let #loop_assign_ident = &__kani_empty_loop_clause;
+            let #empty = ();
+            let #loop_assign_ident = &#empty;
         }
     } else {
         // A tuple, even for a single target: MIR optimizations merge a binding to a variable
