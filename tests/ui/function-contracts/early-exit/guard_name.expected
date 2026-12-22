@@ -1,0 +1,2 @@
+error[E0425]: cannot find value `__kani_clause_guard` in this scope
+guard_name.rs:17:32

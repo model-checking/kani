@@ -42,6 +42,7 @@ At the end of the clause, after its temporaries are dropped, the macros call `ka
 
 Function contracts use a guard, `ContractClauseGuard`, whose drop calls `exit_contract_clause`.
 The macros mark the guard as done once the clause has produced its value, and a guard dropped before that fails verification.
+The locals that the brackets declare around the tokens of a clause, such as the guard and the value of the clause, have mixed-site hygiene (`clause_local`): the clause, and the macros that it calls, cannot name them, so a clause cannot mark its own guard as done.
 Loop contracts call `enter_contract_clause` and `exit_contract_clause` directly.
 Their expressions are often in the body of a loop with a contract, where a value with drop glue makes the loop contract instrumentation of CBMC very costly.
 The loop invariant is evaluated in a closure, which ends with the check. `run_loop_contract_fn` calls the closure and checks again, so that a `return` from the closure also ends at a check.

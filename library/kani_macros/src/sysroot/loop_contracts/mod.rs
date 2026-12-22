@@ -104,12 +104,15 @@ use syn::{
 /// instrumentation of CBMC very costly. Instead of the guard, `ClauseEffectPass` rejects an early
 /// exit from the bracket in MIR, which also sees the exits that macros produce.
 fn bracket_clause(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    // Mixed-site hygiene: the expression cannot name the local (see `clause_local` in the
+    // contract macros).
+    let value = proc_macro2::Ident::new("__kani_clause_value", proc_macro2::Span::mixed_site());
     quote!({
         kani::internal::enter_contract_clause();
-        let __kani_clause_value = #expr;
-        let __kani_clause_value = kani::internal::clause_effects_check(__kani_clause_value);
+        let #value = #expr;
+        let #value = kani::internal::clause_effects_check(#value);
         kani::internal::exit_contract_clause();
-        __kani_clause_value
+        #value
     })
 }
 
