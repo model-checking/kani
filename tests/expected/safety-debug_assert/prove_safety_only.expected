@@ -2,7 +2,7 @@
 	 - Status: FAILURE\
 	 - Description: "Offset value overflows isize"
 
-kani::rustc_intrinsics::offset::<u8, *const u8, usize>.safety_check\
+kani::rustc_intrinsics::offset::<u8, *\
 	 - Status: FAILURE\
 	 - Description: "Offset result and original pointer must point to the same allocation"
 

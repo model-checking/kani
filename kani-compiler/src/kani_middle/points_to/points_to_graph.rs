@@ -170,7 +170,10 @@ impl<'tcx> PointsToGraph<'tcx> {
                 | ProjectionElem::UnwrapUnsafeBinder(..)
                 // `Wrap` (rust-lang/rust#166666) only changes the type of the place, e.g. from
                 // `T` to `MaybeDangling<T>`.
-                | ProjectionElem::Wrap(..) => {
+                | ProjectionElem::Wrap(..)
+                // `View` (rust-lang/rust#166587) restricts an ADT place to some of its fields; it
+                // stays in the same object.
+                | ProjectionElem::View(..) => {
                     /* There operations are no-ops w.r.t aliasing since we are tracking it on per-object basis. */
                 }
             }
