@@ -255,7 +255,22 @@ impl GotocHook for Assume {
     ) -> Option<Stmt> {
         assert_eq!(args.len(), 1);
         let cond = args.remove(0).cast_to(Type::bool());
-        Some(gcx.codegen_assume(cond, gcx.codegen_span_stable(span)))
+        let mut stmts = vec![];
+        // A call through a function pointer, e.g. `kani::assume` passed as `fn(bool)`, which a
+        // clause evaluation may make: check the assumption there as `handle` does. The library's
+        // own assumptions call the hook directly, so they are not affected.
+        if let Some(depth) = clause_depth(gcx) {
+            let zero = Expr::int_constant(0, depth.typ().clone());
+            stmts.push(gcx.codegen_assert(
+                depth.eq(zero).or(cond.clone()),
+                PropertyClass::ContractClause,
+                "contract clause assumes a condition that does not always hold",
+                gcx.codegen_caller_span_stable(span),
+            ));
+        }
+        let loc = gcx.codegen_span_stable(span);
+        stmts.push(gcx.codegen_assume(cond, loc));
+        Some(Stmt::block(stmts, loc))
     }
 }
 
