@@ -26,7 +26,7 @@ use rustc_middle::ty::TyCtxt;
 use rustc_public::CrateDef;
 use rustc_public::CrateDefType;
 use rustc_public::abi::{
-    FieldsShape, Scalar, TagEncoding, ValueRepr, VariantsShape, WrappingRange,
+    FieldsShape, Scalar, TagEncoding, ValueRepr, VariantFields, VariantsShape, WrappingRange,
 };
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::visit::{Location, PlaceContext, PlaceRef};
@@ -38,11 +38,14 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::target::{MachineInfo, MachineSize};
-use rustc_public::ty::{AdtKind, GenericArgs, RigidTy, Span, Ty, TyKind, UintTy, VariantDef};
+use rustc_public::ty::{
+    AdtDef, AdtKind, GenericArgs, RigidTy, Span, Ty, TyKind, UintTy, VariantDef, VariantIdx,
+};
 use rustc_public::ty::{FnDef, GenericArgKind, MirConst};
 use rustc_public_bridge::IndexedVal;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
+use std::ops::RangeInclusive;
 use strum_macros::AsRefStr;
 use tracing::{debug, trace};
 
@@ -400,10 +403,11 @@ enum ValidityRange {
     /// The value validity fits in a single value range.
     /// This includes cases where the full range is covered.
     Single(WrappingRange),
-    /// The validity includes more than one value range.
-    /// Currently, this is only the case for `char`, which has two ranges.
-    /// If more cases come up, we could turn this into a vector instead.
-    Multiple([WrappingRange; 2]),
+    /// The value is in one of these ranges, which are sorted, disjoint and don't wrap around:
+    /// `char`'s two ranges around the surrogates, or the valid tags of an enum whose
+    /// discriminants are not contiguous. No range means that no value is valid (an enum whose
+    /// variants are all uninhabited).
+    Multiple(Vec<WrappingRange>),
 }
 
 // TODO: Optimize checks by merging requirements whenever possible.
@@ -426,7 +430,7 @@ impl ValidValueReq {
             Some(ValidValueReq {
                 offset: 0,
                 size: MachineSize::from_bits(size_of::<char>() * 8),
-                valid_range: ValidityRange::Multiple([
+                valid_range: ValidityRange::Multiple(vec![
                     WrappingRange { start: 0, end: 0xD7FF },
                     WrappingRange { start: 0xE000, end: char::MAX.into() },
                 ]),
@@ -463,33 +467,143 @@ impl ValidValueReq {
     /// Check if this range contains `other` range.
     ///
     /// I.e., `scalar_2` ⊆ `scalar_1`
+    ///
+    /// This is conservative: it returns `false` for a range of `other` that only the union of two
+    /// ranges of `self` covers, which only adds a check that is not needed.
     pub fn contains(&self, other: &ValidValueReq) -> bool {
         assert_eq!(self.size, other.size);
-        match (&self.valid_range, &other.valid_range) {
-            (ValidityRange::Single(this_range), ValidityRange::Single(other_range)) => {
-                range_contains(this_range, other_range, self.size)
+        let this_ranges = self.valid_range.ranges();
+        other.valid_range.ranges().iter().all(|other_range| {
+            this_ranges.iter().any(|this_range| range_contains(this_range, other_range, self.size))
+        })
+    }
+}
+
+impl ValidityRange {
+    /// The ranges whose union is the set of valid values.
+    fn ranges(&self) -> Vec<WrappingRange> {
+        match self {
+            ValidityRange::Single(range) => vec![*range],
+            ValidityRange::Multiple(ranges) => ranges.clone(),
+        }
+    }
+
+    /// The validity whose valid values are the scalars of `size` in `set`, or `None` if every
+    /// value is valid.
+    fn from_set(set: &ValueSet, size: MachineSize) -> Option<ValidityRange> {
+        let max = size.unsigned_int_max().unwrap();
+        match set.intervals.as_slice() {
+            [(0, end)] if *end == max => None,
+            [(start, end)] => {
+                Some(ValidityRange::Single(WrappingRange { start: *start, end: *end }))
             }
-            (ValidityRange::Multiple(this_ranges), ValidityRange::Single(other_range)) => {
-                range_contains(&this_ranges[0], other_range, self.size)
-                    || range_contains(&this_ranges[1], other_range, self.size)
+            // The values at both ends of the scalar's range are one range that wraps around, e.g.
+            // the tags of a `#[repr(i8)]` enum with discriminants `-1..=1`.
+            [(0, low_end), (high_start, end)] if *end == max => {
+                Some(ValidityRange::Single(WrappingRange { start: *high_start, end: *low_end }))
             }
-            (ValidityRange::Single(this_range), ValidityRange::Multiple(other_ranges)) => {
-                range_contains(this_range, &other_ranges[0], self.size)
-                    && range_contains(this_range, &other_ranges[1], self.size)
-            }
-            (ValidityRange::Multiple(this_ranges), ValidityRange::Multiple(other_ranges)) => {
-                let contains = (range_contains(&this_ranges[0], &other_ranges[0], self.size)
-                    || range_contains(&this_ranges[1], &other_ranges[0], self.size))
-                    && (range_contains(&this_ranges[0], &other_ranges[1], self.size)
-                        || range_contains(&this_ranges[1], &other_ranges[1], self.size));
-                // Multiple today only cover `char` case.
-                debug_assert!(
-                    contains,
-                    "Expected validity of `char` for Multiple ranges. Found: {self:?}, {other:?}"
-                );
-                contains
+            intervals => Some(ValidityRange::Multiple(
+                intervals
+                    .iter()
+                    .map(|(start, end)| WrappingRange { start: *start, end: *end })
+                    .collect(),
+            )),
+        }
+    }
+}
+
+/// A set of values of a scalar, as sorted, disjoint and non-adjacent inclusive intervals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ValueSet {
+    intervals: Vec<(u128, u128)>,
+}
+
+impl ValueSet {
+    /// The set of the given inclusive intervals, in any order.
+    fn from_intervals(mut intervals: Vec<(u128, u128)>) -> ValueSet {
+        intervals.sort_unstable();
+        let mut merged: Vec<(u128, u128)> = vec![];
+        for (start, end) in intervals {
+            match merged.last_mut() {
+                Some((_, last_end)) if start <= last_end.saturating_add(1) => {
+                    *last_end = (*last_end).max(end)
+                }
+                _ => merged.push((start, end)),
             }
         }
+        ValueSet { intervals: merged }
+    }
+
+    /// The set of the given values.
+    fn from_values(values: impl IntoIterator<Item = u128>) -> ValueSet {
+        ValueSet::from_intervals(values.into_iter().map(|value| (value, value)).collect())
+    }
+
+    /// The values of `range`, for a scalar of `size`.
+    fn from_range(range: &ValidityRange, size: MachineSize) -> ValueSet {
+        let max = size.unsigned_int_max().unwrap();
+        ValueSet::from_intervals(
+            range
+                .ranges()
+                .into_iter()
+                .flat_map(|WrappingRange { start, end }| {
+                    if start <= end { vec![(start, end)] } else { vec![(0, end), (start, max)] }
+                })
+                .collect(),
+        )
+    }
+
+    /// The `count` values from `start` up, wrapping around after the maximum value of a scalar
+    /// of `size`.
+    fn wrapping_run(start: u128, count: u128, size: MachineSize) -> ValueSet {
+        let max = size.unsigned_int_max().unwrap();
+        let end = start.wrapping_add(count.wrapping_sub(1)) & max;
+        if count == 0 {
+            ValueSet::default()
+        } else if count > max {
+            ValueSet::from_intervals(vec![(0, max)])
+        } else if count - 1 > max - start {
+            ValueSet::from_intervals(vec![(start, max), (0, end)])
+        } else {
+            ValueSet::from_intervals(vec![(start, end)])
+        }
+    }
+
+    fn union(&self, other: &ValueSet) -> ValueSet {
+        ValueSet::from_intervals(self.intervals.iter().chain(&other.intervals).copied().collect())
+    }
+
+    fn intersection(&self, other: &ValueSet) -> ValueSet {
+        let mut result = vec![];
+        for (start, end) in &self.intervals {
+            for (other_start, other_end) in &other.intervals {
+                let (low, high) = ((*start).max(*other_start), (*end).min(*other_end));
+                if low <= high {
+                    result.push((low, high));
+                }
+            }
+        }
+        ValueSet::from_intervals(result)
+    }
+
+    fn difference(&self, other: &ValueSet) -> ValueSet {
+        let mut result = self.intervals.clone();
+        for (other_start, other_end) in &other.intervals {
+            result = result
+                .into_iter()
+                .flat_map(|(start, end)| {
+                    let mut kept = vec![];
+                    if start < *other_start {
+                        kept.push((start, end.min(other_start - 1)));
+                    }
+                    if end > *other_end {
+                        kept.push((start.max(other_end + 1), end));
+                    }
+                    kept
+                })
+                .collect();
+        }
+        ValueSet::from_intervals(result)
     }
 }
 
@@ -1379,22 +1493,45 @@ pub fn build_limits(
         source,
         InsertPosition::Before,
     );
-    let value = Operand::Copy(Place { local: value_ptr, projection: vec![ProjectionElem::Deref] });
+    // Read the value once: each range compares it, and each read through the pointer has its own
+    // memory checks.
+    let value = Operand::Copy(Place::from(body.insert_assignment(
+        Rvalue::Use(
+            Operand::Copy(Place { local: value_ptr, projection: vec![ProjectionElem::Deref] }),
+            WithRetag::No,
+        ),
+        source,
+        InsertPosition::Before,
+    )));
     match &req.valid_range {
         ValidityRange::Single(range) => {
             build_single_limit(body, range, source, span, primitive_ty, value)
         }
-        ValidityRange::Multiple([range1, range2]) => {
-            // Build `let valid = range1.contains(value) || range2.contains(value);
-            let cond1 = build_single_limit(body, range1, source, span, primitive_ty, value.clone());
-            let cond2 = build_single_limit(body, range2, source, span, primitive_ty, value);
-            body.insert_binary_op(
-                BinOp::BitOr,
-                move_local(cond1),
-                move_local(cond2),
-                source,
-                InsertPosition::Before,
-            )
+        ValidityRange::Multiple(ranges) => {
+            // Build `let valid = ranges[0].contains(value) || ranges[1].contains(value) || ...;`,
+            // which is `false` if there is no range.
+            let mut valid = None;
+            for range in ranges {
+                let cond =
+                    build_single_limit(body, range, source, span, primitive_ty, value.clone());
+                valid = Some(match valid {
+                    None => cond,
+                    Some(prev) => body.insert_binary_op(
+                        BinOp::BitOr,
+                        move_local(prev),
+                        move_local(cond),
+                        source,
+                        InsertPosition::Before,
+                    ),
+                });
+            }
+            valid.unwrap_or_else(|| {
+                body.insert_assignment(
+                    Rvalue::Use(bool_operand(false, span), WithRetag::No),
+                    source,
+                    InsertPosition::Before,
+                )
+            })
         }
     }
 }
@@ -1407,6 +1544,17 @@ fn build_single_limit(
     primitive_ty: UintTy,
     value: Operand,
 ) -> Local {
+    if range.start == range.end {
+        // A single valid value, e.g. an enum tag between two gaps.
+        let value_const = body.new_uint_operand(range.start, primitive_ty, span);
+        return body.insert_binary_op(
+            BinOp::Eq,
+            value,
+            value_const,
+            source,
+            InsertPosition::Before,
+        );
+    }
     let start_const = body.new_uint_operand(range.start, primitive_ty, span);
     let end_const = body.new_uint_operand(range.end, primitive_ty, span);
     let start_result = body.insert_binary_op(
@@ -1449,21 +1597,129 @@ fn is_pattern_type(tcx: TyCtxt, ty: Ty) -> bool {
     matches!(rustc_internal::internal(tcx, ty).kind(), rustc_middle::ty::TyKind::Pat(..))
 }
 
-/// Whether all validity requirements of the fields of `variant` (the untagged variant of a
-/// scalar niche-encoded enum) are single ranges, which the enum's own scalar `valid_range` then
-/// subsumes. Returns `false` if any requirement is not a single range (e.g. for `char`) or cannot
-/// be computed.
-fn niche_payload_is_single_range(
+/// Whether each variant of the multi-variant enum `ty` is inhabited. A tag that selects an
+/// uninhabited variant is invalid. The stable layout doesn't tell, so this asks rustc.
+fn inhabited_variants(tcx: TyCtxt, ty: Ty) -> Result<Vec<bool>, String> {
+    let internal_ty = rustc_internal::internal(tcx, ty);
+    let layout = tcx
+        .layout_of(rustc_middle::ty::TypingEnv::fully_monomorphized().as_query_input(internal_ty))
+        .map_err(|err| format!("Unsupported enum `{ty}`: {err:?}"))?;
+    let rustc_abi::Variants::Multiple { variants, .. } = &layout.variants else {
+        return Err(format!("Unsupported enum `{ty}`: expected a multi-variant layout"));
+    };
+    Ok(variants.indices().map(|idx| !layout.is_variant_uninhabited(idx)).collect())
+}
+
+/// The size of an enum's `tag`, or an error if it is not an initialized scalar.
+fn tag_size(ty: Ty, tag: &Scalar, machine_info: &MachineInfo) -> Result<MachineSize, String> {
+    match tag {
+        Scalar::Initialized { value, .. } => Ok(primitive_size(*value, machine_info)),
+        Scalar::Union { .. } => Err(format!("Unsupported enum `{ty}` with a union tag")),
+    }
+}
+
+/// The requirement on the tag of the enum `ty`, which has a direct tag (`TagEncoding::Direct`)
+/// at `tag_offset`: it must be the discriminant of an inhabited variant.
+///
+/// The tag's valid range in the layout spans these discriminants, but it also contains the values
+/// between discriminants that are not contiguous (`enum E { A = 0, B = 2 }` has the range `0..=2`),
+/// and the discriminants of uninhabited variants.
+fn direct_tag_validity(
     tcx: TyCtxt,
     machine_info: &MachineInfo,
-    variant: &VariantDef,
+    ty: Ty,
+    def: AdtDef,
+    tag: &Scalar,
+    tag_offset: usize,
+) -> Result<Vec<ValidValueReq>, String> {
+    let size = tag_size(ty, tag, machine_info)?;
+    let mask = size.unsigned_int_max().unwrap();
+    // The tag holds the discriminant truncated to the tag's size.
+    let valid_tags = ValueSet::from_values(
+        inhabited_variants(tcx, ty)?
+            .into_iter()
+            .enumerate()
+            .filter(|(_, inhabited)| *inhabited)
+            .map(|(idx, _)| def.discriminant_for_variant(VariantIdx::to_val(idx)).val & mask),
+    );
+    Ok(ValidityRange::from_set(&valid_tags, size)
+        .map(|valid_range| ValidValueReq { offset: tag_offset, size, valid_range })
+        .into_iter()
+        .collect())
+}
+
+/// Whether every field of `variant` is zero-sized: such a variant is valid if it is inhabited.
+fn has_only_zero_sized_fields(
+    variant: &VariantFields,
+    variant_def: &VariantDef,
     args: &GenericArgs,
 ) -> bool {
-    variant.fields().iter().all(|field| {
-        ty_validity_per_offset(tcx, machine_info, field.ty_with_args(args), 0).is_ok_and(|reqs| {
-            reqs.iter().all(|req| matches!(req.valid_range, ValidityRange::Single(_)))
-        })
+    let fields = variant_def.fields();
+    (0..variant.offsets.len()).all(|idx| {
+        fields[idx].ty_with_args(args).layout().is_ok_and(|layout| layout.shape().size.bytes() == 0)
     })
+}
+
+/// The requirement on the enum `ty`, a niche-encoded enum (`TagEncoding::Niche`) whose layout is
+/// a single scalar, its tag at offset 0 (e.g. `Option<bool>`, `Option<&T>`), and every variant
+/// other than `untagged_variant` has only zero-sized fields. The variants in `niche_variants` are
+/// encoded by tag values from `niche_start` up, and any other value is a value of the untagged
+/// variant, so the valid values are:
+///  - the tags of the inhabited variants in `niche_variants`, other than `untagged_variant`,
+///    which is not a valid encoding even if it is in the range;
+///  - the values outside the niche range for which the fields of `untagged_variant` are valid.
+///
+/// The layout's valid range for the scalar is the field's range widened by the whole niche range,
+/// so it can contain invalid values.
+#[allow(clippy::too_many_arguments)]
+fn niche_scalar_validity(
+    tcx: TyCtxt,
+    machine_info: &MachineInfo,
+    ty: Ty,
+    def: AdtDef,
+    args: &GenericArgs,
+    tag: &Scalar,
+    untagged_variant: VariantIdx,
+    niche_variants: &RangeInclusive<VariantIdx>,
+    niche_start: u128,
+    variants: &[VariantFields],
+    current_offset: usize,
+) -> Result<Vec<ValidValueReq>, String> {
+    let size = tag_size(ty, tag, machine_info)?;
+    let max = size.unsigned_int_max().unwrap();
+    let inhabited = inhabited_variants(tcx, ty)?;
+    let untagged = untagged_variant.to_index();
+    // The values for which the fields of the untagged variant are valid.
+    let mut untagged_values = if inhabited[untagged] {
+        ValueSet::from_intervals(vec![(0, max)])
+    } else {
+        ValueSet::default()
+    };
+    let fields = def.variants()[untagged].fields();
+    for field_idx in variants[untagged].fields_by_offset_order() {
+        let field_offset = variants[untagged].offsets[field_idx].bytes();
+        let field_ty = fields[field_idx].ty_with_args(args);
+        for req in ty_validity_per_offset(tcx, machine_info, field_ty, field_offset)? {
+            if req.offset != 0 || req.size != size {
+                return Err(format!("Unsupported Enum `{}` check", def.trimmed_name()));
+            }
+            untagged_values =
+                untagged_values.intersection(&ValueSet::from_range(&req.valid_range, size));
+        }
+    }
+    let first = niche_variants.start().to_index();
+    let last = niche_variants.end().to_index();
+    let niche_values = ValueSet::wrapping_run(niche_start, (last - first) as u128 + 1, size);
+    let niche_tags = ValueSet::from_values(
+        (first..=last)
+            .filter(|idx| *idx != untagged && inhabited[*idx])
+            .map(|idx| niche_start.wrapping_add((idx - first) as u128) & max),
+    );
+    let valid = untagged_values.difference(&niche_values).union(&niche_tags);
+    Ok(ValidityRange::from_set(&valid, size)
+        .map(|valid_range| ValidValueReq { offset: current_offset, size, valid_range })
+        .into_iter()
+        .collect())
 }
 
 /// Not all values are currently supported. For those not supported, we return Error.
@@ -1559,31 +1815,43 @@ pub fn ty_validity_per_offset(
                                     Ok(fields_validity)
                                 }
                                 VariantsShape::Multiple {
-                                    tag_encoding: TagEncoding::Niche { untagged_variant, .. },
+                                    ref tag,
+                                    tag_encoding:
+                                        TagEncoding::Niche {
+                                            untagged_variant,
+                                            ref niche_variants,
+                                            niche_start,
+                                        },
+                                    tag_field,
                                     ref variants,
-                                    ..
                                 } if matches!(layout.value_repr, ValueRepr::Scalar(_))
+                                    && offsets[tag_field].bytes() == 0
                                     && variants.iter().enumerate().all(|(index, variant)| {
                                         index == untagged_variant.to_index()
-                                            || variant.offsets.is_empty()
-                                    })
-                                    && niche_payload_is_single_range(
-                                        tcx,
-                                        machine_info,
-                                        &ty_variants[untagged_variant.to_index()],
-                                        args,
-                                    ) =>
+                                            || has_only_zero_sized_fields(
+                                                variant,
+                                                &ty_variants[index],
+                                                args,
+                                            )
+                                    }) =>
                                 {
                                     // A niche-optimized enum like `Option<NonNull<T>>`,
-                                    // `Option<&T>` or `Option<NonZero<u32>>`: its layout is a single
-                                    // scalar, every variant except the untagged one is fieldless and
-                                    // thus encoded purely by niche values of that scalar, and the
-                                    // untagged variant's payload is that same scalar. The enum's own
-                                    // scalar `valid_range` is the payload's valid range widened by
-                                    // the niche values, so it describes exactly the enum's valid
-                                    // values, provided the payload's validity is itself a single
-                                    // range (checked above; e.g. `char`'s is not).
-                                    Ok(ty_req())
+                                    // `Option<&T>` or `Option<bool>`: its layout is a single
+                                    // scalar, which holds the untagged variant's field, and the
+                                    // other variants are encoded purely by niche values of it.
+                                    niche_scalar_validity(
+                                        tcx,
+                                        machine_info,
+                                        ty,
+                                        *def,
+                                        args,
+                                        tag,
+                                        untagged_variant,
+                                        niche_variants,
+                                        niche_start,
+                                        variants,
+                                        current_offset,
+                                    )
                                 }
                                 VariantsShape::Multiple {
                                     tag_encoding: TagEncoding::Niche { .. },
@@ -1591,8 +1859,12 @@ pub fn ty_validity_per_offset(
                                 } => {
                                     Err(format!("Unsupported Enum `{}` check", def.trimmed_name()))?
                                 }
-                                VariantsShape::Multiple { variants, .. } => {
-                                    let enum_validity = ty_req();
+                                VariantsShape::Multiple {
+                                    ref tag,
+                                    tag_encoding: TagEncoding::Direct,
+                                    tag_field,
+                                    ref variants,
+                                } => {
                                     let mut fields_validity = vec![];
                                     for (index, variant) in variants.iter().enumerate() {
                                         let fields = ty_variants[index].fields();
@@ -1607,14 +1879,23 @@ pub fn ty_validity_per_offset(
                                             )?);
                                         }
                                     }
-                                    if fields_validity.is_empty() {
-                                        Ok(enum_validity)
-                                    } else {
-                                        Err(format!(
+                                    if !fields_validity.is_empty() {
+                                        return Err(format!(
                                             "Unsupported Enum `{}` check",
                                             def.trimmed_name()
-                                        ))
+                                        ));
                                     }
+                                    // No field has a requirement, so the value is valid if its
+                                    // tag is, whatever the layout (a scalar, a scalar pair or an
+                                    // aggregate).
+                                    direct_tag_validity(
+                                        tcx,
+                                        machine_info,
+                                        ty,
+                                        *def,
+                                        tag,
+                                        current_offset + offsets[tag_field].bytes(),
+                                    )
                                 }
                             }
                         }
@@ -1633,12 +1914,20 @@ pub fn ty_validity_per_offset(
                                     field_offset + current_offset,
                                 )? {
                                     // A struct whose layout is a single scalar (e.g. the
-                                    // `#[repr(packed)]` `Unaligned<bool>`) has the requirement of
-                                    // its scalar field already; repeating it changes nothing, but
+                                    // `#[repr(packed)]` `Unaligned<bool>`) has the valid range of
+                                    // its scalar field already. The field's requirement is at least
+                                    // as strict (an enum's valid range also holds the values
+                                    // between discriminants that are not contiguous), so it
+                                    // replaces the struct's: keeping both changes nothing, but
                                     // would make the struct's validity compare unequal to the
                                     // field's.
-                                    if !struct_validity.contains(&req) {
-                                        struct_validity.push(req);
+                                    match struct_validity.iter().position(|struct_req| {
+                                        struct_req.offset == req.offset
+                                            && struct_req.size == req.size
+                                            && struct_req.contains(&req)
+                                    }) {
+                                        Some(idx) => struct_validity[idx] = req,
+                                        None => struct_validity.push(req),
                                     }
                                 }
                             }
@@ -1797,4 +2086,66 @@ fn is_harness(instance: Instance, tcx: TyCtxt) -> bool {
 fn is_instrumentation_model(instance: Instance) -> bool {
     let name = instance.name();
     name.contains("kani::mem_init::") || name.contains("kani::valid_value::")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ValidityRange, ValueSet};
+    use rustc_public::abi::WrappingRange;
+    use rustc_public::target::MachineSize;
+
+    fn byte() -> MachineSize {
+        MachineSize::from_bits(8)
+    }
+
+    fn range(start: u128, end: u128) -> WrappingRange {
+        WrappingRange { start, end }
+    }
+
+    #[test]
+    fn merges_consecutive_values() {
+        let set = ValueSet::from_values([5, 0, 2, 1, 2]);
+        assert_eq!(set.intervals, [(0, 2), (5, 5)]);
+    }
+
+    #[test]
+    fn validity_of_sets() {
+        let validity = |values: &[u128]| {
+            ValidityRange::from_set(&ValueSet::from_values(values.iter().copied()), byte())
+        };
+        assert_eq!(
+            validity(&[0, 2]),
+            Some(ValidityRange::Multiple(vec![range(0, 0), range(2, 2)]))
+        );
+        assert_eq!(validity(&[1, 2, 3]), Some(ValidityRange::Single(range(1, 3))));
+        // `-1..=1` as `i8` tags: one range that wraps around.
+        assert_eq!(validity(&[255, 0, 1]), Some(ValidityRange::Single(range(255, 1))));
+        assert_eq!(validity(&[]), Some(ValidityRange::Multiple(vec![])));
+        assert_eq!(validity(&(0..=255).collect::<Vec<_>>()), None);
+    }
+
+    #[test]
+    fn wrapping_runs() {
+        assert_eq!(ValueSet::wrapping_run(2, 3, byte()).intervals, [(2, 4)]);
+        assert_eq!(ValueSet::wrapping_run(255, 2, byte()).intervals, [(0, 0), (255, 255)]);
+        assert_eq!(ValueSet::wrapping_run(7, 0, byte()).intervals, []);
+        assert_eq!(ValueSet::wrapping_run(7, 256, byte()).intervals, [(0, 255)]);
+        let word = MachineSize::from_bits(128);
+        assert_eq!(
+            ValueSet::wrapping_run(u128::MAX, 2, word).intervals,
+            [(0, 0), (u128::MAX, u128::MAX)]
+        );
+    }
+
+    #[test]
+    fn set_operations() {
+        let a = ValueSet::from_intervals(vec![(0, 10), (20, 30)]);
+        let b = ValueSet::from_intervals(vec![(5, 25)]);
+        assert_eq!(a.intersection(&b).intervals, [(5, 10), (20, 25)]);
+        assert_eq!(a.difference(&b).intervals, [(0, 4), (26, 30)]);
+        assert_eq!(a.union(&b).intervals, [(0, 30)]);
+        assert_eq!(b.difference(&a).intervals, [(11, 19)]);
+        let wrapping = ValueSet::from_range(&ValidityRange::Single(range(250, 3)), byte());
+        assert_eq!(wrapping.intervals, [(0, 3), (250, 255)]);
+    }
 }

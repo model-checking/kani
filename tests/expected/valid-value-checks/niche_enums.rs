@@ -37,10 +37,11 @@ fn read_invalid_option_bool_should_fail() {
     let _o: Option<bool> = unsafe { *(&byte as *const u8 as *const Option<bool>) };
 }
 
-/// `Option<char>` remains unsupported: its validity is not a single range (it has the
-/// surrogate gap), which the enum's scalar `valid_range` cannot express.
+/// `Option<char>` is checked too, although its validity is not a single range: the values of
+/// `Some` are `char`'s two ranges around the surrogates.
 #[kani::proof]
-fn read_option_char_unsupported() {
+fn read_option_char() {
     let v: u32 = 0x41;
-    let _o: Option<char> = unsafe { *(&v as *const u32 as *const Option<char>) };
+    let o: Option<char> = unsafe { *(&v as *const u32 as *const Option<char>) };
+    assert_eq!(o, Some('A'));
 }
