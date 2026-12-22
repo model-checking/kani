@@ -1,0 +1,53 @@
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function read_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function write_after_return
+
+Status: FAILURE\
+Description: "dereference failure: pointer invalid"\
+in function reference_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function closure_param_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function method_param_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function self_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function generic_param_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function element_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function borrowed_for_callee_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function borrowed_by_closure_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function read_after_later_call
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function recursive_param_after_return
+
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function dropped_param_after_return
+
+Complete - 0 successfully verified harnesses, 13 failures, 13 total.
