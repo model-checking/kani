@@ -58,6 +58,12 @@ pub struct CurrentFnCtx<'tcx> {
     temp_var_counter: u64,
     /// The `#[kani::loop_decreases]` clauses of the function.
     loop_decreases: LoopDecreasesClauses,
+    /// Whether the block being generated may run while a contract clause is evaluated (see
+    /// `ClauseCode`).
+    in_clause_code: bool,
+    /// Whether the block being generated only runs while a contract clause is evaluated, without
+    /// the calls that track the depth of evaluation (see `ClauseCode::always_contains`).
+    always_in_clause: bool,
 }
 
 /// The `#[kani::loop_decreases]` clauses of a function (see `loop_decreases` in `kani_macros`),
@@ -159,6 +165,8 @@ impl<'tcx> CurrentFnCtx<'tcx> {
             pragmas,
             temp_var_counter: 0,
             loop_decreases: LoopDecreasesClauses::default(),
+            in_clause_code: false,
+            always_in_clause: false,
         }
     }
 }
@@ -172,6 +180,21 @@ impl CurrentFnCtx<'_> {
 
     pub fn loop_decreases(&self) -> &LoopDecreasesClauses {
         &self.loop_decreases
+    }
+
+    /// Whether the block being generated may run while a contract clause is evaluated.
+    pub fn in_clause_code(&self) -> bool {
+        self.in_clause_code
+    }
+
+    /// Whether the block being generated only runs while a contract clause is evaluated.
+    pub fn always_in_clause(&self) -> bool {
+        self.always_in_clause
+    }
+
+    pub fn set_in_clause_code(&mut self, in_clause_code: bool, always_in_clause: bool) {
+        self.in_clause_code = in_clause_code;
+        self.always_in_clause = always_in_clause;
     }
 
     pub fn loop_decreases_mut(&mut self) -> &mut LoopDecreasesClauses {

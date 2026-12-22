@@ -1,0 +1,18 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+interior_mutability.rs:10:1 in function cell::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+interior_mutability.rs:31:1 in function count::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+interior_mutability.rs:48:1 in function flag::
+
+Verification failed for - static_mut_assert_mode
+Verification failed for - atomic_replace
+Verification failed for - atomic_check
+Verification failed for - cell_replace
+Verification failed for - cell_check
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

@@ -1,0 +1,13 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+history_and_targets.rs:9:1 in function keep::
+history_and_targets.rs:34:1 in function set::
+history_and_targets.rs:55:1 in function inv::
+
+Verification failed for - old_check
+Verification failed for - old_replace
+Verification failed for - target_check
+Verification failed for - target_replace
+Verification failed for - panics_if_check
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

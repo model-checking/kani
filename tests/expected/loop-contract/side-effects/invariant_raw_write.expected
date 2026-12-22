@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+invariant_raw_write.rs:24:43 in function check::
+
+VERIFICATION:- FAILED

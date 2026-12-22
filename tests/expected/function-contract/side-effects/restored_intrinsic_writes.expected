@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - volatile_effect_check
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

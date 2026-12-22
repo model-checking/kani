@@ -47,6 +47,7 @@
     - [`benchcomp` configuration file](./benchcomp-conf.md)
     - [Custom parsers](./benchcomp-parse.md)
   - [Profiling Kani](./profiling.md)
+  - [The contract clause effect check](./contract-clause-effects.md)
 
 - [Limitations](./limitations.md)
   - [Soundness](./soundness.md)
