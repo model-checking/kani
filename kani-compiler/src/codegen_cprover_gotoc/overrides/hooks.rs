@@ -472,13 +472,17 @@ impl GotocHook for Nondet {
                 gcx.codegen_place_stable(assign_to, loc)
             )
             .goto_expr;
-            Stmt::block(
-                vec![
-                    pe.assign(gcx.codegen_ty_stable(pt).nondet(), loc),
-                    Stmt::goto(bb_label(target), loc),
-                ],
-                loc,
-            )
+            let mut stmts = Vec::new();
+            // A nondet raw pointer, such as the result of a contract stub, may be pinned to a
+            // static by an assumption: let its dereferences reach the statics.
+            if pt.kind().is_raw_ptr()
+                && let Some(addresses) = gcx.declare_static_addresses(loc)
+            {
+                stmts.push(addresses);
+            }
+            stmts.push(pe.assign(gcx.codegen_ty_stable(pt).nondet(), loc));
+            stmts.push(Stmt::goto(bb_label(target), loc));
+            Stmt::block(stmts, loc)
         }
     }
 }

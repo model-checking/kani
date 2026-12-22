@@ -1,0 +1,35 @@
+Checking harness replace_write_static_keeps_old_value...
+Status: FAILURE\
+Description: "stub_verified: the static keeps its old value"
+VERIFICATION:- FAILED
+
+Checking harness replace_tuple_of_statics...
+Status: SUCCESS\
+Description: "stub_verified: the writes through both fields reach the statics"
+VERIFICATION:- SUCCESSFUL
+
+Checking harness replace_write_static_array...
+Status: SUCCESS\
+Description: "stub_verified: the write reaches the selected element"
+Status: SATISFIED\
+Description: "stub_verified: the last element can be selected"
+VERIFICATION:- SUCCESSFUL
+
+Checking harness replace_store_interior_mutable_static...
+Status: SUCCESS\
+Description: "stub_verified: the store through the result reaches the static"
+VERIFICATION:- SUCCESSFUL
+
+Checking harness replace_write_static...
+Status: SUCCESS\
+Description: "stub_verified: the write through the result reaches the static"
+VERIFICATION:- SUCCESSFUL
+
+Checking harness replace_read_static...
+Status: SUCCESS\
+Description: "stub_verified: the read through the result sees the static"
+VERIFICATION:- SUCCESSFUL
+
+Manual Harness Summary:
+Verification failed for - replace_write_static_keeps_old_value
+Complete - 9 successfully verified harnesses, 1 failures, 10 total.
