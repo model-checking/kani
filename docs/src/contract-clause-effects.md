@@ -156,6 +156,7 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
 - The Kani library.
   The pass does not instrument the functions of Kani that keep the state of the verification: the hooks, the models of the contract state and of this check, and the models of the memory initialization and validity checks (`skip_body`).
   Their writes are not effects of the program.
+  The pass recognizes these functions, and the brackets of the evaluations, by their definition in the crate of the Kani library (`KaniLibrary`), as codegen does for the hooks: a function of another crate with the `kanitool::fn_marker` or the path of a Kani function is an ordinary function, whose body the pass instruments.
 - The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
   Each match is exhaustive, so a new variant does not compile until it is classified.
 - The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
