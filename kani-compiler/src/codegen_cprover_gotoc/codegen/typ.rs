@@ -6,7 +6,7 @@ use cbmc::utils::aggr_tag;
 use cbmc::{InternString, InternedString};
 use kani_metadata::UnstableFeature;
 use rustc_abi::{
-    BackendRepr, BackendRepr::SimdVector, FieldIdx, FieldsShape, Float, Integer, LayoutData,
+    Align, BackendRepr, BackendRepr::SimdVector, FieldIdx, FieldsShape, Float, Integer, LayoutData,
     Primitive, Size, TagEncoding, TyAndLayout, VariantIdx, VariantLayout, Variants,
 };
 use rustc_ast::ast::Mutability;
@@ -1459,13 +1459,21 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                             ));
                             // Check if any padding is needed for alignment. This is needed for
                             // https://github.com/model-checking/kani/issues/2857 for example.
-                            // The logic for determining the maximum variant size is taken from:
-                            // https://github.com/rust-lang/rust/blob/e60ebb2f2c1facba87e7971798f3cbdfd309cd23/compiler/rustc_session/src/code_stats.rs#L166
-                            let max_variant_size = variants
-                                .iter()
-                                .map(|l: &VariantLayout<FieldIdx>| l.size)
+                            // The union of the cases ends where its largest case struct ends:
+                            // the end of that variant's last field, padded to the variant's
+                            // alignment (see `codegen_enum_cases`). rustc no longer stores a
+                            // variant's size (rust-lang/rust#167699), so compute it the same way.
+                            let max_variant_size = adtdef
+                                .variants()
+                                .iter_enumerated()
+                                .filter(|(_, case)| !case.fields.is_empty())
+                                .map(|(idx, case)| {
+                                    let end = gcx.variant_fields_end(ty, idx);
+                                    let align = gcx.variant_align(case, subst, &layout.layout);
+                                    end.align_to(Align::from_bytes(align.bytes()).unwrap())
+                                })
                                 .max()
-                                .unwrap();
+                                .unwrap_or(Size::ZERO);
                             let max_variant_size = std::cmp::max(max_variant_size, discr_offset);
                             if let Some(padding) = gcx.codegen_alignment_padding(
                                 max_variant_size,
@@ -1512,7 +1520,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         subst: GenericArgs<'tcx>,
         variants: &IndexVec<VariantIdx, VariantLayout<FieldIdx>>,
     ) -> Type {
-        let non_zst_count = variants.iter().filter(|layout| layout.size.bytes() > 0).count();
+        let non_zst_count =
+            variants.indices().filter(|&idx| self.variant_fields_end(ty, idx).bytes() > 0).count();
         let mangled_name = self.ty_mangled_name(ty);
         let pretty_name = self.ty_pretty_name(ty);
         tracing::trace!(?pretty_name, ?variants, ?subst, ?non_zst_count, "codegen_enum: Niche");
@@ -1539,6 +1548,16 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         idx: VariantIdx,
     ) -> TyAndLayout<'tcx, Ty<'tcx>> {
         self.layout_of(ty).for_variant(self, idx)
+    }
+
+    /// Where the last field of `ty`'s variant `idx` ends: the size of the variant without trailing
+    /// padding. rustc stopped storing a variant's size in rust-lang/rust#167699.
+    fn variant_fields_end(&self, ty: Ty<'tcx>, idx: VariantIdx) -> Size {
+        let layout = self.variant_layout(ty, idx);
+        (0..layout.fields.count())
+            .map(|i| layout.fields.offset(i) + layout.field(self, i).size)
+            .max()
+            .unwrap_or(Size::ZERO)
     }
 
     pub(crate) fn variant_min_offset(&self, ty: Ty<'tcx>, num_variants: usize) -> Option<Size> {

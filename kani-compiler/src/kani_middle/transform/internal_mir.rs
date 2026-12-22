@@ -299,7 +299,8 @@ impl RustcInternalMir for WithRetag {
 }
 
 impl RustcInternalMir for UserTypeProjection {
-    type T<'tcx> = rustc_middle::mir::UserTypeProjection;
+    // `UserTypeProjection` has a lifetime as of the 1.102 beta.
+    type T<'tcx> = rustc_middle::mir::UserTypeProjection<'tcx>;
 
     fn internal_mir<'tcx>(&self, _tcx: TyCtxt<'tcx>) -> Self::T<'tcx> {
         unimplemented!("cannot convert back from an opaque field")
