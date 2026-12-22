@@ -1,0 +1,68 @@
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 3)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(or_break!(&i))]
+
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 3)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(&rounds, or_continue!(&i))]
+
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 3)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(or_leave!('blk, &i))]
+
+error: this target of a `#[kani::loop_modifies]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+unsafe { exit(0) };\
+the evaluation can leave here\
+...\
+#[kani::loop_invariant(i <= 3)]\
+in this attribute macro expansion\
+#[kani::loop_modifies(or_exit!(&i))]
+
+error: this `#[kani::loop_decreases]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_decreases(or_return!((), 3 - i))]
+
+error: this argument of `on_entry` in a `#[kani::loop_invariant]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+$e?\
+the evaluation can leave here\
+...\
+#[kani::loop_invariant(i <= 3 && on_entry(get!(c)) < 10)]
+
+error: this argument of `on_entry` in a `#[kani::loop_invariant]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+$e?\
+the evaluation can leave here\
+...\
+#[kani::loop_invariant(sum <= 3 && on_entry(get!(c)) < 10)]
+
+error: this argument of `prev` in a `#[kani::loop_invariant]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+$e?\
+the evaluation can leave here\
+...\
+#[kani::loop_invariant(i <= 3 && prev(get!(c)) < 10)]
+
+error: this `#[kani::loop_invariant]` clause can leave the code that Kani generates to evaluate it, so the code after it would not be verified on that path\
+main.rs\
+|\
+#[kani::loop_invariant(i <= 3 && prev(i) < 3 && or_return!(true, true))]
+
+note: this comes from control flow that the clause does not contain itself, such as a `break`, `continue`, `return` or `?` that a macro expands to, or from a call that does not return and that Kani does not report as a failure
+
+error: aborting due to 9 previous errors

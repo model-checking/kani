@@ -9,6 +9,7 @@ use quote::quote;
 use syn::{Expr, ImplItemFn, Stmt};
 
 use super::{ContractConditionsHandler, INTERNAL_RESULT_IDENT, helpers::*};
+use crate::sysroot::clause_exits::clause_marker_fns;
 
 impl<'a> ContractConditionsHandler<'a> {
     /// Generate initial contract.
@@ -28,6 +29,8 @@ impl<'a> ContractConditionsHandler<'a> {
         let assert_closure = self.assert_closure();
 
         let span = Span::call_site();
+        // The markers of the regions of the `modifies` targets, which the closures evaluate.
+        let clause_markers = clause_marker_fns();
         let replace_ident = Ident::new(&self.replace_name, span);
         let check_ident = Ident::new(&self.check_name, span);
         let recursion_ident = Ident::new(&self.recursion_name, span);
@@ -61,6 +64,7 @@ impl<'a> ContractConditionsHandler<'a> {
                 const fn kani_force_fn_once_with_args<A, T, F: FnOnce(A) -> T>(f: F) -> F {
                     f
                 }
+                #clause_markers
                 // Dummy function used to force the compiler to capture the environment.
                 // We cannot call closures inside constant functions.
                 // This function gets replaced by `kani::internal::call_closure`.

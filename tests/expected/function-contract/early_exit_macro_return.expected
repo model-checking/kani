@@ -1,0 +1,8 @@
+Checking harness caller...
+Failed Checks: is_true!(c)
+VERIFICATION:- FAILED
+
+Checking harness check_f...
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - caller

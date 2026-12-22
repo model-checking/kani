@@ -10,21 +10,20 @@
 
 use crate::codegen_cprover_gotoc::codegen::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::{GotocCtx, utils};
-use crate::kani_middle::attributes;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, try_get_kani_function};
+use crate::kani_middle::{attributes, is_panic_function};
 use crate::unwrap_or_return_codegen_unimplemented_stmt;
 use cbmc::goto_program::CIntType;
 use cbmc::goto_program::Symbol as GotoSymbol;
 use cbmc::goto_program::{BuiltinFn, Expr, Location, Stmt, StmtBody, SymbolValues, Type};
 use cbmc::{InternedString, goto_program::ExprValue};
-use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
 use rustc_public::ty::RigidTy;
-use rustc_public::{CrateDef, ty::Span};
+use rustc_public::ty::Span;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -496,22 +495,7 @@ impl GotocHook for Panic {
         instance_name: &str,
         kani_tool_attr: Option<&String>,
     ) -> bool {
-        let def_id = rustc_internal::internal(tcx, instance.def.def_id());
-
-        // we check the attributes to make sure this hook applies to
-        // panic functions we've stubbed too
-        kani_tool_attr.is_some_and(|kani| kani.contains("PanicStub"))
-            || Some(def_id) == tcx.lang_items().panic_fn()
-            || tcx.is_lang_item(def_id, LangItem::PanicDisplay)
-            || Some(def_id) == tcx.lang_items().panic_fmt()
-            || Some(def_id) == tcx.lang_items().begin_panic_fn()
-            // The diverging error path of string slicing. It is not a lang
-            // item, and (since nightly-2026-02-16) its message formatting
-            // uses `floor_char_boundary`/`ceil_char_boundary`, whose loops
-            // get codegen'd into every slicing call site and blow up
-            // symbolic execution. Treating it as a panic (which Kani models
-            // as `assert false` anyway) skips that dead formatting code.
-            || instance_name == "core::str::slice_error_fail"
+        is_panic_function(tcx, instance, instance_name, kani_tool_attr)
     }
 
     fn handle(

@@ -517,6 +517,7 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
 mod sysroot {
     use proc_macro2_diagnostics::{Diagnostic, Level};
 
+    mod clause_exits;
     mod contracts;
     mod loop_contracts;
 

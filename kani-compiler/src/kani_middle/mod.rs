@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use crate::kani_queries::QueryDb;
+use rustc_attr_ir::lang_items::LangItem;
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_hir::{def::DefKind, def_id::DefId as InternalDefId, def_id::LOCAL_CRATE};
 use rustc_middle::ty::TyCtxt;
@@ -66,6 +67,7 @@ pub fn strip_local_crate_prefix(name: String) -> String {
 pub mod abi;
 pub mod analysis;
 pub mod attributes;
+mod clause_exits;
 pub mod codegen_order;
 pub mod codegen_units;
 pub mod coercion;
@@ -338,7 +340,35 @@ pub fn check_reachable_items(tcx: TyCtxt, queries: &QueryDb, items: &[MonoItem])
             def_ids.insert(def_id);
         }
     }
+    // Check that the clauses that Kani evaluates in place cannot leave the code that evaluates them.
+    clause_exits::check_clause_exits(tcx, items);
     tcx.dcx().abort_if_errors();
+}
+
+/// Whether `instance`, whose name is `instance_name` and whose `kanitool::fn_marker` attribute is
+/// `kani_tool_attr`, is a panic function, whose calls Kani models as a failed check.
+pub fn is_panic_function(
+    tcx: TyCtxt,
+    instance: Instance,
+    instance_name: &str,
+    kani_tool_attr: Option<&String>,
+) -> bool {
+    let def_id = rustc_internal::internal(tcx, instance.def.def_id());
+
+    // we check the attributes to make sure this hook applies to
+    // panic functions we've stubbed too
+    kani_tool_attr.is_some_and(|kani| kani.contains("PanicStub"))
+        || Some(def_id) == tcx.lang_items().panic_fn()
+        || tcx.is_lang_item(def_id, LangItem::PanicDisplay)
+        || Some(def_id) == tcx.lang_items().panic_fmt()
+        || Some(def_id) == tcx.lang_items().begin_panic_fn()
+        // The diverging error path of string slicing. It is not a lang
+        // item, and (since nightly-2026-02-16) its message formatting
+        // uses `floor_char_boundary`/`ceil_char_boundary`, whose loops
+        // get codegen'd into every slicing call site and blow up
+        // symbolic execution. Treating it as a panic (which Kani models
+        // as `assert false` anyway) skips that dead formatting code.
+        || instance_name == "core::str::slice_error_fail"
 }
 
 /// Structure that represents the source location of a definition.
