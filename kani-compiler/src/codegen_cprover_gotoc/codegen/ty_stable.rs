@@ -8,8 +8,9 @@
 
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::cache::{CacheEntry, cache_entry};
+use crate::codegen_cprover_gotoc::codegen::typ::SIMD_LANES_FIELD;
 use crate::kani_middle::abi::LayoutOf;
-use cbmc::goto_program::Type;
+use cbmc::goto_program::{Expr, Type};
 use rustc_middle::ty::layout::{LayoutOf as _, TyAndLayout};
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{Local, Operand, Place, Rvalue};
@@ -81,6 +82,39 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
 
     pub fn rvalue_ty_stable(&self, rvalue: &Rvalue) -> Ty {
         rvalue.ty(self.current_fn().locals()).unwrap()
+    }
+
+    /// The type that SIMD intrinsics compute on for a value of type `ty`: the CBMC vector of the
+    /// lanes for a SIMD vector, which is the type of the value unless its layout is padded (see
+    /// `codegen_vector`), and the type of the value otherwise.
+    pub fn codegen_simd_lanes_ty_stable(&mut self, ty: Ty) -> Type {
+        if ty.kind().is_simd() {
+            self.codegen_vector_lanes(rustc_internal::internal(self.tcx, ty))
+        } else {
+            self.codegen_ty_stable(ty)
+        }
+    }
+
+    /// The lanes of the value `expr` of type `ty`: its lanes member for a SIMD vector whose
+    /// layout is padded (see `codegen_vector`), and `expr` otherwise.
+    pub fn simd_lanes(&mut self, ty: Ty, expr: Expr) -> Expr {
+        if ty.kind().is_simd() && !self.codegen_ty_stable(ty).is_vector() {
+            expr.member(SIMD_LANES_FIELD, &self.symbol_table)
+        } else {
+            expr
+        }
+    }
+
+    /// The value of the SIMD type `ty` whose lanes are `lanes`, a CBMC vector: a struct of the
+    /// lanes and of the padding if the layout of `ty` is padded (see `codegen_vector`), and
+    /// `lanes` otherwise.
+    pub fn simd_from_lanes(&mut self, ty: Ty, lanes: Expr) -> Expr {
+        let typ = self.codegen_ty_stable(ty);
+        if typ.is_vector() {
+            lanes
+        } else {
+            Expr::struct_expr_from_values(typ, vec![lanes], &self.symbol_table)
+        }
     }
 
     pub fn simd_size_and_type(&self, ty: Ty) -> (u64, Ty) {

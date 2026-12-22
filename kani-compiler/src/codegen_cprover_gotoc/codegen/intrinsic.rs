@@ -142,7 +142,7 @@ impl GotocCtx<'_, '_> {
         let sig = instance.ty().kind().fn_sig().unwrap().skip_binder();
         let ret_ty = sig.output();
         let farg_types = sig.inputs();
-        let cbmc_ret_ty = self.codegen_ty_stable(ret_ty);
+        let mut cbmc_ret_ty = self.codegen_ty_stable(ret_ty);
 
         // Codegens a simple intrinsic: ie. one which maps directly to a matching goto construct
         // We need to use this macro form because of a known limitation in rust
@@ -289,6 +289,16 @@ impl GotocCtx<'_, '_> {
                 loc,
                 "https://github.com/model-checking/kani/issues/new/choose",
             );
+        }
+
+        // A SIMD vector whose layout is padded is a struct of its lanes and of the padding (see
+        // `codegen_vector`). SIMD intrinsics compute on the lanes, and `codegen_expr_to_place_stable`
+        // stores resulting lanes into the struct.
+        if intrinsic.simd_vector_operand(farg_types, ret_ty).is_some() {
+            for (arg, ty) in fargs.iter_mut().zip(farg_types.iter()) {
+                *arg = self.simd_lanes(*ty, arg.clone());
+            }
+            cbmc_ret_ty = self.codegen_simd_lanes_ty_stable(ret_ty);
         }
 
         match intrinsic {
@@ -1701,7 +1711,7 @@ impl GotocCtx<'_, '_> {
         }
         let arg1 = fargs.remove(0);
         let arg2 = fargs.remove(0);
-        let ret_typ = self.codegen_ty_stable(rust_ret_type);
+        let ret_typ = self.codegen_simd_lanes_ty_stable(rust_ret_type);
 
         // Create the vector comparison expression
         let e = f(arg1, arg2, ret_typ);
@@ -1914,7 +1924,7 @@ impl GotocCtx<'_, '_> {
                 self.codegen_idx_array(indexes.clone(), idx).cast_to(st_rep.clone())
             })
             .collect();
-        let cbmc_ret_ty = self.codegen_ty_stable(rust_ret_type);
+        let cbmc_ret_ty = self.codegen_simd_lanes_ty_stable(rust_ret_type);
         let shuffle_vector = Expr::shuffle_vector(vec1, vec2, elems);
         assert_eq!(*shuffle_vector.typ(), cbmc_ret_ty);
         self.codegen_expr_to_place_stable(p, shuffle_vector, loc)

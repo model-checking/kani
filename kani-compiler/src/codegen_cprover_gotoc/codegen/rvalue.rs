@@ -636,11 +636,13 @@ impl GotocCtx<'_, '_> {
                 )
             }
             AggregateKind::Adt(_, _, _, _, _) if res_ty.kind().is_simd() => {
-                let typ = self.codegen_ty_stable(res_ty);
+                // The lanes, which are the value unless the layout of the vector is padded (see
+                // `codegen_vector`).
+                let typ = self.codegen_simd_lanes_ty_stable(res_ty);
                 let layout = self.layout_of_stable(res_ty);
                 trace!(shape=?layout.fields, "codegen_rvalue_aggregate");
                 assert!(!operands.is_empty(), "SIMD vector cannot be empty");
-                if operands.len() == 1 {
+                let lanes = if operands.len() == 1 {
                     let data = self.codegen_operand_stable(&operands[0]);
                     if data.typ().is_array() {
                         // Array-based SIMD representation.
@@ -659,7 +661,8 @@ impl GotocCtx<'_, '_> {
                             .map(|idx| self.codegen_operand_stable(&operands[idx]))
                             .collect(),
                     )
-                }
+                };
+                self.simd_from_lanes(res_ty, lanes)
             }
             AggregateKind::Adt(_, variant_index, ..) if res_ty.kind().is_enum() => {
                 self.codegen_rvalue_enum_aggregate(variant_index, operands, res_ty, loc)

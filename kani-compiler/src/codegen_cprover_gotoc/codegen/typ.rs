@@ -47,6 +47,10 @@ const VTABLE_DROP_FIELD: &str = "drop";
 pub const VTABLE_SIZE_FIELD: &str = "size";
 pub const VTABLE_ALIGN_FIELD: &str = "align";
 
+/// The field of the struct that models a SIMD vector whose layout is padded, see
+/// [GotocCtx::codegen_vector].
+pub const SIMD_LANES_FIELD: &str = "lanes";
+
 /// Map the never i.e. `!` type to an empty struct.
 /// The never type can appear as a function argument, e.g. in library/core/src/num/error.rs
 const NEVER_TYPE_EMPTY_STRUCT_NAME: &str = "Never";
@@ -1696,7 +1700,30 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         })
     }
 
+    /// The type of the SIMD vector `ty`: the CBMC vector of its lanes, unless the layout of the
+    /// vector is padded. rustc rounds the size of a vector that is not packed up to its alignment,
+    /// the next power of two unless the target sets another one, so 10 lanes of `u8` take 16
+    /// bytes. A padded vector is a struct of the vector of its lanes ([SIMD_LANES_FIELD]) and of
+    /// the padding, so that it takes the size of its layout wherever it is in memory: alone, in an
+    /// array, in another value or behind a pointer. Values of the type are the struct; SIMD
+    /// intrinsics compute on the lanes, see [GotocCtx::simd_lanes].
     fn codegen_vector(&mut self, ty: Ty<'tcx>) -> Type {
+        let lanes = self.codegen_vector_lanes(ty);
+        let lanes_bits = lanes.sizeof_in_bits(&self.symbol_table);
+        let layout_bits = self.layout_of(ty).size.bits();
+        if lanes_bits >= layout_bits {
+            return lanes;
+        }
+        self.ensure_struct(self.ty_mangled_name(ty), self.ty_pretty_name(ty), |_, _| {
+            vec![
+                DatatypeComponent::field(SIMD_LANES_FIELD, lanes),
+                DatatypeComponent::padding("$pad", layout_bits - lanes_bits),
+            ]
+        })
+    }
+
+    /// The CBMC vector of the lanes of the SIMD vector `ty`.
+    pub fn codegen_vector_lanes(&mut self, ty: Ty<'tcx>) -> Type {
         let layout = &self.layout_of(ty).layout.backend_repr();
         debug! {"handling simd with layout {:?}", layout};
 
