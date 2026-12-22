@@ -966,9 +966,10 @@ impl ClauseEffectPass {
     /// fast path removes: those that the region calls through `apply_closure` or `Fn::call`.
     ///
     /// A region is trivial if the code it runs, looking through these calls, only calls the
-    /// hooks of Kani, writes no memory through a pointer, writes no local that may exist before
-    /// it, and drops nothing with drop glue. Such a region cannot change the memory of the
-    /// program. This is a syntactic check of the bodies, not an analysis.
+    /// hooks of Kani and functions with an empty body, writes no memory through a pointer,
+    /// writes no local that may exist before it, and drops nothing with drop glue. Such a region
+    /// cannot change the memory of the program. This is a syntactic check of the bodies, not an
+    /// analysis.
     fn trivial_region(
         &self,
         tcx: TyCtxt,
@@ -1676,7 +1677,10 @@ fn trivial_blocks(
                                         depth + 1,
                                     )
                                 } else {
-                                    false
+                                    // E.g. the function to which the loop contract macros pass
+                                    // the binding of `loop_decreases`.
+                                    instance.has_body()
+                                        && is_empty(&transformer.body(tcx, instance))
                                 }
                             }
                         },
@@ -1699,6 +1703,30 @@ fn trivial_blocks(
         }
     }
     true
+}
+
+/// Whether `body` does nothing: it returns right away, and its statements write at most a local
+/// of zero size, such as the return place of a function that returns `()`. A call of such a
+/// function needs no instrumentation, and it cannot panic.
+fn is_empty(body: &Body) -> bool {
+    let [block] = body.blocks.as_slice() else { return false };
+    let zst = |place: &Place| {
+        !has_deref(place)
+            && place
+                .ty(body.locals())
+                .ok()
+                .and_then(|ty| ty.layout().ok())
+                .is_some_and(|layout| layout.shape().size.bytes() == 0)
+    };
+    matches!(block.terminator.kind, TerminatorKind::Return)
+        && block.statements.iter().all(|stmt| match &stmt.kind {
+            StatementKind::Assign(place, Rvalue::Use(Operand::Constant(_), _)) => zst(place),
+            StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_)
+            | StatementKind::Nop
+            | StatementKind::ConstEvalCounter => true,
+            _ => false,
+        })
 }
 
 /// The locals in which the contract macros save values: `remember_kani_internal_*` for `old`, and

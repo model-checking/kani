@@ -71,6 +71,13 @@ A side effect: with `--cbmc-args --memory-leak-check`, a saved value that owns h
 
 The pass recognizes the variables of saved values (`remember_kani_internal_*`, `__kani_onentry_var*`, `__kani_prev_var*`) by the expansion of a Kani attribute macro that declares them (`saved_values`), not by the name alone, which user code can spell. The pass also treats direct writes to them in a region as writes to memory that the evaluation created.
 
+The other values that an evaluation creates must be dropped in it, so that their destructors are checked: a value or a temporary that outlives the bracket would be dropped later, outside of any evaluation.
+A `let` keeps alive the temporaries that its initializer borrows in an extending position (e.g. `let b = (&i, &Noisy);`), so the loop contract macros do not bind the values that the loop contract pass and codegen use in that way:
+
+- The saved value of `on_entry(e)` and `prev(e)` is `(e).clone()`, not `e.clone()`, so that `on_entry(&n)` saves a copy of the reference rather than a clone of `n` that the `let` keeps alive.
+- The binding of `loop_modifies` (`kani_loop_modifies`) is assigned in the bracket, not initialized: an assignment keeps no temporary alive, so a temporary that a target creates is dropped in the evaluation. A target that borrows such a temporary would not exist during the loop, so the macros use the binding after the assignment, and the borrow checker rejects the target (E0716).
+- The binding of `loop_decreases` (`kani_loop_decreases`) is in a block of the bracket, so that it and the temporaries that it keeps alive are dropped in the evaluation. Codegen uses the right-hand side of its assignment, not the binding.
+
 ### The state
 
 The check keeps a few scalar globals, which codegen creates (see `ClauseHook` in `kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs`):
@@ -135,7 +142,7 @@ The harnesses of a codegen unit share the bodies, so the pass processes each bod
 
 ### The fast path
 
-A region is *trivial* if it calls only Kani hooks and writes no memory that may exist before it.
+A region is *trivial* if it calls only Kani hooks and functions with an empty body, such as the function to which the loop contract macros pass the binding of `loop_decreases`, and writes no memory that may exist before it.
 The test is syntactic, not an analysis.
 It looks through the closures that a region calls through `kani::internal::apply_closure` or `Fn::call`, to a depth of two.
 A trivial region cannot change the state of the program, so the pass removes its check.
