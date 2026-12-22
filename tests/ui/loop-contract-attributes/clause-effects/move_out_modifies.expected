@@ -1,0 +1,2 @@
+error[E0507]: cannot move out of value, a captured variable in an `FnMut` closure
+move_out_modifies.rs:23:51

@@ -645,6 +645,32 @@ impl CallGraph {
         reached.into_iter().map(|(item, _)| item).collect()
     }
 
+    /// The items that `item` reaches by an edge of the graph: a call, a function pointer or a
+    /// trait object that it creates, a static that it reads, or the drop of a static.
+    pub fn successors(&self, item: &MonoItem) -> impl Iterator<Item = &MonoItem> {
+        self.edges
+            .get(&Node(item.clone()))
+            .into_iter()
+            .flatten()
+            .map(|CollectedNode(collected)| &collected.item)
+    }
+
+    /// The functions that some code can call without naming them: the functions that are
+    /// converted to function pointers, the methods and destructors of the vtables that are
+    /// created, and the functions that constants and statics refer to.
+    pub fn indirect_targets(&self) -> impl Iterator<Item = &MonoItem> {
+        self.edges.values().flatten().filter_map(|CollectedNode(collected)| {
+            (matches!(collected.item, MonoItem::Fn(_))
+                && matches!(
+                    collected.reason,
+                    CollectionReason::IndirectCall
+                        | CollectionReason::VTableMethod
+                        | CollectionReason::Static
+                ))
+            .then_some(&collected.item)
+        })
+    }
+
     /// Add a new node into a graph.
     fn add_node(&mut self, item: MonoItem) {
         let node = Node(item);

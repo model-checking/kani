@@ -88,6 +88,82 @@ See the `contracts` module documentation for details.
 There is far more to learn about contracts.
 We highly recommend reading our [blog post about contracts](https://model-checking.github.io/kani-verifier-blog/2024/01/29/function-contracts.html) (from which this `gcd` example is taken). We also recommend looking at the `contracts` module in our [documentation](../../crates/index.md).
 
+## What a contract clause may do
+
+Kani evaluates the clauses of a contract while it checks the contract and while it uses the contract as a verified stub.
+A clause must therefore describe the state of the program without changing it.
+This applies to every clause: `requires`, `ensures` (including the expressions in `old`), the targets of `modifies`, `panics_if` and `panics_only_if`.
+It also applies to the code that a clause runs: the functions that it calls, the clauses and the replacements of the functions with contracts that it calls, and the drop glue of its temporaries.
+
+A clause may:
+
+- read any memory;
+- allocate memory, write it and free it;
+- create and drop values, for example a `Vec` or a `String`;
+- write memory that existed before the clause, if it restores the value before the clause ends.
+  For example, `RefCell::borrow` and `Rc::clone` write a counter and restore it when their result is dropped.
+- create nondeterministic values with `kani::any()`, for types whose `Arbitrary` implementation comes from Kani or is derived without `#[safety_constraint]`.
+
+Kani checks at run time that a clause does none of the following:
+
+| Effect of the clause | Failure |
+|---|---|
+| A write to memory that existed before the clause, without the original value at the end | `contract clause changes memory that it did not allocate` |
+| A deallocation of memory that the clause did not allocate | `contract clause deallocates memory that it did not allocate` |
+| A call to a foreign function, such as a C function | ``contract clause calls the foreign function `f` `` |
+| A call through a function pointer with a foreign ABI, such as `extern "C" fn` | `contract clause calls a function pointer with a foreign ABI, which may point to a foreign function` |
+| Inline assembly | `contract clause runs inline assembly` |
+| A `kani::assume` whose condition does not always hold | `contract clause assumes a condition that does not always hold` |
+| A panic | `contract clause panics: ...` |
+
+These checks have the property class `contract_clause`.
+`kani::any_where` and a derived `Arbitrary` with `#[safety_constraint]` assume a user predicate, which may never hold, so they count as assumptions in a clause.
+Use `kani::any()` and handle the values that don't satisfy the predicate instead.
+For example, to compare one element of a slice before and after the call, write `old({ let i: usize = kani::any(); (s.get(i).copied(), i) })` and check the element only if it is `Some`.
+Kani allows a few foreign functions that only read memory: `memcmp`, `bcmp`, `strlen` and `memchr`, and the allocator functions.
+
+A clause must also be defined on every input on which Kani evaluates it.
+A panic in a clause, such as an arithmetic overflow or an index out of bounds, fails verification.
+This also holds with `--prove-safety-only`, which otherwise assumes that the program does not panic.
+Such a panic is never the panic that `panics_if` or `panics_only_if` permit, and it is never the expected panic of a `#[kani::should_panic]` harness.
+For example, `#[kani::requires(100 / y > 1)]` fails for `y == 0`.
+Write `#[kani::requires(y != 0 && 100 / y > 1)]` instead.
+
+A clause must produce its value.
+Kani rejects at compile time a `return`, a `?` or a `break` or `continue` that leaves the clause:
+
+```text
+error: the `?` operator cannot be used in a `requires` clause
+ --> src/lib.rs:5:27
+  |
+5 | #[kani::requires(helper(x)? > 0)]
+  |                           ^
+  |
+  = help: a contract clause must evaluate to a value. For a fallible helper, write e.g. `matches!(helper(x), Some(v) if v > 0)` or `helper(x).is_some_and(|v| v > 0)`
+```
+
+These expressions are allowed inside a closure of the clause, and a `break` or `continue` may target a loop or a labeled block inside the clause.
+
+Kani also rejects at compile time an effect in the predicate of a quantifier (`kani::forall!`, `kani::exists!`) in a clause, since it cannot check the code of a quantifier at run time.
+The predicate must also be defined, and must not assume, for every value of its range, whether or not the quantifier needs that value: for example, `kani::forall!(|i in (0, 2)| 10 / x > i)` fails for `x == 0`.
+
+To rewrite a clause that Kani rejects:
+
+- Replace `?` and `return` with a combinator or a pattern, such as `helper(x).is_some_and(|v| v > 0)`, or move the logic into a helper function that returns a `bool`.
+- Compute on a copy instead of the original value.
+  For example, write `{ let mut c = v.clone(); c.sort(); c == *v }` instead of sorting `v`.
+- Save plain values in `old`, not handles to shared state.
+  `old(v.clone())` on an `Rc` keeps the reference count raised while the body runs, which the body can observe, so it fails.
+  Write `old(**v)` or `old((**v).clone())` instead.
+- Guard the operations that can panic, as in `y != 0 && 100 / y > 1`.
+- Do not call foreign functions in a clause.
+  Write the property in Rust instead.
+
+The values that `old` saves are never dropped, since the program does not have them.
+With `--cbmc-args --memory-leak-check`, a saved value that owns heap memory is reported as never freed.
+
+See the [developer documentation](../../contract-clause-effects.md) for how the check works and what it assumes.
+
 ## Recursive functions
 
 `gcd` is recursive, and Kani verifies its contract by induction.

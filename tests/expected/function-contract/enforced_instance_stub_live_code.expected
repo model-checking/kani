@@ -13,5 +13,11 @@ set::<B>.safety_check\
 - Status: FAILURE\
 - Description: "The harness calls `set` again after the contract check of an earlier call ended, directly or through a function pointer or a trait object. Kani checks the contract of only one call to `set` per harness, and it may not check the `modifies` clause of another call"
 
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+enforced_instance_stub_live_code.rs:165:1 in function store::
+
 Verification failed for - two_checks
-Complete - 8 successfully verified harnesses, 1 failures, 9 total.
+Verification failed for - store_check
+Verification failed for - clause_fn_pointer
+Complete - 6 successfully verified harnesses, 3 failures, 9 total.

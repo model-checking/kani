@@ -1,0 +1,5 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - random_check
+Verification failed for - lock_check

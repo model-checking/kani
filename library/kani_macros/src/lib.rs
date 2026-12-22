@@ -518,6 +518,7 @@ mod sysroot {
     use proc_macro2_diagnostics::{Diagnostic, Level};
 
     mod contracts;
+    mod early_exit;
     mod loop_contracts;
 
     pub use contracts::{

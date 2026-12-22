@@ -1,0 +1,4 @@
+- Status: FAILURE\
+- Description: "contract clause calls a function pointer with a foreign ABI, which may point to a foreign function"
+
+Verification failed for - f_check

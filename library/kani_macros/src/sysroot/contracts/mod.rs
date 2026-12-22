@@ -561,6 +561,7 @@ fn contract_main(
         return Error::new(Span::call_site(), error_msg).into_compile_error().into();
     }
     let attr_copy = TokenStream2::from(attr.clone());
+    let original_item = item.clone();
     let item_fn = parse_macro_input!(item as ImplItemFn);
     // A function may have at most one clause of each panic kind: several `panics_only_if`
     // clauses would have to be OR-ed, unlike several `requires` or `ensures` clauses.
@@ -578,6 +579,11 @@ fn contract_main(
         Ok(handler) => handler,
         Err(e) => return e.into_compile_error().into(),
     };
+    // A clause that can leave the code that evaluates it (#5364).
+    if let Some(early_exit) = handler.condition_type.early_exit_error(contract_typ) {
+        early_exit.emit();
+        return original_item;
+    }
 
     handler.dispatch_on(function_state).into()
 }

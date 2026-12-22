@@ -143,6 +143,10 @@ pub enum KaniModel {
     CheckUpperExpFmt,
     #[strum(serialize = "CheckUpperHexFmtModel")]
     CheckUpperHexFmt,
+    #[strum(serialize = "ClauseMarkOwnedModel")]
+    ClauseMarkOwned,
+    #[strum(serialize = "ClauseWriteModel")]
+    ClauseWrite,
     #[strum(serialize = "ContractCheckModeModel")]
     ContractCheckMode,
     #[strum(serialize = "CopyInitStateModel")]
@@ -243,6 +247,22 @@ pub enum KaniHook {
     Assume,
     #[strum(serialize = "CheckHook")]
     Check,
+    #[strum(serialize = "ClauseDeallocHook")]
+    ClauseDealloc,
+    #[strum(serialize = "ClauseEffectsCheckHook")]
+    ClauseEffectsCheck,
+    #[strum(serialize = "ClauseEffectsEnterHook")]
+    ClauseEffectsEnter,
+    #[strum(serialize = "ClauseEffectsExitHook")]
+    ClauseEffectsExit,
+    #[strum(serialize = "ClauseForbidHook")]
+    ClauseForbid,
+    #[strum(serialize = "ClauseMarkOwnedHook")]
+    ClauseMarkOwned,
+    #[strum(serialize = "ClauseWriteHook")]
+    ClauseWrite,
+    #[strum(serialize = "ContractAssumeHook")]
+    ContractAssume,
     #[strum(serialize = "CoverHook")]
     Cover,
     #[strum(serialize = "ExistsHook")]

@@ -18,6 +18,7 @@ developers (including external contributors):
  7. [Guide for testing in Kani](./testing.md).
  8. [Performance comparisons for Kani](./performance-comparisons.md).
  9. [Profiling Kani's performance](./profiling.md).
+ 10. [The contract clause effect check](./contract-clause-effects.md).
 
 > **NOTE**: The developer documentation is intended for Kani developers and not
 users. At present, the project is under heavy development and some items

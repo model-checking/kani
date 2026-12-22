@@ -1,0 +1,10 @@
+error: the `?` operator cannot be used in a `loop_invariant` clause
+loop_clauses.rs:19:42
+error: `return` cannot be used in a `loop_invariant` clause
+loop_clauses.rs:28:56
+error: a `continue` that leaves the clause cannot be used in a `loop_invariant` clause
+loop_clauses.rs:38:65
+error: a `break` that leaves the clause cannot be used in a `loop_modifies` clause
+loop_clauses.rs:51:45
+error: the `?` operator cannot be used in a `loop_decreases` clause
+loop_clauses.rs:63:44
