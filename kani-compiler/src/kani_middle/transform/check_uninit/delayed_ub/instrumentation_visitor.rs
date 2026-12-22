@@ -11,6 +11,7 @@ use crate::kani_middle::{
         check_uninit::{
             TargetFinder,
             relevant_instruction::{InitRelevantInstruction, MemoryInitOp},
+            ty_layout::{PointeeInfo, PointeeLayout},
         },
     },
 };
@@ -43,6 +44,27 @@ impl TargetFinder for InstrumentationVisitor<'_, '_> {
                 before_instruction: vec![],
                 after_instruction: vec![],
             };
+            if bb_idx == 0 {
+                // The call writes each parameter with its argument, as an assignment writes its
+                // place. Parameters with union bytes get their state from the argument buffer
+                // instead (see `LoadArgument`), and an unsupported layout is left unmarked.
+                for (local, decl) in body.locals().iter().enumerate().skip(1).take(body.arg_count())
+                {
+                    let place = Place::from(local);
+                    let info = PointeeInfo::from_ty(decl.ty);
+                    if let Ok(PointeeLayout::Sized { union_mask, .. }) =
+                        info.as_ref().map(PointeeInfo::layout)
+                        && union_mask.is_empty()
+                        && self.needs_set(&place)
+                    {
+                        self.push_target(MemoryInitOp::SetRef {
+                            operand: Operand::Copy(place),
+                            value: true,
+                            position: InsertPosition::Before,
+                        });
+                    }
+                }
+            }
             self.visit_basic_block(bb);
         }
         self.targets
@@ -73,6 +95,38 @@ impl<'a, 'tcx> InstrumentationVisitor<'a, 'tcx> {
     fn push_target(&mut self, source_op: MemoryInitOp) {
         self.current_target.push_operation(source_op);
     }
+
+    /// Whether a write of `place` marks it initialized: it has a common ancestor of the same level
+    /// with an analysis target (see `visit_place`).
+    fn needs_set(&self, place: &Place) -> bool {
+        let mut has_common_ancestor = false;
+        let mut self_ancestors =
+            self.points_to.resolve_place_stable(place.clone(), self.current_instance, self.tcx);
+        let mut target_ancestors = self.analysis_targets.clone();
+
+        // The points-to graph can contain cycles (the analysis is field- and
+        // context-insensitive, so e.g. a `Vec` can end up "pointing to" itself), in which
+        // case the ancestor sets never become empty and this walk used to loop forever. Each
+        // iteration is a deterministic function of the current pair of sets, so once a pair
+        // repeats, no new intersection can be found: stop and report no common ancestor,
+        // which is the answer the walk gives on every graph where it terminates.
+        let mut visited_pairs = Vec::new();
+        while !self_ancestors.is_empty() || !target_ancestors.is_empty() {
+            if self_ancestors.intersection(&target_ancestors).next().is_some() {
+                has_common_ancestor = true;
+                break;
+            }
+            let state = (self_ancestors, target_ancestors);
+            if visited_pairs.contains(&state) {
+                break;
+            }
+            self_ancestors = self.points_to.ancestors(&state.0);
+            target_ancestors = self.points_to.ancestors(&state.1);
+            visited_pairs.push(state);
+        }
+
+        has_common_ancestor
+    }
 }
 
 impl MirVisitor for InstrumentationVisitor<'_, '_> {
@@ -94,12 +148,8 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
     fn visit_terminator(&mut self, term: &Terminator, location: Location) {
         if let SourceInstruction::Statement { bb, .. } = self.current_target.source {
             // We don't have to push the previous target, since it already happened in the statement
-            // handling code.
-            self.current_target = InitRelevantInstruction {
-                source: SourceInstruction::Terminator { bb },
-                after_instruction: vec![],
-                before_instruction: vec![],
-            };
+            // handling code. A block without statements keeps the operations at its start.
+            self.current_target.source = SourceInstruction::Terminator { bb };
         } else {
             unreachable!()
         }
@@ -155,35 +205,7 @@ impl MirVisitor for InstrumentationVisitor<'_, '_> {
         // if we don't set-instrument `val_2` we will get a false-positive.
         //
         // See `tests/expected/uninit/delayed-ub-overapprox.rs` for a more specific example.
-        let needs_set = {
-            let mut has_common_ancestor = false;
-            let mut self_ancestors =
-                self.points_to.resolve_place_stable(place.clone(), self.current_instance, self.tcx);
-            let mut target_ancestors = self.analysis_targets.clone();
-
-            // The points-to graph can contain cycles (the analysis is field- and
-            // context-insensitive, so e.g. a `Vec` can end up "pointing to" itself), in which
-            // case the ancestor sets never become empty and this walk used to loop forever. Each
-            // iteration is a deterministic function of the current pair of sets, so once a pair
-            // repeats, no new intersection can be found: stop and report no common ancestor,
-            // which is the answer the walk gives on every graph where it terminates.
-            let mut visited_pairs = Vec::new();
-            while !self_ancestors.is_empty() || !target_ancestors.is_empty() {
-                if self_ancestors.intersection(&target_ancestors).next().is_some() {
-                    has_common_ancestor = true;
-                    break;
-                }
-                let state = (self_ancestors, target_ancestors);
-                if visited_pairs.contains(&state) {
-                    break;
-                }
-                self_ancestors = self.points_to.ancestors(&state.0);
-                target_ancestors = self.points_to.ancestors(&state.1);
-                visited_pairs.push(state);
-            }
-
-            has_common_ancestor
-        };
+        let needs_set = self.needs_set(place);
 
         // If we are mutating the place, initialize it.
         if ptx.is_mutating() && needs_set {
