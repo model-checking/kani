@@ -1,0 +1,72 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Open the version bump PR for the next Kani release on the 1st and 15th of each month.
+# See RELEASE.md for the rest of the release steps.
+
+name: Release PR
+
+on:
+  schedule:
+    - cron: "0 14 1,15 * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (default: the next minor version)"
+        required: false
+        type: string
+
+permissions:
+  # Start the required checks on the PR (`scripts/ci/start_pr_checks.sh`).
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-pr:
+    if: github.repository == 'model-checking/kani'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Kani
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: true
+
+      - name: Bump the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Only Cargo.lock changes, so stable cargo is enough and Kani's toolchain is not needed.
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          ./scripts/release_bump.sh ${{ inputs.version }}
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> $GITHUB_ENV
+
+      - name: Create Pull Request
+        id: create_pr
+        uses: peter-evans/create-pull-request@v8
+        with:
+          commit-message: Bump Kani version to ${{ env.version }}
+          branch: release-${{ env.version }}
+          delete-branch: true
+          title: Bump Kani version to ${{ env.version }}
+          body: |
+            Bump Kani to `${{ env.version }}` and add its `CHANGELOG.md` section.
+
+            Before merging, review the `CHANGELOG.md` section: it lists the PRs merged since the last release, without the routine ones (toolchain upgrades, cargo updates, dependabot and Charon bumps).
+
+            PRs opened by workflows don't start CI by themselves. If no checks run, close and reopen this PR.
+
+            After merging, follow the remaining steps in [RELEASE.md](https://github.com/${{ github.repository }}/blob/main/RELEASE.md): push the `kani-${{ env.version }}` tag, then review and publish the draft release. Publishing it starts the `Publish crate` workflow, which publishes `kani-verifier` to crates.io.
+
+      # PRs opened with the default `GITHUB_TOKEN` don't trigger CI. Start the required checks on
+      # the PR branch. If this fails, close and reopen the PR.
+      - name: Start the required checks on the PR
+        if: ${{ hashFiles('scripts/ci/start_pr_checks.sh') != '' && (steps.create_pr.outputs.pull-request-operation == 'created' || steps.create_pr.outputs.pull-request-operation == 'updated') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: ${{ steps.create_pr.outputs.pull-request-branch }}
+          PR_NUMBER: ${{ steps.create_pr.outputs.pull-request-number }}
+        run: ./scripts/ci/start_pr_checks.sh "$PR_BRANCH" "$PR_NUMBER"
