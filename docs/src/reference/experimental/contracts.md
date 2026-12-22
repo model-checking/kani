@@ -118,6 +118,8 @@ Kani checks at run time that a clause does none of the following:
 
 These checks have the property class `contract_clause`.
 `kani::any_where` and a derived `Arbitrary` with `#[safety_constraint]` assume a user predicate, which may never hold, so they count as assumptions in a clause.
+Use `kani::any()` and handle the values that don't satisfy the predicate instead.
+For example, to compare one element of a slice before and after the call, write `old({ let i: usize = kani::any(); (s.get(i).copied(), i) })` and check the element only if it is `Some`.
 Kani allows a few foreign functions that only read memory: `memcmp`, `bcmp`, `strlen` and `memchr`, and the allocator functions.
 
 A clause must also be defined on every input on which Kani evaluates it.
