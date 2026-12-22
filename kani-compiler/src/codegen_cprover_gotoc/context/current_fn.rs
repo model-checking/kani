@@ -85,14 +85,19 @@ pub struct LoopDecreases {
 }
 
 struct AddressTakenLocalsCollector {
-    /// Locals that appear in `Rvalue::Ref` or `Rvalue::AddressOf` expressions.
+    /// Locals whose address, or the address of a part of which (a field, an element, a variant's
+    /// field), appears in `Rvalue::Ref` or `Rvalue::AddressOf` expressions.
     address_taken_locals: HashSet<Local>,
 }
 
 impl MirVisitor for AddressTakenLocalsCollector {
     fn visit_rvalue(&mut self, rvalue: &Rvalue, _location: Location) {
         match rvalue {
-            Rvalue::Ref(_, _, p) | Rvalue::AddressOf(_, p) if p.projection.is_empty() => {
+            // A place that goes through a `Deref` is in the memory a pointer points to, not in the
+            // local itself.
+            Rvalue::Ref(_, _, p) | Rvalue::AddressOf(_, p)
+                if !p.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref)) =>
+            {
                 self.address_taken_locals.insert(p.local);
             }
             _ => (),

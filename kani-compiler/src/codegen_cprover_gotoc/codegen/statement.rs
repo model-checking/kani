@@ -396,17 +396,7 @@ impl GotocCtx<'_, '_> {
                 if !self.current_fn().is_address_taken_local(*var_id) {
                     Stmt::skip(location)
                 } else {
-                    let global_dead_object = cbmc::global_dead_object(&self.symbol_table);
-                    Stmt::assign(
-                        global_dead_object.clone(),
-                        Type::bool().nondet().ternary(
-                            self.codegen_local(*var_id, location)
-                                .address_of()
-                                .cast_to(global_dead_object.typ().clone()),
-                            global_dead_object,
-                        ),
-                        location,
-                    )
+                    self.codegen_dead_object(*var_id, location)
                 }
             }
             // `StorageAlloc` (rust-lang/rust#163335) gives a live but unallocated local its storage.
@@ -496,22 +486,12 @@ impl GotocCtx<'_, '_> {
                 "https://github.com/model-checking/kani/issues/692",
             ),
             TerminatorKind::Return => {
-                let rty = self.current_fn().instance_stable().fn_abi().unwrap().ret.ty;
-                if rty.kind().is_unit() {
-                    self.codegen_ret_unit(loc)
+                let dead_args = self.codegen_dead_arguments(loc);
+                let ret_stmt = self.codegen_return(loc);
+                if dead_args.is_empty() {
+                    ret_stmt
                 } else {
-                    let place = Place::from(RETURN_LOCAL);
-                    let place_expr = unwrap_or_return_codegen_unimplemented_stmt!(
-                        self,
-                        self.codegen_place_stable(&place, loc)
-                    )
-                    .goto_expr;
-                    assert_eq!(rty, self.place_ty_stable(&place), "Unexpected return type");
-                    if rty.kind().is_bool() {
-                        place_expr.cast_to(Type::c_bool()).ret(loc)
-                    } else {
-                        place_expr.ret(loc)
-                    }
+                    Stmt::block(dead_args.into_iter().chain([ret_stmt]).collect(), loc)
                 }
             }
             TerminatorKind::Unreachable => self.codegen_assert_assume_false(
@@ -677,6 +657,59 @@ impl GotocCtx<'_, '_> {
                 }
             },
         }
+    }
+
+    /// The return of the current function's value.
+    fn codegen_return(&mut self, loc: Location) -> Stmt {
+        let rty = self.current_fn().instance_stable().fn_abi().unwrap().ret.ty;
+        if rty.kind().is_unit() {
+            self.codegen_ret_unit(loc)
+        } else {
+            let place = Place::from(RETURN_LOCAL);
+            let place_expr = unwrap_or_return_codegen_unimplemented_stmt!(
+                self,
+                self.codegen_place_stable(&place, loc)
+            )
+            .goto_expr;
+            assert_eq!(rty, self.place_ty_stable(&place), "Unexpected return type");
+            if rty.kind().is_bool() {
+                place_expr.cast_to(Type::c_bool()).ret(loc)
+            } else {
+                place_expr.ret(loc)
+            }
+        }
+    }
+
+    /// The update of `__CPROVER_dead_object` when `local` goes out of scope: it may now point to the
+    /// local's object, as CBMC does for its own locals (see `StatementKind::StorageLive`).
+    fn codegen_dead_object(&mut self, local: Local, loc: Location) -> Stmt {
+        let global_dead_object = cbmc::global_dead_object(&self.symbol_table);
+        Stmt::assign(
+            global_dead_object.clone(),
+            Type::bool().nondet().ternary(
+                self.codegen_local(local, loc)
+                    .address_of()
+                    .cast_to(global_dead_object.typ().clone()),
+                global_dead_object,
+            ),
+            loc,
+        )
+    }
+
+    /// The storage of a function's arguments ends when the function returns, but MIR has no
+    /// `StorageDead` for them, and CBMC keeps the parameters of a goto function alive after the
+    /// call. Mark the arguments whose address is taken as dead before the return, as `StorageDead`
+    /// does for other locals, so that a later use of a pointer to them fails the dead object
+    /// check. Unsized arguments passed by value are fat pointers to the caller's memory and are
+    /// left alone.
+    fn codegen_dead_arguments(&mut self, loc: Location) -> Vec<Stmt> {
+        let args: Vec<Local> = (1..=self.current_fn().arg_count())
+            .filter(|local| {
+                self.current_fn().is_address_taken_local(*local)
+                    && !self.is_unsized_by_value_arg(*local)
+            })
+            .collect();
+        args.into_iter().map(|local| self.codegen_dead_object(local, loc)).collect()
     }
 
     /// A special case handler to codegen `return ();`
