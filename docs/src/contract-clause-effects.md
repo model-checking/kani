@@ -42,6 +42,7 @@ At the end of the clause, after its temporaries are dropped, the macros call `ka
 
 Function contracts use a guard, `ContractClauseGuard`, whose drop calls `exit_contract_clause`.
 The macros mark the guard as done once the clause has produced its value, and a guard dropped before that fails verification.
+The locals that the brackets declare around the tokens of a clause, such as the guard and the value of the clause, have mixed-site hygiene (`clause_local`): the clause, and the macros that it calls, cannot name them, so a clause cannot mark its own guard as done.
 Loop contracts call `enter_contract_clause` and `exit_contract_clause` directly.
 Their expressions are often in the body of a loop with a contract, where a value with drop glue makes the loop contract instrumentation of CBMC very costly.
 The loop invariant is evaluated in a closure, which ends with the check. `run_loop_contract_fn` calls the closure and checks again, so that a `return` from the closure also ends at a check.
@@ -70,22 +71,37 @@ A side effect: with `--cbmc-args --memory-leak-check`, a saved value that owns h
 
 The pass recognizes the variables of saved values (`remember_kani_internal_*`, `__kani_onentry_var*`, `__kani_prev_var*`) by the expansion of a Kani attribute macro that declares them (`saved_values`), not by the name alone, which user code can spell. The pass also treats direct writes to them in a region as writes to memory that the evaluation created.
 
+The other values that an evaluation creates must be dropped in it, so that their destructors are checked: a value or a temporary that outlives the bracket would be dropped later, outside of any evaluation.
+A `let` keeps alive the temporaries that its initializer borrows in an extending position (e.g. `let b = (&i, &Noisy);`), so the loop contract macros do not bind the values that the loop contract pass and codegen use in that way:
+
+- The saved value of `on_entry(e)` and `prev(e)` is `(e).clone()`, not `e.clone()`, so that `on_entry(&n)` saves a copy of the reference rather than a clone of `n` that the `let` keeps alive.
+- The binding of `loop_modifies` (`kani_loop_modifies`) is assigned in the bracket, not initialized: an assignment keeps no temporary alive, so a temporary that a target creates is dropped in the evaluation. A target that borrows such a temporary would not exist during the loop, so the macros use the binding after the assignment, and the borrow checker rejects the target (E0716).
+- The binding of `loop_decreases` (`kani_loop_decreases`) is in a block of the bracket, so that it and the temporaries that it keeps alive are dropped in the evaluation. Codegen uses the right-hand side of its assignment, not the binding.
+
 ### The state
 
 The check keeps a few scalar globals, which codegen creates (see `ClauseHook` in `kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs`):
 
-- `__CPROVER_kani_clause_target`: the object that the outermost evaluation tracks;
+- `__CPROVER_kani_clause_tracked_depth`: the depth of the evaluation that the check tracks, or 0 if it tracks none;
+- `__CPROVER_kani_clause_target`: the object that the tracked evaluation tracks;
 - `__CPROVER_kani_clause_target_owned`: whether the evaluation created that object;
 - `__CPROVER_kani_clause_tracking`, `__CPROVER_kani_clause_tracked` and `__CPROVER_kani_clause_tracked_value`: whether the evaluation saved a byte of the object, its address and its value.
 
-When an outermost evaluation starts, it chooses the object nondeterministically.
+The check tracks one evaluation at a time.
+When an evaluation starts and the check tracks none, it chooses nondeterministically whether to track this one, at any depth, and then the object, also nondeterministically.
 The first write to that object, if the evaluation did not create it, saves one byte of the object, also chosen nondeterministically, before the write changes it.
-At the end of the evaluation, `clause_effects_check` asserts that this byte has its saved value.
-A deallocation asserts that the object is not the tracked object, or that the evaluation created it.
+At the end of the tracked evaluation, `clause_effects_check` asserts that this byte has its saved value.
+A deallocation during the tracked evaluation asserts that the object is not the tracked object, or that the evaluation created it.
+The evaluations nested in the tracked one are part of it: their writes and deallocations count against its object, and the objects that they create are its own.
+
+An evaluation nested in another one is checked against the objects and bytes that existed when it started, including the objects that the outer evaluation created before it.
+Nested evaluations happen whenever a clause calls code that evaluates clauses: a function with a loop contract (its `on_entry`, `prev`, `loop_modifies`, `loop_decreases` and invariant), or a function replaced by its contract (its `requires`, `ensures` and `modifies`).
+Checking only the outermost evaluation would miss the effect of a nested one on an object that the outer evaluation created, such as a local of a function that the outer clause calls, and on an object that the outer evaluation restores afterwards.
+Both change the value that the outer clause computes, since the program without contracts never runs the nested clause.
 
 This is demonic non-determinism (see [Demonic non-determinism](./demonic-nondet.md)).
-The solver considers every choice of object and byte.
-If some evaluation leaves some byte of some object changed, some choice tracks that byte, and the assertion fails for it.
+The solver considers every choice of evaluation, object and byte.
+If some evaluation leaves some byte of some object that existed when it started changed, some choice tracks that evaluation and that byte, and the assertion fails for it.
 A per-object or per-byte table would be more direct, but CBMC encodes a table indexed by object as an array of `2^object-bits` entries, which is far more costly.
 
 The state is written only in functions whose names start with `__VERIFIER_` (`__VERIFIER_kani_enter_contract_clause`, `__VERIFIER_kani_clause_mark_owned`, ...), which the contract instrumentation of CBMC (DFCC) does not instrument.
@@ -134,7 +150,7 @@ The harnesses of a codegen unit share the bodies, so the pass processes each bod
 
 ### The fast path
 
-A region is *trivial* if it calls only Kani hooks and writes no memory that may exist before it.
+A region is *trivial* if it calls only Kani hooks and functions with an empty body, such as the function to which the loop contract macros pass the binding of `loop_decreases`, and writes no memory that may exist before it.
 The test is syntactic, not an analysis.
 It looks through the closures that a region calls through `kani::internal::apply_closure` or `Fn::call`, to a depth of two.
 A trivial region cannot change the state of the program, so the pass removes its check.
@@ -156,9 +172,11 @@ So a panic in a clause is never assumed away by `--prove-safety-only`, never per
 - The Kani library.
   The pass does not instrument the functions of Kani that keep the state of the verification: the hooks, the models of the contract state and of this check, and the models of the memory initialization and validity checks (`skip_body`).
   Their writes are not effects of the program.
+  The pass recognizes these functions, and the brackets of the evaluations, by their definition in the crate of the Kani library (`KaniLibrary`), as codegen does for the hooks: a function of another crate with the `kanitool::fn_marker` or the path of a Kani function is an ordinary function, whose body the pass instruments.
 - The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
   Each match is exhaustive, so a new variant does not compile until it is classified.
 - The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+  An allocator function counts only if its declaration has the pointer types of its signature: the instrumentation tracks the object of a pointer, so a call of a declaration with other types, such as `fn free(ptr: usize)`, is forbidden in a clause like the call of any other foreign function.
 - The Rust functions of the local crate that give their symbol. **Known limit:** a symbol that a Rust function of another crate defines with `#[no_mangle]` or `#[export_name]` is not detected, neither for a direct call of an allowlisted foreign function that links to it, nor for a call through a pointer to a foreign declaration of the Rust ABI that links to it. That body runs uninstrumented.
 - The call graph of reachability.
   A function that a clause reaches but that the call graph misses is not instrumented.

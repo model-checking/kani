@@ -1,0 +1,9 @@
+- Status: FAILURE\
+- Description: "contract clause calls the foreign function `malloc`"
+
+- Status: FAILURE\
+- Description: "contract clause calls the foreign function `free`"
+
+Verification failed for - caller
+Verification failed for - check_f
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

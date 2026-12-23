@@ -104,12 +104,15 @@ use syn::{
 /// instrumentation of CBMC very costly. Instead of the guard, `ClauseEffectPass` rejects an early
 /// exit from the bracket in MIR, which also sees the exits that macros produce.
 fn bracket_clause(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    // Mixed-site hygiene: the expression cannot name the local (see `clause_local` in the
+    // contract macros).
+    let value = proc_macro2::Ident::new("__kani_clause_value", proc_macro2::Span::mixed_site());
     quote!({
         kani::internal::enter_contract_clause();
-        let __kani_clause_value = #expr;
-        let __kani_clause_value = kani::internal::clause_effects_check(__kani_clause_value);
+        let #value = #expr;
+        let #value = kani::internal::clause_effects_check(#value);
         kani::internal::exit_contract_clause();
-        __kani_clause_value
+        #value
     })
 }
 
@@ -145,9 +148,10 @@ fn reject_moves_mut(expr: proc_macro2::TokenStream) -> Stmt {
     )
 }
 
-/// Evaluate the `let` statement `binding` as a clause, keeping the binding in the enclosing scope:
-/// the loop contract pass of the compiler and codegen find the assignment of the bindings of the
-/// `loop_modifies` and `loop_decreases` clauses (`kani_loop_modifies`, `kani_loop_decreases`).
+/// Evaluate the `let` statement `binding` as a clause, keeping the binding in the enclosing scope,
+/// where the loop contract uses the value that it saves (the variables of `on_entry` and `prev`).
+/// The initializer of `binding` must not extend the lifetime of a temporary, which would then be
+/// dropped after the evaluation.
 fn bracket_clause_binding(binding: Stmt) -> Vec<Stmt> {
     parse_quote!(
         kani::internal::enter_contract_clause();
@@ -242,8 +246,10 @@ fn transform_function_calls(
     let declarations: Vec<Stmt> = newreplace
         .iter()
         .flat_map(|(call, var)| {
+            // The receiver is parenthesized, as in the move check: `on_entry(&n)` saves `(&n).clone()`
+            // and not `&n.clone()`, whose clone the `let` would keep alive after the evaluation.
             std::iter::once(reject_moves(quote!((#call).clone())))
-                .chain(bracket_clause_binding(parse_quote!(let mut #var = #call.clone();)))
+                .chain(bracket_clause_binding(parse_quote!(let mut #var = (#call).clone();)))
         })
         .collect();
     let declarations_block: Block = syn::parse_quote!({
@@ -254,7 +260,7 @@ fn transform_function_calls(
     let assignments: Vec<Stmt> = newreplace
         .into_iter()
         .map(|(call, var)| {
-            let value = bracket_clause(quote!(#call.clone()));
+            let value = bracket_clause(quote!((#call).clone()));
             syn::parse_quote!(#var = #value;)
         })
         .collect();
@@ -774,26 +780,44 @@ fn take_loop_modifies(loop_stmt: &mut Stmt) -> syn::Result<Option<Vec<Expr>>> {
 /// The statements that bind the targets of the loop modifies clause of a loop to
 /// `kani_loop_modifies`. `#[kani::loop_invariant]` puts them right before the loop, where the
 /// loop contract pass of the compiler finds them.
+///
+/// The targets are evaluated as a clause. The binding is assigned, not initialized: an
+/// assignment does not extend the lifetime of a temporary, so a temporary that a target creates
+/// is dropped in the evaluation, where its destructor is checked. A target that borrows such a
+/// temporary (e.g. `&Noisy`) would dangle during the loop: the use of the binding after the
+/// assignment makes the borrow checker reject it (E0716).
+///
+/// The bindings have mixed-site hygiene, so they don't shadow a variable of the program with the
+/// same name: a target, the loop body and the code after the loop still see the program's
+/// variable. The compiler finds the bindings by their names in the debug info, which hygiene
+/// doesn't change.
 fn loop_modifies_binding(targets: &[Expr]) -> Vec<Stmt> {
-    let loop_assign_ident = format_ident!("kani_loop_modifies");
+    let mixed_site = proc_macro2::Span::mixed_site();
+    let loop_assign_ident = proc_macro2::Ident::new("kani_loop_modifies", mixed_site);
     if targets.is_empty() {
         // An empty clause: the loop modifies nothing outside of it. Bind a reference to a local
         // of zero size, which codegen does not use as a target, rather than `()`, which MIR
         // optimizations remove, so that codegen still sees that the loop has a clause.
+        let empty = proc_macro2::Ident::new("__kani_empty_loop_clause", mixed_site);
         parse_quote! {
-            let __kani_empty_loop_clause = ();
-            let #loop_assign_ident = &__kani_empty_loop_clause;
+            let #empty = ();
+            let #loop_assign_ident = &#empty;
         }
     } else {
         // A tuple, even for a single target: MIR optimizations merge a binding to a variable
         // (e.g. `#[kani::loop_modifies(p)]` with a pointer `p`) with that variable.
         // The check borrows each target: a target that is a variable, such as a `&mut`
         // reference, is moved into the binding, which a closure cannot do with a capture.
-        std::iter::once(reject_moves_mut(quote!((#(&(#targets),)*))))
-            .chain(bracket_clause_binding(parse_quote! {
-                let #loop_assign_ident = (#(#targets,)*);
-            }))
-            .collect()
+        let reject_moves_stmt = reject_moves_mut(quote!((#(&(#targets),)*)));
+        parse_quote! {
+            #reject_moves_stmt
+            kani::internal::enter_contract_clause();
+            let #loop_assign_ident;
+            #loop_assign_ident = (#(#targets,)*);
+            let _ = &#loop_assign_ident;
+            kani::internal::clause_effects_check(());
+            kani::internal::exit_contract_clause();
+        }
     }
 }
 
@@ -1206,29 +1230,35 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
     let loop_decreases_name: String = "kani_loop_decreases".to_owned();
     let loop_decreases_ident = format_ident!("{}", loop_decreases_name);
-    // The measure is evaluated as a clause, keeping the binding in the enclosing scope, where
-    // codegen finds its assignment.
-    let loop_decreases_stmt: Vec<Stmt> = std::iter::once(reject_moves(quote!((#(#decreases),*))))
-        .chain(bracket_clause_binding(parse_quote! {
-            let #loop_decreases_ident = (#(#decreases),*);
-        }))
-        .collect();
-    // Pass a reference to the binding to a function, so that the MIR optimizations of rustc keep
-    // the assignment of the binding, which codegen needs to find the measure. Otherwise, if the
-    // measure is a variable that is assigned only once, copy propagation replaces the binding by
-    // that variable, and if the measure is a constant, the binding is replaced by the constant.
-    // The marker keeps autoharness from generating a harness for this function.
-    let loop_decreases_keep_stmts: Vec<Stmt> = parse_quote! {
+    let reject_moves_stmt = reject_moves(quote!((#(#decreases),*)));
+    // The measure is evaluated as a clause, where codegen finds the assignment of its binding.
+    // The binding is in a block of the evaluation, so that the binding and the temporaries that
+    // it keeps alive are dropped in the evaluation, where their destructors are checked: codegen
+    // uses the right-hand side of the assignment, not the binding.
+    //
+    // A reference to the binding is passed to a function, so that the MIR optimizations of rustc
+    // keep the assignment of the binding, which codegen needs to find the measure. Otherwise, if
+    // the measure is a variable that is assigned only once, copy propagation replaces the binding
+    // by that variable, and if the measure is a constant, the binding is replaced by the constant.
+    // The function has an empty body, so the clause effect check takes its call for trivial. The
+    // marker keeps autoharness from generating a harness for this function.
+    let loop_decreases_stmts: Vec<Stmt> = parse_quote! {
+        #reject_moves_stmt
         #[inline(never)]
         #[kanitool::fn_marker = "kani_keep_loop_decreases_binding"]
         const fn kani_keep_loop_decreases_binding<T>(_binding: &T) {}
-        kani_keep_loop_decreases_binding(&#loop_decreases_ident);
+        kani::internal::enter_contract_clause();
+        {
+            let #loop_decreases_ident = (#(#decreases),*);
+            kani_keep_loop_decreases_binding(&#loop_decreases_ident);
+        }
+        kani::internal::clause_effects_check(());
+        kani::internal::exit_contract_clause();
     };
     let LoopInput(loop_stmt) = parse_macro_input!(item as LoopInput);
     let ret: TokenStream = quote!(
     {
-        #(#loop_decreases_stmt)*
-        #(#loop_decreases_keep_stmts)*
+        #(#loop_decreases_stmts)*
         #loop_stmt
     })
     .into();
@@ -1370,8 +1400,8 @@ mod tests {
     #[test]
     fn loop_modifies_binding_is_a_tuple() {
         let stmts = loop_modifies_binding(&[parse_quote!(p)]);
-        let expected: Stmt = parse_quote! { let kani_loop_modifies = (p,); };
-        // The binding is evaluated as a clause.
+        let expected: Stmt = parse_quote! { kani_loop_modifies = (p,); };
+        // The binding is assigned in the evaluation of the clause.
         assert!(stmts.contains(&expected));
     }
 }

@@ -333,18 +333,24 @@ fn clause_global(gcx: &mut GotocCtx, name: &str, typ: Type, init: Expr, loc: Loc
     gcx.ensure_global_var_init(name, false, false, typ, loc, move |_, _| init.clone()).to_expr()
 }
 
-/// The object that the current clause evaluation tracks, chosen on entry.
+/// The depth of the clause evaluation that the check tracks, or 0 if it tracks none.
+fn clause_tracked_depth(gcx: &mut GotocCtx, typ: Type, loc: Location) -> Expr {
+    let zero = Expr::int_constant(0, typ.clone());
+    clause_global(gcx, "__CPROVER_kani_clause_tracked_depth", typ, zero, loc)
+}
+
+/// The object that the tracked clause evaluation tracks, chosen on entry.
 fn clause_target(gcx: &mut GotocCtx, loc: Location) -> Expr {
     let zero = Expr::int_constant(0, Type::size_t());
     clause_global(gcx, "__CPROVER_kani_clause_target", Type::size_t(), zero, loc)
 }
 
-/// Whether the current clause evaluation created the tracked object.
+/// Whether the tracked clause evaluation created the tracked object.
 fn clause_target_owned(gcx: &mut GotocCtx, loc: Location) -> Expr {
     clause_global(gcx, "__CPROVER_kani_clause_target_owned", Type::bool(), Expr::bool_false(), loc)
 }
 
-/// Whether the current clause evaluation saved a byte of the tracked object.
+/// Whether the tracked clause evaluation saved a byte of the tracked object.
 fn clause_tracking(gcx: &mut GotocCtx, loc: Location) -> Expr {
     clause_global(gcx, "__CPROVER_kani_clause_tracking", Type::bool(), Expr::bool_false(), loc)
 }
@@ -366,12 +372,16 @@ fn clause_tracked_value(gcx: &mut GotocCtx, loc: Location) -> Expr {
 /// The hooks of the clause effect check (see `clause_effects_enter` in `kani_core`, and
 /// `ClauseEffectPass`, which inserts the calls).
 ///
-/// Each outermost clause evaluation chooses one object (`target`). The first write to it, if the
-/// evaluation did not create it, saves one of its bytes, also chosen nondeterministically. The
-/// end of the clause checks that the byte has its saved value. A failure on one choice is a
-/// failure of the check, so over all choices this checks every byte of every object that existed
-/// when the evaluation started, without per-object state. A write that is undone before the end,
-/// such as the borrow flag of a `RefCell`, is not an effect.
+/// The check tracks one clause evaluation at a time (`tracked_depth`, its depth of evaluation).
+/// When an evaluation starts and none is tracked, the check chooses nondeterministically whether
+/// to track it, at any depth, so that an evaluation nested in another one is checked too. The
+/// tracked evaluation chooses one object (`target`). The first write to it, if the evaluation did
+/// not create it, saves one of its bytes, also chosen nondeterministically. The end of the
+/// evaluation checks that the byte has its saved value. A failure on one choice is a failure of
+/// the check, so over all choices this checks every byte of every object that existed when each
+/// evaluation started, without per-object state. The code of the evaluations nested in the
+/// tracked one is part of it: the objects that they create are its own. A write that is undone
+/// before the end, such as the borrow flag of a `RefCell`, is not an effect.
 ///
 /// The choices are demonic: the check only asserts, it never assumes anything about the program.
 #[derive(Clone, Copy)]
@@ -429,34 +439,62 @@ impl GotocHook for ClauseHook {
             );
         };
         let zero = Expr::int_constant(0, depth.typ().clone());
-        let in_clause = depth.clone().neq(zero.clone());
+        // Whether an evaluation is tracked. The evaluation that runs is the tracked one, or one
+        // nested in it.
+        let tracked_depth = clause_tracked_depth(gcx, depth.typ().clone(), loc);
+        let in_tracked = tracked_depth.clone().neq(zero.clone());
         let body = match self {
+            // `enter_contract_clause` calls it once it raised the depth: `depth` is the depth of
+            // the evaluation that starts.
             ClauseHook::Enter => {
                 let obj = clause_target(gcx, loc);
                 let owned = clause_target_owned(gcx, loc);
                 let tracking = clause_tracking(gcx, loc);
-                Stmt::block(
-                    vec![
-                        obj.assign(Expr::nondet(Type::size_t()), loc),
-                        owned.assign(Expr::bool_false(), loc),
-                        tracking.assign(Expr::bool_false(), loc),
-                    ],
+                let choose = in_tracked.not().and(Expr::nondet(Type::bool()));
+                choose.if_then_else(
+                    Stmt::block(
+                        vec![
+                            tracked_depth.assign(depth.clone(), loc),
+                            obj.assign(Expr::nondet(Type::size_t()), loc),
+                            owned.assign(Expr::bool_false(), loc),
+                            tracking.assign(Expr::bool_false(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
                     loc,
                 )
             }
-            ClauseHook::Exit => clause_tracking(gcx, loc).assign(Expr::bool_false(), loc),
+            // `exit_contract_clause` calls it before it lowers the depth: `depth` is the depth of
+            // the evaluation that ends.
+            ClauseHook::Exit => {
+                let tracking = clause_tracking(gcx, loc);
+                tracked_depth.clone().eq(depth.clone()).if_then_else(
+                    Stmt::block(
+                        vec![
+                            tracked_depth.assign(zero.clone(), loc),
+                            tracking.assign(Expr::bool_false(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
+                    loc,
+                )
+            }
             ClauseHook::Check => {
                 // The tracked pointer is valid whenever the check reads it: it points into an
-                // object that the evaluation wrote and that is still alive (a deallocation of it
-                // fails `Dealloc`, and only an outermost evaluation, whose callees' frames are
-                // gone, is checked). So CBMC's pointer checks would only add properties.
+                // object that existed when the tracked evaluation started, and that is still
+                // alive at its end. A deallocation of it fails `Dealloc`, and the evaluation
+                // starts and ends in the same function, so the frames that existed when it
+                // started still exist. So CBMC's pointer checks would only add properties.
                 let loc = gcx.codegen_span_stable_with_pragmas(span, &["disable:pointer-check"]);
                 let tracking = clause_tracking(gcx, loc);
                 let tracked = clause_tracked(gcx, loc);
                 let value = clause_tracked_value(gcx, loc);
-                let outermost = depth.clone().eq(Expr::int_constant(1, depth.typ().clone()));
+                // Only the end of the tracked evaluation, not of one nested in it.
+                let ends_tracked = tracked_depth.eq(depth.clone());
                 gcx.codegen_assert(
-                    outermost.and(tracking).not().or(tracked.dereference().eq(value)),
+                    ends_tracked.and(tracking).not().or(tracked.dereference().eq(value)),
                     PropertyClass::ContractClause,
                     "contract clause changes memory that it did not allocate",
                     loc,
@@ -466,7 +504,7 @@ impl GotocHook for ClauseHook {
                 let ptr = fargs.remove(0).cast_to(Type::void_pointer());
                 let obj = clause_target(gcx, loc);
                 let owned = clause_target_owned(gcx, loc);
-                in_clause.and(ptr.pointer_object().eq(obj)).if_then_else(
+                in_tracked.and(ptr.pointer_object().eq(obj)).if_then_else(
                     owned.assign(Expr::bool_true(), loc),
                     None,
                     loc,
@@ -477,8 +515,8 @@ impl GotocHook for ClauseHook {
                 let obj = clause_target(gcx, loc);
                 let owned = clause_target_owned(gcx, loc);
                 let loc = gcx.codegen_caller_span_stable(span);
-                let ok = depth
-                    .eq(zero)
+                let ok = in_tracked
+                    .not()
                     .or(ptr.clone().is_nonnull().not())
                     .or(ptr.pointer_object().neq(obj))
                     .or(owned);
@@ -503,7 +541,7 @@ impl GotocHook for ClauseHook {
                 let tracking = clause_tracking(gcx, loc);
                 let tracked = clause_tracked(gcx, loc);
                 let value = clause_tracked_value(gcx, loc);
-                let first_write = in_clause
+                let first_write = in_tracked
                     .and(void_ptr.clone().pointer_object().eq(obj))
                     .and(owned.not())
                     .and(tracking.clone().not());

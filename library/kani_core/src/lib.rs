@@ -1203,13 +1203,13 @@ macro_rules! kani_intrinsics {
                 // value.
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
-                    if depth == 0 {
-                        clause_effects_enter();
-                    }
                     if depth < usize::MAX {
                         CONTRACT_CLAUSE_DEPTH = depth + 1;
                     }
                 }
+                // Every evaluation, also a nested one, may be the one that the effect check
+                // tracks: the hook reads the depth of the evaluation that starts.
+                clause_effects_enter();
             }
 
             /// Marks the end of the evaluation of a contract clause.
@@ -1220,24 +1220,25 @@ macro_rules! kani_intrinsics {
             #[kanitool::fn_marker = "ExitContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_exit_contract_clause")]
             pub fn exit_contract_clause() {
+                // The hook reads the depth of the evaluation that ends.
+                clause_effects_exit();
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
                     if depth > 0 {
                         CONTRACT_CLAUSE_DEPTH = depth - 1;
                     }
-                    if depth == 1 {
-                        clause_effects_exit();
-                    }
                 }
             }
 
             // The clause effect check: a clause evaluation must leave every object that existed
-            // when it started as it found it. The outermost evaluation chooses one object
-            // nondeterministically. The first write to that object, if the evaluation did not
-            // create it, saves one of its bytes, also chosen nondeterministically, and the end of
-            // the evaluation checks that the byte has its saved value. Over all choices, this
-            // checks every byte of every object. The `ClauseEffectPass` of the compiler inserts
-            // the calls to these functions, and codegen implements the hooks. See
+            // when it started as it found it, also an evaluation nested in another one. The check
+            // tracks one evaluation at a time, chosen nondeterministically when it starts, at any
+            // depth. The tracked evaluation chooses one object nondeterministically. The first
+            // write to that object, if the evaluation did not create it, saves one of its bytes,
+            // also chosen nondeterministically, and the end of the evaluation checks that the byte
+            // has its saved value. Over all choices, this checks every byte of every object for
+            // every evaluation. The `ClauseEffectPass` of the compiler inserts the calls to these
+            // functions, and codegen implements the hooks. See
             // `docs/src/contract-clause-effects.md`.
             //
             // The state is verifier-internal (`__CPROVER_kani_clause_*` symbols, created by
@@ -1245,13 +1246,14 @@ macro_rules! kani_intrinsics {
             // `enter_contract_clause` / `exit_contract_clause` write it, so that DFCC does not
             // check those writes against the frame of the function under contract.
 
-            /// Start the effect tracking of an outermost clause evaluation: choose the object.
+            /// Start a clause evaluation: if the check tracks none, choose whether to track this
+            /// one, and its object.
             #[doc(hidden)]
             #[inline(never)]
             #[kanitool::fn_marker = "ClauseEffectsEnterHook"]
             fn clause_effects_enter() {}
 
-            /// Stop the effect tracking at the end of an outermost clause evaluation.
+            /// End a clause evaluation: stop the effect tracking if the check tracks this one.
             #[doc(hidden)]
             #[inline(never)]
             #[kanitool::fn_marker = "ClauseEffectsExitHook"]
