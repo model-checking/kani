@@ -1,0 +1,14 @@
+Failed Checks: `ptr::swap_nonoverlapping` requires that both pointers are aligned
+Failed Checks: `ptr::swap_nonoverlapping` requires that the memory regions do not overlap
+Failed Checks: `ptr::swap_nonoverlapping` requires that both pointers are non-null
+Failed Checks: `ptr::swap_nonoverlapping`: `size_of::<T>() * count` overflows a usize
+
+Verification failed for - misaligned_first
+Verification failed for - misaligned_second
+Verification failed for - misaligned_zero_sized
+Verification failed for - overlapping_regions
+Verification failed for - null_pointer
+Verification failed for - size_overflows
+Verification failed for - typed_swap_misaligned
+Verification failed for - typed_swap_same_pointer
+Complete - 0 successfully verified harnesses, 8 failures, 8 total.

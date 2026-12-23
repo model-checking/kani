@@ -187,6 +187,8 @@ pub enum KaniModel {
     PtrOffsetFromUnsigned,
     #[strum(serialize = "SetPanicsOnlyIfModel")]
     SetPanicsOnlyIf,
+    #[strum(serialize = "SwapNonOverlappingCheckModel")]
+    SwapNonOverlappingCheck,
     #[strum(serialize = "SetPanicsIfModel")]
     SetPanicsIf,
     #[strum(serialize = "RestorePanicPermissionModel")]

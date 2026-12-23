@@ -19,8 +19,8 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
-    BasicBlockIdx, BinOp, Body, ConstOperand, LocalDecl, Operand, Rvalue, StatementKind,
-    Terminator, TerminatorKind,
+    BasicBlockIdx, BinOp, Body, ConstOperand, LocalDecl, Mutability, Operand, Rvalue,
+    StatementKind, Terminator, TerminatorKind,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
@@ -71,7 +71,8 @@ impl TransformPass for RustcIntrinsicsPass {
         };
         visitor.visit_body(&mut new_body);
         let changed = self.replace_lowered_intrinsics(tcx, &mut new_body);
-        (visitor.changed || changed, new_body.into())
+        let checked = self.check_swap_nonoverlapping(tcx, &mut new_body);
+        (visitor.changed || changed || checked, new_body.into())
     }
 }
 
@@ -143,6 +144,54 @@ impl RustcIntrinsicsPass {
             for stmt in (0..num_stmts).rev() {
                 changed |= self.replace_offset(tcx, body, bb, stmt);
             }
+        }
+        changed
+    }
+
+    /// Check the safety conditions of each call of `ptr::swap_nonoverlapping` before it
+    /// (`KaniModel::SwapNonOverlappingCheck`). The standard library checks them only with its UB
+    /// checks, and swaps the values byte by byte, which requires no alignment, so nothing else
+    /// would. The intrinsic `typed_swap_nonoverlapping`, and so `mem::swap`, swaps through it. A
+    /// user stub of the function replaces the call, and the check with it.
+    fn check_swap_nonoverlapping(&self, tcx: TyCtxt, body: &mut MutableBody) -> bool {
+        let mut changed = false;
+        for bb in 0..body.blocks().len() {
+            let TerminatorKind::Call { func, args, .. } = &body.blocks()[bb].terminator.kind else {
+                continue;
+            };
+            let TyKind::RigidTy(RigidTy::FnDef(def, generic_args)) =
+                func.ty(body.locals()).unwrap().kind()
+            else {
+                continue;
+            };
+            let def_id = rustc_internal::internal(tcx, def.0);
+            if !tcx
+                .is_diagnostic_item(rustc_span::Symbol::intern("ptr_swap_nonoverlapping"), def_id)
+                || self.stubs.contains_key(&def)
+            {
+                continue;
+            }
+            // The call moves its arguments: the check reads copies of them first.
+            let check_args = args
+                .iter()
+                .map(|arg| match arg {
+                    Operand::Move(place) => Operand::Copy(place.clone()),
+                    arg => arg.clone(),
+                })
+                .collect();
+            let check = self.models[&KaniModel::SwapNonOverlappingCheck];
+            let instance = Instance::resolve(check, &generic_args).unwrap();
+            let span = body.blocks()[bb].terminator.source_info.span;
+            let unit = body.new_local(Ty::new_tuple(&[]), span, Mutability::Not);
+            let mut source = SourceInstruction::Terminator { bb };
+            body.insert_call(
+                &instance,
+                &mut source,
+                InsertPosition::Before,
+                check_args,
+                unit.into(),
+            );
+            changed = true;
         }
         changed
     }
