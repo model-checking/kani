@@ -94,6 +94,7 @@ Kani evaluates the clauses of a contract while it checks the contract and while 
 A clause must therefore describe the state of the program without changing it.
 This applies to every clause: `requires`, `ensures` (including the expressions in `old`), the targets of `modifies`, `panics_if` and `panics_only_if`.
 It also applies to the code that a clause runs: the functions that it calls, the clauses and the replacements of the functions with contracts that it calls, and the drop glue of its temporaries.
+A clause that Kani evaluates while it evaluates another one, such as the precondition of a function replaced by its contract, or a loop contract expression in a function that a clause calls, follows the same rules on its own: it must leave the memory that existed when it started unchanged, including the memory that the other clause allocated.
 
 A clause may:
 

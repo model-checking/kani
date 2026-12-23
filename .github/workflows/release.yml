@@ -352,6 +352,16 @@ jobs:
         with:
           name: ${{ needs.build_bundle_linux_aarch64.outputs.bundle }}
 
+      # The release notes are the version's section of CHANGELOG.md, written by the release PR.
+      - name: Get the release notes
+        run: |
+          awk -v section="## [${{ env.TAG_VERSION }}]" \
+            '$0 == section { found = 1; next } found && /^## \[/ { exit } found' \
+            CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "Kani Rust verifier release bundle version ${{ env.TAG_VERSION }}." > release-notes.md
+          fi
+
       - name: Create release
         id: create_release
         uses: ncipollo/release-action@v1.21.0
@@ -361,8 +371,7 @@ jobs:
           name: kani-${{ env.TAG_VERSION }}
           tag: kani-${{ env.TAG_VERSION }}
           artifacts: "${{ needs.build_bundle_linux_x86_64.outputs.bundle }},${{ needs.build_bundle_linux_aarch64.outputs.bundle }},${{ needs.build_bundle_macos_x86_64.outputs.bundle }},${{ needs.build_bundle_macos_aarch64.outputs.bundle }}"
-          body: |
-            Kani Rust verifier release bundle version ${{ env.TAG_VERSION }}.
+          bodyFile: release-notes.md
           draft: true
 
   package_docker:
