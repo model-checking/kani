@@ -1,0 +1,7 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - caller
+Verification failed for - control
+Verification failed for - restored_by_outer
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

@@ -51,7 +51,7 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{Abi, ClosureKind, FnDef, GenericArgs, RigidTy, Ty, TyKind};
-use rustc_public::{CrateDef, CrateDefType};
+use rustc_public::{CrateDef, CrateDefType, CrateNum, DefId};
 use rustc_span::hygiene::{ExpnKind, MacroKind};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -95,6 +95,7 @@ impl ClauseCode {
 #[derive(Debug, Clone)]
 pub struct ClauseEffectPass {
     kani_functions: HashMap<KaniFunction, FnDef>,
+    kani: KaniLibrary,
     /// The functions of the local crate that give their symbol (`#[no_mangle]`,
     /// `#[export_name]`), with the symbol, computed on the first run.
     extern_fns: OnceCell<Vec<(Instance, String)>>,
@@ -102,8 +103,10 @@ pub struct ClauseEffectPass {
 
 impl ClauseEffectPass {
     pub fn new(queries: &QueryDb) -> Self {
+        let kani_functions = queries.kani_functions().clone();
         ClauseEffectPass {
-            kani_functions: queries.kani_functions().clone(),
+            kani: KaniLibrary::new(&kani_functions),
+            kani_functions,
             extern_fns: OnceCell::new(),
         }
     }
@@ -187,15 +190,15 @@ impl GlobalPass for ClauseEffectPass {
         for instance in &instances {
             // `enter_contract_clause_guard` starts the evaluation of its caller.
             if !instance.has_body()
-                || skip_body(*instance)
-                || is_enter_guard(*instance)
+                || skip_body(&self.kani, *instance)
+                || is_enter_guard(&self.kani, *instance)
                 || transformer.clause_state.analyzed.contains(instance)
             {
                 continue;
             }
             transformer.clause_state.analyzed.insert(*instance);
             // Most bodies have no clause region: look for one without copying the body.
-            let regions = find_regions(transformer.body_ref(tcx, *instance));
+            let regions = find_regions(&self.kani, transformer.body_ref(tcx, *instance));
             if regions.is_empty() {
                 continue;
             }
@@ -217,7 +220,7 @@ impl GlobalPass for ClauseEffectPass {
                     // assigns inference of CBMC imprecise in the body of a loop. Codegen still
                     // reports a panic in the region as a failure of the clause.
                     if closures.is_empty()
-                        && let Some(exit) = bracket_exit(&body, region)
+                        && let Some(exit) = bracket_exit(&self.kani, &body, region)
                     {
                         unbracket.push((region.enter, exit));
                         root.unbracketed.extend(region.blocks.iter().copied());
@@ -225,7 +228,7 @@ impl GlobalPass for ClauseEffectPass {
                     for closure in closures {
                         let mut closure_body = transformer.body(tcx, closure);
                         let mut changed = false;
-                        for bb in find_check_calls(&closure_body) {
+                        for bb in find_check_calls(&self.kani, &closure_body) {
                             changed |= remove_check(&mut closure_body, bb);
                         }
                         if changed {
@@ -268,11 +271,12 @@ impl GlobalPass for ClauseEffectPass {
                 indirect |= root.indirect;
             }
         }
-        let functions = clause_code(tcx, call_graph, seeds, indirect, &extern_fns, transformer);
+        let functions =
+            clause_code(tcx, &self.kani, call_graph, seeds, indirect, &extern_fns, transformer);
         debug!(functions = ?functions.iter().map(|function| function.name()).collect::<Vec<_>>(), "clause_effects");
 
         // The code of the quantifier predicates of the clause code.
-        let quantified = quantified_code(call_graph, &functions);
+        let quantified = quantified_code(&self.kani, call_graph, &functions);
 
         // 3. Instrument the clause code wholly, and the other bodies with clause regions only in
         //    their non-trivial regions: the rest of such a body runs outside of evaluations.
@@ -281,7 +285,7 @@ impl GlobalPass for ClauseEffectPass {
         for instance in instances.iter().copied() {
             let whole = functions.contains(&instance);
             if !instance.has_body()
-                || skip_body(instance)
+                || skip_body(&self.kani, instance)
                 || !(whole || transformer.clause_state.roots.contains_key(&instance))
             {
                 continue;
@@ -332,8 +336,10 @@ impl GlobalPass for ClauseEffectPass {
             if transformer.clause_state.roots.contains_key(&instance) {
                 // The instrumentation splits blocks: find the regions again.
                 let body = transformer.body(tcx, instance);
-                let blocks =
-                    find_regions(&body).iter().flat_map(|region| region.blocks.clone()).collect();
+                let blocks = find_regions(&self.kani, &body)
+                    .iter()
+                    .flat_map(|region| region.blocks.clone())
+                    .collect();
                 transformer.clause_state.roots.get_mut(&instance).unwrap().blocks = blocks;
             }
         }
@@ -460,24 +466,53 @@ fn drop_callee(place: &Place, locals: &[LocalDecl]) -> Callee {
     }
 }
 
-fn is_kani(instance: Instance, function: impl Into<KaniFunction>) -> bool {
-    KaniFunction::try_from(instance) == Ok(function.into())
+/// The functions of the Kani library. The pass recognizes them by their definition, as codegen
+/// does for the hooks (see `GotocHooks::hook_applies`), and not by their `kanitool::fn_marker`
+/// attribute or their path, which a function of user code can also have: such a function is an
+/// ordinary function, whose body the pass must instrument.
+#[derive(Clone, Debug)]
+struct KaniLibrary {
+    functions: HashMap<DefId, KaniFunction>,
+    /// The crate of the Kani library: `kani`, or `core` when Kani verifies the standard library.
+    krate: Option<CrateNum>,
+}
+
+impl KaniLibrary {
+    fn new(kani_functions: &HashMap<KaniFunction, FnDef>) -> Self {
+        let functions = kani_functions.iter().map(|(function, def)| (def.def_id(), *function));
+        let krate = kani_functions.values().next().map(|def| def.krate().id);
+        let functions = functions.collect();
+        KaniLibrary { functions, krate }
+    }
+
+    /// The Kani function that `instance` is an instance of, if any.
+    fn function(&self, instance: Instance) -> Option<KaniFunction> {
+        self.functions.get(&instance.def.def_id()).copied()
+    }
+
+    fn is(&self, instance: Instance, function: impl Into<KaniFunction>) -> bool {
+        self.function(instance) == Some(function.into())
+    }
+
+    /// Whether `instance` is defined in the crate of the Kani library.
+    fn defines(&self, instance: Instance) -> bool {
+        self.krate == Some(instance.def.krate().id)
+    }
 }
 
 /// Whether `instance` is `kani::internal::enter_contract_clause_guard`, which the contract macros
 /// call to start a clause evaluation.
-fn is_enter_guard(instance: Instance) -> bool {
-    instance.def.name().ends_with("internal::enter_contract_clause_guard")
-        && instance.def.krate().name != "kani_macros"
+fn is_enter_guard(kani: &KaniLibrary, instance: Instance) -> bool {
+    kani.defines(instance) && instance.def.name().ends_with("internal::enter_contract_clause_guard")
 }
 
 /// Whether `instance` is `kani::internal::apply_closure`, which evaluates a postcondition.
-fn is_apply_closure(instance: Instance) -> bool {
-    instance.def.name().ends_with("internal::apply_closure")
+fn is_apply_closure(kani: &KaniLibrary, instance: Instance) -> bool {
+    kani.defines(instance) && instance.def.name().ends_with("internal::apply_closure")
 }
 
 /// The clause regions of `body`.
-fn find_regions(body: &Body) -> Vec<Region> {
+fn find_regions(kani: &KaniLibrary, body: &Body) -> Vec<Region> {
     let locals = body.locals();
     let mut regions = vec![];
     for (enter, block) in body.blocks.iter().enumerate() {
@@ -486,8 +521,8 @@ fn find_regions(body: &Body) -> Vec<Region> {
         else {
             continue;
         };
-        let Some(guard) = bracket_start(func, destination, locals) else { continue };
-        regions.push(region_from(body, enter, *target, guard));
+        let Some(guard) = bracket_start(kani, func, destination, locals) else { continue };
+        regions.push(region_from(kani, body, enter, *target, guard));
     }
     regions
 }
@@ -495,13 +530,14 @@ fn find_regions(body: &Body) -> Vec<Region> {
 /// If the call of `func` with `destination` starts a clause evaluation, the guard of the
 /// evaluation, if it has one.
 fn bracket_start(
+    kani: &KaniLibrary,
     func: &Operand,
     destination: &Place,
     locals: &[LocalDecl],
 ) -> Option<Option<Local>> {
     match callee(func, locals) {
-        Callee::Direct(instance) if is_enter_guard(instance) => Some(Some(destination.local)),
-        Callee::Direct(instance) if is_kani(instance, KaniModel::EnterContractClause) => Some(None),
+        Callee::Direct(instance) if is_enter_guard(kani, instance) => Some(Some(destination.local)),
+        Callee::Direct(instance) if kani.is(instance, KaniModel::EnterContractClause) => Some(None),
         _ => None,
     }
 }
@@ -515,6 +551,7 @@ fn bracket_start(
 /// open, innermost last, with their guard if they have one, and only the end of this evaluation
 /// ends the region. Nested evaluations through calls are in other bodies.
 fn region_from(
+    kani: &KaniLibrary,
     body: &Body,
     enter: BasicBlockIdx,
     start: BasicBlockIdx,
@@ -568,14 +605,14 @@ fn region_from(
                 current.is_some_and(|guard| place.local == guard && place.projection.is_empty())
             }
             TerminatorKind::Call { func, destination, .. } => {
-                if let Some(nested_guard) = bracket_start(func, destination, locals) {
+                if let Some(nested_guard) = bracket_start(kani, func, destination, locals) {
                     nested.push(nested_guard);
                     false
                 } else {
                     match callee(func, locals) {
                         // The check of a nested evaluation does not end it, its exit does.
                         Callee::Direct(instance)
-                            if is_kani(instance, KaniHook::ClauseEffectsCheck) =>
+                            if kani.is(instance, KaniHook::ClauseEffectsCheck) =>
                         {
                             if nested.is_empty() {
                                 checks.push(bb);
@@ -583,7 +620,7 @@ fn region_from(
                             nested.is_empty()
                         }
                         Callee::Direct(instance) => {
-                            is_kani(instance, KaniModel::ExitContractClause)
+                            kani.is(instance, KaniModel::ExitContractClause)
                                 && nested.last().is_none_or(|nested_guard| nested_guard.is_none())
                         }
                         Callee::Indirect => false,
@@ -602,22 +639,22 @@ fn region_from(
 }
 
 /// Whether the terminator of `block` calls `enter_contract_clause` or `exit_contract_clause`.
-fn calls_bracket(block: &BasicBlock, locals: &[LocalDecl]) -> bool {
+fn calls_bracket(kani: &KaniLibrary, block: &BasicBlock, locals: &[LocalDecl]) -> bool {
     matches!(&block.terminator.kind, TerminatorKind::Call { func, .. }
         if matches!(callee(func, locals), Callee::Direct(instance)
-            if is_kani(instance, KaniModel::EnterContractClause)
-                || is_kani(instance, KaniModel::ExitContractClause)))
+            if kani.is(instance, KaniModel::EnterContractClause)
+                || kani.is(instance, KaniModel::ExitContractClause)))
 }
 
 /// The block whose terminator calls `exit_contract_clause` right after the trivial region
 /// `region`, whose check the fast path removed, if the region is a bracket of the loop contract
 /// macros (`enter_contract_clause()`, the clause, `clause_effects_check()`,
 /// `exit_contract_clause()`) that contains no other bracket.
-fn bracket_exit(body: &Body, region: &Region) -> Option<BasicBlockIdx> {
+fn bracket_exit(kani: &KaniLibrary, body: &Body, region: &Region) -> Option<BasicBlockIdx> {
     let locals = body.locals();
     if region.guarded
         || region.checks.len() != 1
-        || region.blocks.iter().any(|bb| calls_bracket(&body.blocks[*bb], locals))
+        || region.blocks.iter().any(|bb| calls_bracket(kani, &body.blocks[*bb], locals))
     {
         return None;
     }
@@ -633,7 +670,7 @@ fn bracket_exit(body: &Body, region: &Region) -> Option<BasicBlockIdx> {
         match &block.terminator.kind {
             TerminatorKind::Call { func, .. } => {
                 return matches!(callee(func, locals), Callee::Direct(instance)
-                    if is_kani(instance, KaniModel::ExitContractClause))
+                    if kani.is(instance, KaniModel::ExitContractClause))
                 .then_some(target);
             }
             TerminatorKind::Goto { target: next } => target = *next,
@@ -652,13 +689,13 @@ fn remove_call(body: &mut Body, bb: BasicBlockIdx) {
 }
 
 /// The blocks of `body` whose terminator calls `clause_effects_check()`.
-fn find_check_calls(body: &Body) -> Vec<BasicBlockIdx> {
+fn find_check_calls(kani: &KaniLibrary, body: &Body) -> Vec<BasicBlockIdx> {
     body.blocks
         .iter()
         .enumerate()
         .filter_map(|(bb, block)| match &block.terminator.kind {
             TerminatorKind::Call { func, .. } => match callee(func, body.locals()) {
-                Callee::Direct(instance) if is_kani(instance, KaniHook::ClauseEffectsCheck) => {
+                Callee::Direct(instance) if kani.is(instance, KaniHook::ClauseEffectsCheck) => {
                     Some(bb)
                 }
                 _ => None,
@@ -724,6 +761,7 @@ fn region_callees(body: &Body, region: &Region) -> (Vec<Instance>, bool) {
 /// trait object, the result also includes every function that some code can call indirectly.
 fn clause_code(
     tcx: TyCtxt,
+    kani: &KaniLibrary,
     call_graph: &CallGraph,
     seeds: Vec<Instance>,
     mut indirect: bool,
@@ -744,7 +782,7 @@ fn clause_code(
                     MonoItem::Static(_) | MonoItem::GlobalAsm(_) => None,
                 },
             ));
-            if !indirect && instance.has_body() && !skip_body(instance) {
+            if !indirect && instance.has_body() && !skip_body(kani, instance) {
                 let body = transformer.body_ref(tcx, instance);
                 indirect = body.blocks.iter().any(|block| match &block.terminator.kind {
                     TerminatorKind::Call { func, .. } => {
@@ -774,11 +812,15 @@ fn clause_code(
 }
 
 /// The functions that the predicates of the quantifiers in `functions` reach in the call graph.
-fn quantified_code(call_graph: &CallGraph, functions: &HashSet<Instance>) -> HashSet<Instance> {
+fn quantified_code(
+    kani: &KaniLibrary,
+    call_graph: &CallGraph,
+    functions: &HashSet<Instance>,
+) -> HashSet<Instance> {
     let mut queue: VecDeque<Instance> = functions
         .iter()
         .filter(|instance| {
-            is_kani(**instance, KaniHook::Forall) || is_kani(**instance, KaniHook::Exists)
+            kani.is(**instance, KaniHook::Forall) || kani.is(**instance, KaniHook::Exists)
         })
         .filter_map(|instance| quantifier_predicate(*instance))
         .collect();
@@ -808,16 +850,18 @@ fn quantifier_predicate(instance: Instance) -> Option<Instance> {
 /// Whether the pass must leave the body of `instance` alone: the functions of Kani that keep the
 /// state of the verification, whose writes are not effects of the program. Every other body is
 /// instrumented, including the functions of Kani that change the memory of the program, such as
-/// the havoc of the `modifies` targets of a contract replacement (`write_any`).
-fn skip_body(instance: Instance) -> bool {
-    if is_instrumentation_model(instance) {
+/// the havoc of the `modifies` targets of a contract replacement (`write_any`). A function of
+/// another crate with the marker or the path of such a function is instrumented (see
+/// [`KaniLibrary`]).
+fn skip_body(kani: &KaniLibrary, instance: Instance) -> bool {
+    if kani.defines(instance) && is_instrumentation_model(instance) {
         return true;
     }
-    match KaniFunction::try_from(instance) {
-        Err(()) => false,
+    match kani.function(instance) {
+        None => false,
         // Codegen generates the code of a hook.
-        Ok(KaniFunction::Hook(_)) => true,
-        Ok(KaniFunction::Intrinsic(intrinsic)) => match intrinsic {
+        Some(KaniFunction::Hook(_)) => true,
+        Some(KaniFunction::Intrinsic(intrinsic)) => match intrinsic {
             KaniIntrinsic::AnyModifies
             | KaniIntrinsic::CheckedAlignOf
             | KaniIntrinsic::CheckedSizeOf
@@ -826,7 +870,7 @@ fn skip_body(instance: Instance) -> bool {
             | KaniIntrinsic::WriteAny => false,
             KaniIntrinsic::IsInitialized => true,
         },
-        Ok(KaniFunction::Model(model)) => match model {
+        Some(KaniFunction::Model(model)) => match model {
             // The state of contracts and of the clause effect check.
             KaniModel::ClauseMarkOwned
             | KaniModel::ClauseWrite
@@ -923,9 +967,10 @@ impl ClauseEffectPass {
     /// fast path removes: those that the region calls through `apply_closure` or `Fn::call`.
     ///
     /// A region is trivial if the code it runs, looking through these calls, only calls the
-    /// hooks of Kani, writes no memory through a pointer, writes no local that may exist before
-    /// it, and drops nothing with drop glue. Such a region cannot change the memory of the
-    /// program. This is a syntactic check of the bodies, not an analysis.
+    /// hooks of Kani and functions with an empty body, writes no memory through a pointer,
+    /// writes no local that may exist before it, and drops nothing with drop glue. Such a region
+    /// cannot change the memory of the program. This is a syntactic check of the bodies, not an
+    /// analysis.
     fn trivial_region(
         &self,
         tcx: TyCtxt,
@@ -935,8 +980,17 @@ impl ClauseEffectPass {
     ) -> Option<Vec<Instance>> {
         let fresh = fresh_locals(body, &region.blocks, &saved_values(tcx, body));
         let mut closures = vec![];
-        trivial_blocks(tcx, body, &region.blocks, Some(&fresh), transformer, &mut closures, 0)
-            .then_some(closures)
+        trivial_blocks(
+            tcx,
+            &self.kani,
+            body,
+            &region.blocks,
+            Some(&fresh),
+            transformer,
+            &mut closures,
+            0,
+        )
+        .then_some(closures)
     }
 
     /// Insert the instrumentation of the clause effect check in `blocks`, with the stricter rule
@@ -1039,7 +1093,7 @@ impl ClauseEffectPass {
                 // value of the clause writes its destination.
                 let ends_evaluation = matches!(
                     callee,
-                    Callee::Direct(instance) if is_kani(instance, KaniHook::ClauseEffectsCheck)
+                    Callee::Direct(instance) if self.kani.is(instance, KaniHook::ClauseEffectsCheck)
                 );
                 if !ends_evaluation && checked_write(destination, fresh) {
                     ops.push(Op::WritePlace(destination.clone()));
@@ -1224,6 +1278,21 @@ impl ClauseEffectPass {
                     } else {
                         symbol.as_str()
                     };
+                    // The allocator functions are known only with the pointer types of their
+                    // signature. A declaration with other types (e.g. `fn free(ptr: usize)`)
+                    // links to the same function, whose effect on the memory of its argument the
+                    // instrumentation cannot track: such a call is forbidden.
+                    let pointer = |operand: Option<&Operand>| {
+                        operand.and_then(|operand| operand.ty(locals).ok()).is_some_and(is_pointer)
+                    };
+                    let result = || destination.ty(locals).is_ok_and(is_pointer);
+                    let known_signature = match kind {
+                        "__rust_alloc" | "__rust_alloc_zeroed" | "malloc" | "calloc" => result(),
+                        "__rust_dealloc" | "free" => pointer(args.first()),
+                        "__rust_realloc" | "realloc" => pointer(args.first()) && result(),
+                        _ => true,
+                    };
+                    let kind = if known_signature { kind } else { "" };
                     match kind {
                         "__rust_alloc" | "__rust_alloc_zeroed" | "malloc" | "calloc" => {
                             ops.push(Op::MarkPtr(destination.clone()))
@@ -1334,7 +1403,8 @@ impl ClauseEffectPass {
 
     /// Cast the pointer `ptr` to `*const ()` and pass it to `function`. A `NonNull`, which the
     /// allocation shims take and return, is converted to its raw pointer. Ends the storage of
-    /// `temps`, and of the temporaries that it creates, after the call.
+    /// `temps`, and of the temporaries that it creates, after the call. The type of `ptr` must
+    /// satisfy [`is_pointer`].
     fn call_ptr(
         &self,
         body: &mut MutableBody,
@@ -1346,11 +1416,9 @@ impl ClauseEffectPass {
     ) {
         let unit = Ty::new_tuple(&[]);
         let mut ty = ptr.ty(body.locals()).unwrap();
-        if let TyKind::RigidTy(RigidTy::Adt(def, args)) = ty.kind()
-            && def.trimmed_name() == "NonNull"
+        if let Some(field_ty) = non_null_field(ty)
             && let Operand::Copy(place) | Operand::Move(place) = &ptr
         {
-            let field_ty = def.variants_iter().next().unwrap().fields()[0].ty_with_args(&args);
             let mut place = place.clone();
             place.projection.push(ProjectionElem::Field(0, field_ty));
             ptr = Operand::Copy(place);
@@ -1370,6 +1438,29 @@ impl ClauseEffectPass {
         body.insert_call(&function, source, position, vec![Operand::Copy(thin.into())], ret.into());
         end_temps(body, source, position, temps);
     }
+}
+
+/// The type of the field of `ty`, if `ty` is the `NonNull` of `core`, which holds its pointer.
+fn non_null_field(ty: Ty) -> Option<Ty> {
+    match ty.kind() {
+        TyKind::RigidTy(RigidTy::Adt(def, args))
+            if def.krate().name == "core" && def.trimmed_name() == "NonNull" =>
+        {
+            Some(def.variants_iter().next()?.fields().first()?.ty_with_args(&args))
+        }
+        _ => None,
+    }
+}
+
+/// Whether [`ClauseEffectPass::call_ptr`] can pass a value of type `ty` as a pointer: a raw
+/// pointer, or a `NonNull`, whose field is a raw pointer or a pattern type over one.
+fn is_pointer(ty: Ty) -> bool {
+    let ty = non_null_field(ty).unwrap_or(ty);
+    let ty = match ty.kind() {
+        TyKind::RigidTy(RigidTy::Pat(inner, _)) => inner,
+        _ => ty,
+    };
+    ty.kind().is_raw_ptr()
 }
 
 /// A new local with its storage started at `source`, recorded in `temps`.
@@ -1496,8 +1587,10 @@ fn statement_ops(
 /// Whether the code that `blocks` runs is trivial (see [`ClauseEffectPass::trivial_region`]).
 /// `fresh` are the locals that the region starts, or `None` if all locals of `body` are fresh,
 /// because the evaluation called it. Records the closures that it looks through in `closures`.
+#[allow(clippy::too_many_arguments)]
 fn trivial_blocks(
     tcx: TyCtxt,
+    kani: &KaniLibrary,
     body: &Body,
     blocks: &[BasicBlockIdx],
     fresh: Option<&HashSet<Local>>,
@@ -1544,28 +1637,28 @@ fn trivial_blocks(
                 // writes its destination (see `terminator_ops`).
                 let ends_evaluation = matches!(
                     callee,
-                    Callee::Direct(instance) if is_kani(instance, KaniHook::ClauseEffectsCheck)
+                    Callee::Direct(instance) if kani.is(instance, KaniHook::ClauseEffectsCheck)
                 );
                 (ends_evaluation || writes_ok(destination))
                     && match callee {
                         Callee::Indirect => false,
-                        Callee::Direct(instance) => match KaniFunction::try_from(instance) {
+                        Callee::Direct(instance) => match kani.function(instance) {
                             // A quantifier runs its predicate.
-                            Ok(KaniFunction::Hook(KaniHook::Forall | KaniHook::Exists)) => false,
-                            Ok(KaniFunction::Hook(_)) => true,
-                            Ok(KaniFunction::Model(model)) => {
+                            Some(KaniFunction::Hook(KaniHook::Forall | KaniHook::Exists)) => false,
+                            Some(KaniFunction::Hook(_)) => true,
+                            Some(KaniFunction::Model(model)) => {
                                 matches!(
                                     model,
                                     KaniModel::EnterContractClause | KaniModel::ExitContractClause
                                 )
                             }
-                            Ok(KaniFunction::Intrinsic(_)) => false,
-                            Err(()) => {
+                            Some(KaniFunction::Intrinsic(_)) => false,
+                            None => {
                                 let closure = matches!(
                                     instance.ty().kind(),
                                     TyKind::RigidTy(RigidTy::Closure(..))
                                 );
-                                if (closure || is_apply_closure(instance))
+                                if (closure || is_apply_closure(kani, instance))
                                     && depth < 2
                                     && instance.has_body()
                                 {
@@ -1576,6 +1669,7 @@ fn trivial_blocks(
                                     }
                                     trivial_blocks(
                                         tcx,
+                                        kani,
                                         &callee_body,
                                         &all,
                                         None,
@@ -1584,7 +1678,10 @@ fn trivial_blocks(
                                         depth + 1,
                                     )
                                 } else {
-                                    false
+                                    // E.g. the function to which the loop contract macros pass
+                                    // the binding of `loop_decreases`.
+                                    instance.has_body()
+                                        && is_empty(&transformer.body(tcx, instance))
                                 }
                             }
                         },
@@ -1607,6 +1704,30 @@ fn trivial_blocks(
         }
     }
     true
+}
+
+/// Whether `body` does nothing: it returns right away, and its statements write at most a local
+/// of zero size, such as the return place of a function that returns `()`. A call of such a
+/// function needs no instrumentation, and it cannot panic.
+fn is_empty(body: &Body) -> bool {
+    let [block] = body.blocks.as_slice() else { return false };
+    let zst = |place: &Place| {
+        !has_deref(place)
+            && place
+                .ty(body.locals())
+                .ok()
+                .and_then(|ty| ty.layout().ok())
+                .is_some_and(|layout| layout.shape().size.bytes() == 0)
+    };
+    matches!(block.terminator.kind, TerminatorKind::Return)
+        && block.statements.iter().all(|stmt| match &stmt.kind {
+            StatementKind::Assign(place, Rvalue::Use(Operand::Constant(_), _)) => zst(place),
+            StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(_)
+            | StatementKind::Nop
+            | StatementKind::ConstEvalCounter => true,
+            _ => false,
+        })
 }
 
 /// The locals in which the contract macros save values: `remember_kani_internal_*` for `old`, and
