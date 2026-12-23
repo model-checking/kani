@@ -231,6 +231,9 @@ impl KaniSession {
                 "panic_abort_tests=yes",
                 "-Z",
                 "mir-enable-passes=-RemoveStorageMarkers",
+                // Kani checks the alignment of raw-pointer accesses in every crate itself.
+                "-Z",
+                "mir-enable-passes=-CheckAlignment",
                 "--check-cfg=cfg(kani)",
                 "--check-cfg=cfg(kani_print_formatting)",
                 // Do not invoke the linker since the compiler will not generate real object files

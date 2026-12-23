@@ -1,0 +1,45 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in read_u32
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in read_char
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in write_u64
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in read_field
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in write_field
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in write_tuple_field
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in read_slice_element
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in write_slice_element
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in read_packed_field
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in borrow_field
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in assign_drops_old_value
+
+Verification failed for - read_u32
+Verification failed for - read_char
+Verification failed for - write_u64
+Verification failed for - read_field
+Verification failed for - write_field
+Verification failed for - write_tuple_field
+Verification failed for - read_slice_element
+Verification failed for - write_slice_element
+Verification failed for - read_packed_field
+Verification failed for - borrow_field
+Verification failed for - assign_drops_old_value
+Complete - 0 successfully verified harnesses, 11 failures, 11 total.

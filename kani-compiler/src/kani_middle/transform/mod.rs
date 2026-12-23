@@ -19,6 +19,7 @@
 use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::reachability::CallGraph;
 use crate::kani_middle::transform::body::CheckType;
+use crate::kani_middle::transform::check_alignment::AlignmentPass;
 use crate::kani_middle::transform::check_uninit::{DelayedUbPass, UninitPass};
 use crate::kani_middle::transform::check_values::ValidValuePass;
 pub use crate::kani_middle::transform::clause_effects::ClauseCode;
@@ -85,6 +86,7 @@ pub(crate) fn instance_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
 
 mod automatic;
 pub(crate) mod body;
+mod check_alignment;
 mod check_uninit;
 mod check_values;
 mod clause_effects;
@@ -147,6 +149,9 @@ impl BodyTransformation {
         // This has to come after the contract pass since we want this to only replace the closure
         // body that is relevant for this harness.
         transformer.add_pass(queries, AnyModifiesPass::new(tcx, queries, unit));
+        // This has to come before the other instrumentation passes, so that it checks the accesses
+        // of the program and not the instrumentation's, and so that its checks come first.
+        transformer.add_pass(queries, AlignmentPass { check_type: safety_check_type.clone() });
         transformer.add_pass(
             queries,
             ValidValuePass {

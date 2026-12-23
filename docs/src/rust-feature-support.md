@@ -97,7 +97,7 @@ Reference | Feature | Support | Notes |
 15.3 | Behavior considered undefined | Partial | |
 | | Data races | No | See [Notes - Concurrency](#concurrency) |
 | | Dereferencing dangling raw pointers | Yes | |
-| | Dereferencing unaligned raw pointers | No | |
+| | Dereferencing unaligned raw pointers | Partial | Checked against the static alignment of the pointee type; a misalignment that depends on where an allocation is placed is not found |
 | | Breaking pointer aliasing rules | No | |
 | | Mutating immutable data | No | |
 | | Invoking undefined behavior via compiler intrinsics | Partial | See [Notes - Intrinsics](#intrinsics) |
