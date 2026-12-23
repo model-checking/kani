@@ -1,0 +1,2 @@
+error[E0716]: temporary value dropped while borrowed
+modifies_temporary.rs:26:32

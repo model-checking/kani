@@ -61,16 +61,30 @@ pub enum PropertyClass {
     ///
     /// SPECIAL BEHAVIOR: "Errors" for this type of assertion just mean "reachable" not failure.
     CodeCoverage,
-    /// Ordinary (Rust) assertions and panics.
+    /// Kani's own checks: `kani::assert`, `kani::check` and contract conditions.
     ///
-    /// SPECIAL BEHAVIOR: These assertion failures should be observable during normal execution of Rust code.
-    /// That is, they do not depend on special instrumentation that Kani performs that wouldn't
-    /// otherwise be observable.
+    /// SPECIAL BEHAVIOR: None. Unlike [`PropertyClass::Panic`], a failure is never an expected
+    /// panic and is never assumed away.
     Assertion,
+    /// The evaluation of a contract clause or a loop contract expression: it changed the
+    /// memory of the program, called a foreign function, made an assumption, or panicked.
+    ///
+    /// SPECIAL BEHAVIOR: None. Like [`PropertyClass::Assertion`], a failure is never an expected
+    /// panic and is never assumed away.
+    ContractClause,
     /// Another intrinsic check.
     ///
     /// SPECIAL BEHAVIOR: Same as SafetyCheck. TODO: Replace this with `SafetyCheck`.
     ExactDiv,
+    /// Rust panics: `panic!`, `assert!` and the other panicking macros, panicking library
+    /// functions such as `Option::unwrap`, and the panics rustc inserts for bounds checks,
+    /// arithmetic overflow and division by zero. Aborts are reported like panics, since Kani
+    /// compiles code with `-C panic=abort`.
+    ///
+    /// SPECIAL BEHAVIOR: These failures are observable during normal execution of Rust code.
+    /// `#[kani::should_panic]` accepts them as expected failures, and `--prove-safety-only`
+    /// assumes they do not occur.
+    Panic,
     /// Another intrinsic check.
     ///
     /// SPECIAL BEHAVIOR: Same as SafetyCheck. TODO: Replace this with `SafetyCheck`.
@@ -133,8 +147,31 @@ impl GotocCtx<'_, '_> {
         message: &str,
         loc: Location,
     ) -> Stmt {
-        if property_class == PropertyClass::Assertion && self.queries.args().prove_safety_only {
+        if property_class == PropertyClass::Panic
+            && let Some(depth) = self.clause_depth_in_clause_code()
+        {
+            self.codegen_panic_in_clause_code(cond, depth, message, loc)
+        } else if property_class == PropertyClass::Panic && self.queries.args().prove_safety_only {
             Stmt::assume(cond, loc)
+        } else if property_class == PropertyClass::Panic
+            && let Some(permitted) = self.panic_permitted_flag()
+        {
+            // The function under contract verification has a `panics_only_if` or `panics_if`
+            // clause: the panic is a failure only if those clauses do not permit it. The path
+            // ends at the panic either way.
+            let message = format!("{message} (not permitted by the contract)");
+            Stmt::block(
+                vec![
+                    Stmt::assert(
+                        cond.clone().or(permitted),
+                        property_class.as_str(),
+                        &message,
+                        loc,
+                    ),
+                    Stmt::assume(cond, loc),
+                ],
+                loc,
+            )
         } else {
             let property_name = property_class.as_str();
             Stmt::block(
@@ -145,6 +182,81 @@ impl GotocCtx<'_, '_> {
                 loc,
             )
         }
+    }
+
+    /// The depth of contract clause evaluation, if the code being generated may run while a
+    /// clause is evaluated (see `ClauseCode`). It is a nonzero constant in code that only runs in
+    /// an evaluation whose bracket the fast path of `ClauseEffectPass` removed.
+    pub(crate) fn clause_depth_in_clause_code(&self) -> Option<Expr> {
+        let current_fn = self.current_fn.as_ref()?;
+        if current_fn.always_in_clause() {
+            return Some(Expr::int_constant(1, Type::size_t()));
+        }
+        if !current_fn.in_clause_code() {
+            return None;
+        }
+        let symbol = crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
+        self.symbol_table.lookup(symbol).map(|depth| depth.to_expr())
+    }
+
+    /// A panic in code that may run while a contract clause is evaluated. During an evaluation,
+    /// the panic is a failure of the clause (class [`PropertyClass::ContractClause`]): a clause
+    /// must be defined wherever it is evaluated. So it is never assumed away, not even with
+    /// `--prove-safety-only`, never permitted by `panics_if` or `panics_only_if`, and never the
+    /// expected panic of a `#[kani::should_panic]` harness. Outside of an evaluation, it is a
+    /// panic of the program, as usual.
+    fn codegen_panic_in_clause_code(
+        &self,
+        cond: Expr,
+        depth: Expr,
+        message: &str,
+        loc: Location,
+    ) -> Stmt {
+        let zero = Expr::int_constant(0, depth.typ().clone());
+        let in_clause = depth.clone().neq(zero.clone());
+        let mut stmts = vec![Stmt::assert(
+            cond.clone().or(depth.eq(zero)),
+            PropertyClass::ContractClause.as_str(),
+            &format!("contract clause panics: {message}"),
+            loc,
+        )];
+        if !self.queries.args().prove_safety_only {
+            let (program_ok, message) = match self.panic_permitted_flag() {
+                Some(permitted) => (
+                    cond.clone().or(in_clause).or(permitted),
+                    format!("{message} (not permitted by the contract)"),
+                ),
+                None => (cond.clone().or(in_clause), message.to_string()),
+            };
+            stmts.push(Stmt::assert(program_ok, PropertyClass::Panic.as_str(), &message, loc));
+        }
+        stmts.push(Stmt::assume(cond, loc));
+        Stmt::block(stmts, loc)
+    }
+
+    /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the function
+    /// under contract verification (see `kani::internal`), if this codegen unit uses those
+    /// clauses, i.e., if the functions that record them are reachable.
+    ///
+    /// A panic while a contract clause is evaluated (a postcondition, or the other panic clause's
+    /// condition) is a panic of the contract, not of the function, so it is never permitted.
+    fn panic_permitted_flag(&self) -> Option<Expr> {
+        const SETTERS: [&str; 2] =
+            ["__VERIFIER_kani_set_panics_only_if", "__VERIFIER_kani_set_panics_if"];
+        const FLAG: &str = "__CPROVER_kani_panic_permitted";
+        const CLAUSE_DEPTH: &str = crate::codegen_cprover_gotoc::overrides::CLAUSE_DEPTH_SYMBOL;
+        if !SETTERS.iter().any(|setter| self.symbol_table.contains((*setter).into())) {
+            return None;
+        }
+        let permitted = self.symbol_table.lookup(FLAG)?.to_expr().cast_to(Type::bool());
+        Some(match self.symbol_table.lookup(CLAUSE_DEPTH) {
+            Some(depth) => {
+                let depth = depth.to_expr();
+                let zero = Expr::int_constant(0, depth.typ().clone());
+                permitted.and(depth.eq(zero))
+            }
+            None => permitted,
+        })
     }
 
     /// Generate code to cover the given condition at the current location
@@ -231,7 +343,7 @@ impl GotocCtx<'_, '_> {
         self.codegen_assert_assume_false(property_class, msg, loc)
     }
 
-    /// Kani hooks function calls to `panic` and calls this intead.
+    /// Emit the panic property after evaluating the original call operands.
     pub fn codegen_panic(&self, span: SpanStable, fargs: Vec<Expr>) -> Stmt {
         // CBMC requires that the argument to the assertion must be a string constant.
         // If there is one in the MIR, use it; otherwise, explain that we can't.
@@ -239,7 +351,11 @@ impl GotocCtx<'_, '_> {
         let msg = self.extract_const_message(&fargs[0]).unwrap_or(String::from(
             "This is a placeholder message; Kani doesn't support message formatted at runtime",
         ));
-        self.codegen_fatal_error(PropertyClass::Assertion, &msg, span)
+        let loc = self.codegen_caller_span_stable(span);
+        // A projected operand can read memory even when the panic never uses its value.
+        let mut statements: Vec<_> = fargs.into_iter().map(|arg| arg.as_stmt(loc)).collect();
+        statements.push(self.codegen_assert_assume_false(PropertyClass::Panic, &msg, loc));
+        Stmt::block(statements, loc)
     }
 
     /// Kani does not currently support all MIR constructs.

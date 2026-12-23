@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use crate::kani_queries::QueryDb;
-use rustc_data_structures::fx::FxHashMap;
+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_hir::{def::DefKind, def_id::DefId as InternalDefId, def_id::LOCAL_CRATE};
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::{Instance, MonoItem};
@@ -78,6 +78,7 @@ pub mod provide;
 pub mod reachability;
 pub mod resolve;
 pub mod stubbing;
+pub mod target;
 pub mod transform;
 
 /// Check that all crate items are supported and there's no misconfiguration.
@@ -88,10 +89,18 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     let mut all_stub_verified_targets = FxHashMap::default();
     let mut all_contract_targets = HashSet::new();
 
+    let crate_items = tcx.hir_crate_items(());
+    let methods = crate_items.impl_items().map(|item| item.owner_id.def_id.to_def_id());
+    let trait_methods = crate_items.trait_items().map(|item| item.owner_id.def_id.to_def_id());
+    for def_id in methods.chain(trait_methods) {
+        KaniAttributes::for_item(tcx, def_id).check_deprecated_attributes();
+    }
+
     for item in tcx.hir_free_items() {
         let def_id = item.owner_id.def_id.to_def_id();
-        let (stub_verified_targets, contract_targets) =
-            KaniAttributes::for_item(tcx, def_id).check_attributes();
+        let attributes = KaniAttributes::for_item(tcx, def_id);
+        attributes.check_deprecated_attributes();
+        let (stub_verified_targets, contract_targets) = attributes.check_attributes();
         all_stub_verified_targets.extend(stub_verified_targets);
         all_contract_targets.extend(contract_targets);
 
@@ -111,6 +120,8 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
         }
     }
 
+    report_duplicate_kani_functions(tcx);
+
     // Validate that all stub_verified targets have corresponding proof_for_contract harnesses
     for (stub_verified_target, span) in all_stub_verified_targets {
         if !all_contract_targets.contains(&stub_verified_target) {
@@ -126,6 +137,36 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     }
 
     tcx.dcx().abort_if_errors();
+}
+
+/// Report the functions of the Kani library that have the same `kanitool::fn_marker` as another
+/// one (see [`kani_functions::duplicate_kani_functions`]). It runs for every crate that Kani
+/// compiles, and checks the crate when it holds the Kani library: the Kani library itself, or
+/// `core` when Kani verifies the standard library.
+fn report_duplicate_kani_functions(tcx: TyCtxt) {
+    for (first, other) in kani_functions::duplicate_kani_functions() {
+        let marker = attributes::fn_marker(other).unwrap_or_default();
+        tcx.dcx()
+            .struct_span_err(
+                rustc_internal::internal(tcx, other.span()),
+                format!(
+                    "`{}` and `{}` both have the Kani marker `kanitool::fn_marker = \"{marker}\"`",
+                    first.name(),
+                    other.name()
+                ),
+            )
+            .with_span_note(
+                rustc_internal::internal(tcx, first.span()),
+                format!("`{}` is defined here", first.name()),
+            )
+            .with_note(
+                "Kani applies each of its hooks, models and intrinsics to one function, so a second \
+                 function with the same marker would take it from the function of the Kani \
+                 library",
+            )
+            .with_help("remove the `kanitool::fn_marker` attribute, which is internal to Kani")
+            .emit();
+    }
 }
 
 /// The body of `instance`, or `None` if it has none; aborts with a diagnostic if it contains an
@@ -200,7 +241,7 @@ fn tail_call_spans<'tcx>(
     tcx.instance_mir(def)
         .basic_blocks
         .iter()
-        .filter_map(|bb| match &bb.terminator().kind {
+        .filter_map(|bb| match &bb.terminator.kind {
             rustc_middle::mir::TerminatorKind::TailCall { fn_span, .. } => Some(*fn_span),
             _ => None,
         })
@@ -448,7 +489,7 @@ pub fn uses_ctor_generation(
     tcx: TyCtxt,
     ty: Ty,
     kani_any_def: FnDef,
-    kani_assert_def: FnDef,
+    assert_fns: mined_invariants::AssertFns,
     ty_arbitrary_cache: &mut FxHashMap<Ty, bool>,
     visited: &mut Vec<Ty>,
 ) -> bool {
@@ -458,34 +499,13 @@ pub fn uses_ctor_generation(
     visited.push(ty);
     match ty.kind() {
         TyKind::RigidTy(RigidTy::Ref(_, inner, _)) | TyKind::RigidTy(RigidTy::RawPtr(inner, _)) => {
-            uses_ctor_generation(
-                tcx,
-                inner,
-                kani_any_def,
-                kani_assert_def,
-                ty_arbitrary_cache,
-                visited,
-            )
+            uses_ctor_generation(tcx, inner, kani_any_def, assert_fns, ty_arbitrary_cache, visited)
         }
         TyKind::RigidTy(RigidTy::Array(inner, _)) | TyKind::RigidTy(RigidTy::Slice(inner)) => {
-            uses_ctor_generation(
-                tcx,
-                inner,
-                kani_any_def,
-                kani_assert_def,
-                ty_arbitrary_cache,
-                visited,
-            )
+            uses_ctor_generation(tcx, inner, kani_any_def, assert_fns, ty_arbitrary_cache, visited)
         }
         TyKind::RigidTy(RigidTy::Tuple(elems)) => elems.iter().any(|elem| {
-            uses_ctor_generation(
-                tcx,
-                *elem,
-                kani_any_def,
-                kani_assert_def,
-                ty_arbitrary_cache,
-                visited,
-            )
+            uses_ctor_generation(tcx, *elem, kani_any_def, assert_fns, ty_arbitrary_cache, visited)
         }),
         TyKind::RigidTy(RigidTy::Adt(def, args)) => {
             // Hand-written Arbitrary implementations take precedence over ctor generation
@@ -508,7 +528,7 @@ pub fn uses_ctor_generation(
             }
             // Mined-invariant assumptions are heuristic filters like constructor-based
             // generation, so harnesses using them carry the same marker.
-            if !mined_invariants::mine_self_assert_conjuncts(tcx, ty, kani_assert_def).is_empty() {
+            if !mined_invariants::mine_self_assert_conjuncts(tcx, ty, assert_fns).is_empty() {
                 return true;
             }
             def.variants_iter().any(|variant| {
@@ -517,7 +537,7 @@ pub fn uses_ctor_generation(
                         tcx,
                         field.ty_with_args(&args),
                         kani_any_def,
-                        kani_assert_def,
+                        assert_fns,
                         ty_arbitrary_cache,
                         visited,
                     )
@@ -527,7 +547,7 @@ pub fn uses_ctor_generation(
                     tcx,
                     *t,
                     kani_any_def,
-                    kani_assert_def,
+                    assert_fns,
                     ty_arbitrary_cache,
                     visited,
                 ),
@@ -934,6 +954,8 @@ pub fn scalar_niche(tcx: TyCtxt, ty: Ty) -> Option<ScalarNiche> {
     let Scalar::Initialized { value, valid_range } = scalar else { return None };
     let bits = match value {
         Primitive::Int(int, _) => int.size().bits(),
+        // A `bool` occupies one byte. It was `Int(I8, false)` before rust-lang/rust#165481.
+        Primitive::Bool => 8,
         Primitive::Pointer(_) => tcx.data_layout.pointer_size().bits(),
         Primitive::Float(_) => return None,
     };
@@ -1048,6 +1070,67 @@ fn smart_pointer_pointee(tcx: TyCtxt, ty: Ty) -> Option<(SmartPointerKind, Ty)> 
         return None;
     }
     Some((kind, pointee))
+}
+
+/// Whether a nondeterministic value of `ty` can contain an `Rc` or `Arc`.
+///
+/// Kani models the reference-count state of generated `Rc`/`Arc` values with only finitely many
+/// representatives (<https://github.com/model-checking/kani/issues/4752>), so automatic harnesses
+/// generating such values are marked "(refcount)" in reports, c.f. `AutoHarnessCaveats`.
+///
+/// The walk follows references, raw pointers, arrays, slices, tuples, pattern types, ADT fields
+/// (with the ADT's generic arguments substituted) and ADT generic arguments, so `Rc`/`Arc`
+/// nested in other types (`Box<Rc<T>>`, `Vec<Arc<T>>`, structs with `Rc` fields, ...) is found
+/// regardless of how the enclosing value is generated: a hand-written `Arbitrary`
+/// implementation that builds an `Rc` itself also produces a finitely modeled count.
+/// `PhantomData<T>` holds no value of `T` and is skipped.
+///
+/// This over-approximates (a type parameter only used, e.g., as a marker in a non-`PhantomData`
+/// field of a foreign type would still be reported), which only risks a spurious caveat. To keep
+/// that the only failure mode, the walk reports `true` if it exceeds its budget (e.g. for
+/// polymorphically recursive types). Values not visible in the type (behind `dyn Trait`, or
+/// function pointers) cannot be generated by automatic harnesses and are not considered.
+pub(crate) fn contains_refcounted_ptr(tcx: TyCtxt, ty: Ty, visited: &mut FxHashSet<Ty>) -> bool {
+    const BUDGET: usize = 256;
+    if !visited.insert(ty) {
+        return false;
+    }
+    if visited.len() > BUDGET {
+        return true;
+    }
+    match ty.kind() {
+        TyKind::RigidTy(
+            RigidTy::Ref(_, inner, _)
+            | RigidTy::RawPtr(inner, _)
+            | RigidTy::Array(inner, _)
+            | RigidTy::Slice(inner)
+            | RigidTy::Pat(inner, _),
+        ) => contains_refcounted_ptr(tcx, inner, visited),
+        TyKind::RigidTy(RigidTy::Tuple(elems)) => {
+            elems.iter().any(|elem| contains_refcounted_ptr(tcx, *elem, visited))
+        }
+        TyKind::RigidTy(RigidTy::Adt(def, args)) => {
+            let def_id = rustc_internal::internal(tcx, def.def_id());
+            if tcx.get_diagnostic_item(rustc_span::sym::Rc) == Some(def_id)
+                || tcx.get_diagnostic_item(rustc_span::sym::Arc) == Some(def_id)
+            {
+                return true;
+            }
+            if tcx.adt_def(def_id).is_phantom_data() {
+                return false;
+            }
+            def.variants_iter().any(|variant| {
+                variant
+                    .fields()
+                    .iter()
+                    .any(|field| contains_refcounted_ptr(tcx, field.ty_with_args(&args), visited))
+            }) || args.0.iter().any(|arg| match arg {
+                GenericArgKind::Type(t) => contains_refcounted_ptr(tcx, *t, visited),
+                _ => false,
+            })
+        }
+        _ => false,
+    }
 }
 
 /// If `ty` is a supported smart-pointer type whose generation model is available, resolve the

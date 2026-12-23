@@ -1,0 +1,3 @@
+check_increment: VERIFICATION SUCCESSFUL
+check_increment_and_reset: VERIFICATION FAILED
+failure cases ok

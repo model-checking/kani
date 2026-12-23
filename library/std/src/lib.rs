@@ -12,6 +12,11 @@
 // re-export all std symbols
 pub use std::*;
 
+// The macro overrides below expand to `kani::...` paths in the crates that use them, and the
+// `concrete_playback` feature is forwarded to `kani`, so this crate depends on `kani` without
+// referring to it. Mark the dependency as used.
+use kani as _;
+
 #[cfg(not(feature = "concrete_playback"))]
 // Override process calls with stubs.
 pub mod process;
@@ -87,7 +92,7 @@ macro_rules! assert {
     ($cond:expr $(,)?) => {{
         // Emit a block expression so assert! works in expression positions (#4874).
         // The double negation is to resolve https://github.com/model-checking/kani/issues/2108
-        kani::assert(!!$cond, concat!("assertion failed: ", stringify!($cond)));
+        kani::panic_assert(!!$cond, concat!("assertion failed: ", stringify!($cond)));
     }};
     // Before edition 2021, the `assert!` macro could take a single argument
     // that wasn't a string literal. This is not supported in edition 2021 and above.
@@ -97,7 +102,7 @@ macro_rules! assert {
     // If it isn't a literal: We add a default format
     // specifier to the macro (see https://github.com/model-checking/kani/issues/1375).
     ($cond:expr, $first:literal $(,)?) => {{
-        kani::assert(!!$cond, stringify!($first));
+        kani::panic_assert(!!$cond, stringify!($first));
         // Process the arguments of the assert inside an unreachable block. This
         // is to make sure errors in the arguments (e.g. an unknown variable or
         // an argument that does not implement the Display or Debug traits) are
@@ -114,14 +119,14 @@ macro_rules! assert {
         }
     }};
     ($cond:expr, $first:expr $(,)?) => {{
-        kani::assert(!!$cond, stringify!($first));
+        kani::panic_assert(!!$cond, stringify!($first));
         // See comment above
         if false {
             kani::__kani__workaround_core_assert!(true, "{}", $first);
         }
     }};
     ($cond:expr, $($arg:tt)+) => {{
-        kani::assert(!!$cond, concat!(stringify!($($arg)+)));
+        kani::panic_assert(!!$cond, concat!(stringify!($($arg)+)));
         // See comment above
         if false {
             kani::__kani__workaround_core_assert!(true, $($arg)+);
@@ -138,15 +143,16 @@ macro_rules! assert {
 //    instead of the uninformative:
 //        a panicking function core::panicking::assert_failed is invoked
 //    (see https://github.com/model-checking/kani/issues/13)
-// 3. Call kani::assert so that any instrumentation that it does (e.g. injecting
-//    reachability checks) is done for assert_eq and assert_ne
+// 3. Call kani::panic_assert so that any instrumentation that it does (e.g. injecting
+//    reachability checks) is done for assert_eq and assert_ne, and so that a failure is
+//    reported as a panic
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! assert_eq {
     ($left:expr, $right:expr $(,)?) => ({
         // Add parentheses around the operands to avoid a "comparison operators
         // cannot be chained" error, but exclude the parentheses in the message
-        kani::assert(($left) == ($right), concat!("assertion failed: ", stringify!($left == $right)));
+        kani::panic_assert(($left) == ($right), concat!("assertion failed: ", stringify!($left == $right)));
     });
     ($left:expr, $right:expr, $($arg:tt)+) => ({
         assert!(($left) == ($right), $($arg)+);
@@ -159,7 +165,7 @@ macro_rules! assert_ne {
     ($left:expr, $right:expr $(,)?) => ({
         // Add parentheses around the operands to avoid a "comparison operators
         // cannot be chained" error, but exclude the parentheses in the message
-        kani::assert(($left) != ($right), concat!("assertion failed: ", stringify!($left != $right)));
+        kani::panic_assert(($left) != ($right), concat!("assertion failed: ", stringify!($left != $right)));
     });
     ($left:expr, $right:expr, $($arg:tt)+) => ({
         assert!(($left) != ($right), $($arg)+);
@@ -185,32 +191,89 @@ macro_rules! debug_assert_ne {
     ($($x:tt)*) => ({ if cfg!(debug_assertions) { $crate::assert_ne!($($x)*); } })
 }
 
-// Override the print macros to skip all the printing functionality (which
-// is not relevant for verification)
+// Override the print macros to skip all the printing functionality (which is not relevant for
+// verification): they evaluate their arguments, but neither format nor print them, so the
+// `Display` and `Debug` implementations of the arguments are not checked. With
+// `-Z print-formatting` (which sets `--cfg kani_print_formatting`), they run the formatting code
+// too, writing into a sink that discards the output.
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! print {
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! eprint {
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! println {
     () => { $crate::print!("\n") };
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
 }
 
 #[cfg(not(feature = "concrete_playback"))]
 #[macro_export]
 macro_rules! eprintln {
     () => { $crate::eprint!("\n") };
-    ($($x:tt)*) => {{ let _ = format_args!($($x)*); }};
+    ($($x:tt)*) => {{
+        #[cfg(kani_print_formatting)]
+        $crate::__kani_format_print_args(format_args!($($x)*));
+        #[cfg(not(kani_print_formatting))]
+        let _ = format_args!($($x)*);
+    }};
+}
+
+/// The sink into which the print macros format their arguments under `-Z print-formatting`: the
+/// output is discarded, only the formatting code runs.
+#[cfg(not(feature = "concrete_playback"))]
+struct KaniPrintSink;
+
+#[cfg(not(feature = "concrete_playback"))]
+impl core::fmt::Write for KaniPrintSink {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        // A real stream reads every byte it is given. Reading the first and the last byte checks
+        // that the string lies in one live allocation (a `&str` into freed memory is reported),
+        // without a loop. The bytes in between are not read. Reading one arbitrary byte instead
+        // would need `kani::any()`, whose value concrete playback would then hand to the next
+        // `kani::any()` of the harness, since the real `print!` of the playback test does not
+        // consume it. With `-Z uninit-checks`, the formatting code is reported as unsupported
+        // before it reaches this sink.
+        if let (Some(first), Some(last)) = (s.as_bytes().first(), s.as_bytes().last()) {
+            core::hint::black_box((*first, *last));
+        }
+        Ok(())
+    }
+}
+
+/// Format `args` as the print macros would, without printing them. Like `std`, panic if a
+/// formatting trait implementation returns an error although the sink did not.
+#[cfg(not(feature = "concrete_playback"))]
+#[doc(hidden)]
+pub fn __kani_format_print_args(args: core::fmt::Arguments<'_>) {
+    if core::fmt::write(&mut KaniPrintSink, args).is_err() {
+        panic!(
+            "a formatting trait implementation returned an error when the underlying stream did not"
+        );
+    }
 }
 
 #[cfg(not(feature = "concrete_playback"))]

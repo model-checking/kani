@@ -1,0 +1,15 @@
+f::<1>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE
+
+f::<2>::{closure#2}::{closure#0}.assigns\
+- Status: FAILURE
+
+f::<2>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE
+
+f::<1>::{closure#2}::{closure#0}.assigns\
+- Status: FAILURE
+
+Verification failed for - outer1
+Verification failed for - outer2
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

@@ -10,9 +10,19 @@
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! kani_mem {
+    // Concrete playback runs these predicates as ordinary Rust, which can only compute the size
+    // and alignment of a value whose size is known at run time.
     ($core:tt) => {
+        #[cfg(feature = "concrete_playback")]
+        kani_core::kani_mem!(@impl $core, MetaSized);
+        #[cfg(not(feature = "concrete_playback"))]
+        kani_core::kani_mem!(@impl $core, PointeeSized);
+    };
+    (@impl $core:tt, $size_bound:ident) => {
         use super::kani_intrinsic;
-        use $core::marker::{MetaSized, PointeeSized};
+        #[cfg(feature = "concrete_playback")]
+        use $core::marker::MetaSized;
+        use $core::marker::PointeeSized;
         use $core::ptr::{DynMetadata, NonNull, Pointee};
 
         /// Check if the pointer is valid for write access according to [crate::mem] conditions 1, 2
@@ -24,6 +34,9 @@ macro_rules! kani_mem {
         /// This function does not check if the value stored is valid for the given type. Use
         /// [self::can_dereference] for that.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -32,7 +45,7 @@ macro_rules! kani_mem {
             issue = 2690,
             reason = "experimental memory predicate API"
         )]
-        pub fn can_write<T: MetaSized>(ptr: *mut T) -> bool {
+        pub fn can_write<T: $size_bound>(ptr: *mut T) -> bool {
             is_ptr_aligned(ptr) && is_inbounds(ptr)
         }
 
@@ -42,6 +55,9 @@ macro_rules! kani_mem {
         /// Note this function succeeds for unaligned pointers. See [self::can_write] if you also
         /// want to check pointer alignment.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -50,7 +66,7 @@ macro_rules! kani_mem {
             issue = 2690,
             reason = "experimental memory predicate API"
         )]
-        pub fn can_write_unaligned<T: MetaSized>(ptr: *const T) -> bool {
+        pub fn can_write_unaligned<T: $size_bound>(ptr: *const T) -> bool {
             let (thin_ptr, metadata) = ptr.to_raw_parts();
             is_inbounds(ptr)
         }
@@ -61,6 +77,9 @@ macro_rules! kani_mem {
         /// and 3,
         /// and the value stored must respect the validity invariants for type `T`.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -70,7 +89,7 @@ macro_rules! kani_mem {
             reason = "experimental memory predicate API"
         )]
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub fn can_dereference<T: MetaSized>(ptr: *const T) -> bool {
+        pub fn can_dereference<T: $size_bound>(ptr: *const T) -> bool {
             // Need to assert `is_initialized` because non-determinism is used under the hood, so it
             // does not make sense to use it inside assumption context.
             is_ptr_aligned(ptr)
@@ -88,6 +107,9 @@ macro_rules! kani_mem {
         /// Note this function succeeds for unaligned pointers. See [self::can_dereference] if you also
         /// want to check pointer alignment.
         ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
+        ///
         /// This function will panic today if the pointer is not null, and it points to an unallocated or
         /// deallocated memory location. This is an existing Kani limitation.
         /// See <https://github.com/model-checking/kani/issues/2690> for more details.
@@ -97,7 +119,7 @@ macro_rules! kani_mem {
             reason = "experimental memory predicate API"
         )]
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
-        pub fn can_read_unaligned<T: MetaSized>(ptr: *const T) -> bool {
+        pub fn can_read_unaligned<T: $size_bound>(ptr: *const T) -> bool {
             let (thin_ptr, metadata) = ptr.to_raw_parts();
             // Need to assert `is_initialized` because non-determinism is used under the hood, so it
             // does not make sense to use it inside assumption context.
@@ -134,9 +156,12 @@ macro_rules! kani_mem {
         /// - An overflow occurs during the size computation.
         /// - The pointer’s alignment is not a power of two.
         /// - The computed size exceeds `isize::MAX` (the maximum safe Rust allocation size).
+        /// - `T` has no known size, such as an `extern type`.
+        ///
+        /// See the module documentation for concrete playback.
         /// TODO: Optimize this if T is sized.
         #[kanitool::fn_marker = "CheckedSizeOfIntrinsic"]
-        pub fn checked_size_of_raw<T: MetaSized>(ptr: *const T) -> Option<usize> {
+        pub fn checked_size_of_raw<T: $size_bound>(ptr: *const T) -> Option<usize> {
             #[cfg(not(feature = "concrete_playback"))]
             return kani_intrinsic();
 
@@ -153,8 +178,9 @@ macro_rules! kani_mem {
         ///
         /// Return `None` if alignment information cannot be retrieved (foreign types), or if value
         /// is not power-of-two.
+        /// See the module documentation for concrete playback.
         #[kanitool::fn_marker = "CheckedAlignOfIntrinsic"]
-        pub fn checked_align_of_raw<T: MetaSized>(ptr: *const T) -> Option<usize> {
+        pub fn checked_align_of_raw<T: $size_bound>(ptr: *const T) -> Option<usize> {
             #[cfg(not(feature = "concrete_playback"))]
             return kani_intrinsic();
 
@@ -176,12 +202,15 @@ macro_rules! kani_mem {
         /// that can hold data of size calculated from `T`.
         /// Note that Kani does not support reasoning about pointers to unallocated memory,
         /// so if `ptr` does not point to allocated memory, verification will fail.
+        ///
+        /// Returns `false` for a pointer to a type with no known size, such as an `extern type`.
+        /// See the module documentation for concrete playback.
         #[crate::kani::unstable_feature(
             feature = "mem-predicates",
             issue = 3946,
             reason = "experimental memory predicate API"
         )]
-        pub fn is_inbounds<T: MetaSized>(ptr: *const T) -> bool {
+        pub fn is_inbounds<T: $size_bound>(ptr: *const T) -> bool {
             // If size overflows, then pointer cannot be inbounds.
             let Some(sz) = checked_size_of_raw(ptr) else { return false };
             if sz == 0 {
@@ -202,9 +231,10 @@ macro_rules! kani_mem {
             }
         }
 
-        // Return whether the pointer is aligned
+        // Return whether the pointer is aligned. Returns `false` for a pointer to a type with no
+        // known alignment, such as an `extern type`.
         #[allow(clippy::manual_is_power_of_two)]
-        fn is_ptr_aligned<T: MetaSized>(ptr: *const T) -> bool {
+        fn is_ptr_aligned<T: $size_bound>(ptr: *const T) -> bool {
             // Cannot be aligned if pointer alignment cannot be computed.
             let Some(align) = checked_align_of_raw(ptr) else { return false };
             if align > 0 && (align & (align - 1)) == 0 {

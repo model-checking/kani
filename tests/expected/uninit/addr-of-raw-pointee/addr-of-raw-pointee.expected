@@ -1,0 +1,21 @@
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u32`\
+addr-of-raw-pointee.rs", line 23, in read_uninit_through_addr_of
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u16`\
+addr-of-raw-pointee.rs", line 35, in read_uninit_field_through_addr_of
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const *const u32`\
+addr-of-raw-pointee.rs", line 45, in addr_of_through_uninit_pointer
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`\
+addr-of-raw-pointee.rs", line 62, in read_uninit_local_union_field_through_addr_of
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`\
+addr-of-raw-pointee.rs", line 76, in read_uninit_nested_union_field_through_addr_of
+
+Verification failed for - read_uninit_through_addr_of
+Verification failed for - read_uninit_field_through_addr_of
+Verification failed for - addr_of_through_uninit_pointer
+Verification failed for - read_uninit_local_union_field_through_addr_of
+Verification failed for - read_uninit_nested_union_field_through_addr_of
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

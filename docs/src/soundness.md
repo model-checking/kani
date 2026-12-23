@@ -26,8 +26,11 @@ These checks are on by default but can be individually disabled with `--no-XXX-c
 ### Opt-in (unstable)
 - **Valid value invariants** (`-Z valid-value-checks`): Checks that values meet
   their type's validity requirements (e.g., `bool` is 0 or 1, `char` is a valid
-  Unicode scalar value, enum discriminants are in range). This is an unstable
-  feature that may change.
+  Unicode scalar value, enum discriminants are in range). Writing bytes that are
+  invalid for a type (with `write_bytes`, a copy, or through a pointer to a type
+  without validity requirements) is not reported by itself; reading them as that
+  type is. Like `-Z uninit-checks`, this tracks one byte chosen
+  nondeterministically per harness. This is an unstable feature that may change.
 - **Uninitialized memory** (`-Z uninit-checks`): Checks that memory is
   initialized before being read through pointers. This is an unstable feature
   that may change.
@@ -47,6 +50,11 @@ The following classes of undefined behavior are **not detected** by Kani:
 - **Incorrect use of inline assembly**: Kani does not support inline assembly.
   Global assembly (`global_asm!`) is ignored with a warning.
 - **ABI violations**: Kani relies on `rustc` for ABI checking.
+- **Formatting code in the print macros**: `print!`, `println!`, `eprint!`
+  and `eprintln!` do not run the `Display` and `Debug` implementations of their
+  arguments, so undefined behavior or a panic inside those implementations is
+  not detected unless the unstable `-Z print-formatting` flag is enabled. See
+  [Formatting in the print macros](./overrides.md#formatting-in-the-print-macros).
 - **Transmute to invalid values**: `kani::any()` always produces valid values,
   but `transmute` of invalid bit patterns is not detected unless the unstable
   `-Z valid-value-checks` flag is enabled.
@@ -84,6 +92,25 @@ dispatch targets based on vtable analysis, but **this is a known soundness
 issue**: the analysis may exclude valid targets, causing Kani to miss real
 failures (false negatives). See
 [#802](https://github.com/model-checking/kani/issues/802) for details.
+
+### Models of standard library functions
+Kani replaces a few standard library functions with its own implementations
+(models) when it compiles a harness. Verification results then hold for the
+models, so each model is an assumption that it behaves like the function it
+replaces. The models live in `library/kani_core/src/models.rs`.
+
+| Function | Model | Assumption |
+|---|---|---|
+| `core::fmt::Formatter::debug_struct_fields_finish` | `debug_struct_fields_finish` | Produces the same output as the standard library: the derive passes the struct name and field names as one string separated by spaces (`"Point x y"`), or only the name for a tuple struct (`"Pair"`), and the model formats them with the same `debug_struct` / `debug_tuple` builders. |
+| `core::fmt::Formatter::debug_c_like_enum_write_str` | `debug_c_like_enum_write_str` | Writes the same variant name: the space-separated word of `names` that starts at `start_index`. |
+
+These are the helpers that `#[derive(Debug)]` calls. The standard library
+looks up the names with `memchr`, whose word-at-a-time loop makes verifying any
+derived `Debug` orders of magnitude slower in CBMC; the models scan the same
+string byte by byte. The models rely on `derive(Debug)` passing names that
+match the number of fields (a mismatch panics, as in the standard library) and
+on names never containing spaces, which holds for Rust identifiers.
+A harness that stubs one of these helpers (`#[kani::stub]`) uses its stub, not the model.
 
 ## Reporting Soundness Issues
 

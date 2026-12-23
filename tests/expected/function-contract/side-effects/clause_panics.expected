@@ -1,0 +1,12 @@
+- Status: FAILURE\
+- Description: "contract clause panics: attempt to divide by zero"\
+clause_panics.rs:9:18 in function div::
+
+- Status: FAILURE\
+- Description: "contract clause panics: index out of bounds: the length is less than or equal to the given index"\
+clause_panics.rs:28:5 in function first
+
+Verification failed for - requires_panics_check
+Verification failed for - requires_panics_should_panic
+Verification failed for - helper_panics_check
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

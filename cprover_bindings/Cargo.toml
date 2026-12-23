@@ -3,7 +3,7 @@
 
 [package]
 name = "cprover_bindings"
-version = "0.68.0"
+version = "0.69.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -13,7 +13,6 @@ test = true
 doctest = false
 
 [dependencies]
-lazy_static = "1.5.0"
 num = "0.4.0"
 num-traits = "0.2"
 serde = {version = "1", features = ["derive"]}

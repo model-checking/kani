@@ -500,9 +500,9 @@ The following limitations apply to decreases clauses in Kani. We compare with
    cannot prove termination, simply omit the decreases clause. The loop will still be abstracted
    by the invariant, but without a termination guarantee.
 
-5. **No side-effect checking.** Kani does not verify that decreases clause expressions are
-   side-effect free. A decreases clause with side effects (e.g., mutation of variables) could lead
-   to unsound results. The user must ensure the expression is pure.
+5. **Side effects.** Kani checks that a decreases clause does not change the state of the
+   program, as for every loop contract expression (see
+   [What a loop contract expression may do](#what-a-loop-contract-expression-may-do)).
 
 6. **Strict decrease only.** CBMC checks `new_measure < old_measure` using strict integer
    comparison. There is no support for custom well-founded orderings or user-defined comparison
@@ -607,6 +607,47 @@ loop's progress that holds at every iteration boundary. A good approach:
   variable decreases "most of the time" (put it first) and which decreases "within" the first
   (put it second).
 
+## What a loop contract expression may do
+
+Kani evaluates the expressions of a loop contract in the function that contains the loop:
+
+- the invariant, before the loop, after each iteration and when the loop exits;
+- the expressions of `on_entry`, once before the loop;
+- the expressions of `prev`, before the loop and at the start of each iteration;
+- the targets of `loop_modifies` and the measure of `loop_decreases`, where the loop contract binds them before the loop.
+
+These expressions follow the same rules as the clauses of function contracts (see [What a contract clause may do](./contracts.md#what-a-contract-clause-may-do)).
+An expression may read any memory, and allocate, write and free its own memory.
+It must not write memory that existed before it without restoring it, call a foreign function, run inline assembly, deallocate memory that it did not allocate, or assume a condition with `kani::assume`.
+Kani checks this at run time, with checks of the property class `contract_clause`.
+For example, this invariant changes a counter of the program each time Kani evaluates it, and fails with `contract clause changes memory that it did not allocate`:
+
+```rust
+let c = std::cell::Cell::new(0u8);
+let mut i: u8 = 0;
+#[kani::loop_invariant(i <= 3 && { c.set(c.get().wrapping_add(1)); true })]
+while i < 3 {
+    i += 1;
+}
+```
+
+An expression must also be defined.
+A panic in it fails verification with `contract clause panics: ...`, also with `--prove-safety-only`.
+For example, `#[kani::loop_invariant(i <= 3 && on_entry(a[k]) > 0)]` fails if `k` can be out of bounds.
+
+An expression must produce its value.
+Kani rejects at compile time a `return`, a `?` or a `break` or `continue` that leaves the expression, for example a `break` in a `loop_modifies` target that would leave the enclosing loop.
+This also holds for an exit that a macro produces.
+
+An expression of `on_entry`, `prev` or `loop_decreases` must not move a value out of a variable of the program, or assign to such a variable: Kani type-checks it as the body of an `Fn` closure, so the compiler rejects it.
+A target of `loop_modifies` must not move a value out of a variable of the program either: Kani type-checks it as the body of an `FnMut` closure.
+For example, `on_entry({ core::mem::forget(d); 0 })` would remove the drop of `d` when the loop ends.
+The values that `on_entry` and `prev` save are never dropped, since the program does not have them.
+The other values that an expression creates are dropped in its evaluation, where Kani checks their destructors.
+So a target of `loop_modifies` must not borrow a temporary, such as `&Noisy` or `&v.clone()`: the temporary would not exist during the loop, and the compiler rejects the target with `temporary value dropped while borrowed` (E0716).
+Bind the value to a variable before the loop, and use a reference to the variable as the target.
+Write the expression without them, for example with `is_some_and` or `matches!`, or move the logic into a helper function that returns a `bool`.
+
 ## Limitations
 
 Loop contracts comes with the following limitations.
@@ -615,7 +656,7 @@ Loop contracts comes with the following limitations.
 2. Kani infers *loop modifies* with alias analysis. Loop modifies are those variables we assume to be arbitrary in the inductive hypothesis, and should cover all memory locations that are written to during 
    the execution of the loops. A proof will fail if the inferred loop modifies misses some targets written in the loops.
    We observed this happens when some fields of structs are modified by some other functions called in the loops.
-3. We don't check if loop contracts (invariants, decreases clauses) are side-effect free. A loop contract with a side effect could lead to an unsound proof result. Make sure that the specified loop contracts are side-effect free.
+3. Kani checks that loop contract expressions do not change the state of the program and do not panic (see [What a loop contract expression may do](#what-a-loop-contract-expression-may-do)). The check trusts the Kani library and the classification of the Rust intrinsics (see the [developer documentation](../../contract-clause-effects.md)).
 4. Decreases clauses only support integer-typed expressions. See the [decreases clause limitations](#decreases-clause-limitations-and-comparison-with-other-tools) section for a detailed comparison with other verification tools.
 5. Decreases clauses have the following known bugs (tracked in [#3168](https://github.com/model-checking/kani/issues/3168)):
    - **Measures computed before the loop.** Kani evaluates a measure at each iteration only if it reads variables of the function directly (e.g., `x`, `s.field` or `*p`). Other measures, such as arithmetic with overflow checks (e.g., `n - i`), casts, indexing, function calls, constants, or variables captured by a closure, are computed once before the loop, so the check fails even when the measure decreases, and Kani reports a warning ([#4585](https://github.com/model-checking/kani/issues/4585)).

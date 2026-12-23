@@ -17,12 +17,12 @@ use strum_macros::Display;
 use tokio::process::Command as TokioCommand;
 
 use crate::args::common::Verbosity;
-use crate::args::{OutputFormat, VerificationArgs};
+use crate::args::{OutputFormat, Timeout, VerificationArgs};
 use crate::cbmc_output_parser::{
     CheckStatus, ParserItem, Property, VerificationOutput, extract_results, process_cbmc_output,
 };
 use crate::cbmc_property_renderer::{
-    format_coverage, format_result, is_vacuous_harness_cover, kani_cbmc_output_filter,
+    format_coverage, format_result, kani_cbmc_output_filter, vacuity,
 };
 use crate::coverage::cov_results::{CoverageCheck, CoverageResults};
 use crate::coverage::cov_results::{CoverageRegion, CoverageTerm};
@@ -130,8 +130,8 @@ pub enum FailedProperties {
 pub enum ExitStatus {
     Timeout,
     OutOfMemory,
-    /// CBMC printed a result array but not the overall status that follows the complete array,
-    /// so the results may be truncated; the integer is the process exit status
+    /// CBMC printed a result array but did not finish the report.
+    /// The integer is the process exit status.
     IncompleteResults(i32),
     /// the integer is the process exit status
     Other(i32),
@@ -174,13 +174,15 @@ impl KaniSession {
     /// Verify a goto binary that's been prepared with goto-instrument
     pub fn run_cbmc(&self, file: &Path, harness: &HarnessMetadata) -> Result<VerificationResult> {
         let args: Vec<OsString> = self.cbmc_flags(file, harness)?;
+        let timeout =
+            resolve_harness_timeout(&self.args, harness, self.autoharness_harness_timeout);
 
         // TODO get cbmc path from self
         let mut cmd = TokioCommand::new("cbmc");
         cmd.args(args);
 
         let verification_results = if self.args.output_format() == crate::args::OutputFormat::Old {
-            if self.run_terminal_timeout(cmd).is_err() {
+            if self.run_terminal_timeout(cmd, timeout).is_err() {
                 VerificationResult::mock_failure()
             } else {
                 VerificationResult::mock_success()
@@ -191,7 +193,7 @@ impl KaniSession {
             // TODO: move this now that we don't use --visualize
             cmd.arg("--json-ui");
 
-            self.runtime.block_on(self.run_cbmc_piped(cmd, harness))?
+            self.runtime.block_on(self.run_cbmc_piped(cmd, harness, timeout))?
         };
 
         Ok(verification_results)
@@ -201,6 +203,7 @@ impl KaniSession {
         &self,
         mut cmd: TokioCommand,
         harness: &HarnessMetadata,
+        timeout: Option<Timeout>,
     ) -> Result<VerificationResult> {
         if self.args.common_args.verbose() {
             println!("[Kani] Running: `{}`", render_command(cmd.as_std()).to_string_lossy());
@@ -224,32 +227,41 @@ impl KaniSession {
             )
         });
 
-        let res = if let Some(timeout) = self.args.harness_timeout {
+        let res = if let Some(timeout) = timeout {
             tokio::time::timeout(timeout.into(), process_cbmc_output(&mut cbmc_process, filter))
                 .await
         } else {
             Ok(process_cbmc_output(&mut cbmc_process, filter).await)
         };
 
-        let mut result = if let Ok(output) = res {
-            // The timeout wasn't reached
-            VerificationResult::from(output?, harness.attributes.should_panic, start_time)
-        } else {
-            // An error occurs if the timeout was reached
-
-            // Kill the process
-            cbmc_process.kill().await?;
-
-            VerificationResult {
-                status: VerificationStatus::Failure,
-                failed_properties: FailedProperties::None,
-                results: Err(ExitStatus::Timeout),
-                runtime: start_time.elapsed(),
-                generated_concrete_test: false,
-                ignored_quantifiers: 0,
-                coverage_results: None,
-                warnings: Vec::new(),
-                warnings_truncated: 0,
+        let mut result = match res {
+            Ok(Ok(output)) => {
+                if let Some(error) = &output.parse_error {
+                    eprintln!("error: {error:#}");
+                }
+                VerificationResult::from(output, harness.attributes.should_panic, start_time)
+            }
+            Ok(Err(error)) => {
+                if let Err(cleanup_error) = cbmc_process.kill().await {
+                    return Err(error.context(format!(
+                        "Failed to stop CBMC after an output error: {cleanup_error}"
+                    )));
+                }
+                return Err(error);
+            }
+            Err(_) => {
+                cbmc_process.kill().await?;
+                VerificationResult {
+                    status: VerificationStatus::Failure,
+                    failed_properties: FailedProperties::None,
+                    results: Err(ExitStatus::Timeout),
+                    runtime: start_time.elapsed(),
+                    generated_concrete_test: false,
+                    ignored_quantifiers: 0,
+                    coverage_results: None,
+                    warnings: Vec::new(),
+                    warnings_truncated: 0,
+                }
             }
         };
         (result.warnings, result.warnings_truncated) =
@@ -270,7 +282,9 @@ impl KaniSession {
             args.push(object_bits.to_string().into());
         }
 
-        if let Some(unwind_value) = resolve_unwind_value(&self.args, harness_metadata) {
+        if let Some(unwind_value) =
+            resolve_unwind_value(&self.args, harness_metadata, self.autoharness_default_unwind)
+        {
             args.push("--unwind".into());
             args.push(unwind_value.to_string().into());
         }
@@ -381,15 +395,95 @@ impl KaniSession {
     ) -> Result<()> {
         let solver = self.resolved_solver(harness_solver);
 
-        // Check if the specified binary exists in path
-        if let CbmcSolver::Binary(solver_binary) = solver
-            && which::which(solver_binary).is_err()
+        if let Some(program) =
+            missing_solver_program(solver, &self.args.cbmc_args, |p| which::which(p).is_ok())
         {
-            bail!("the specified solver \"{solver_binary}\" was not found in path")
+            bail!("the specified solver \"{program}\" was not found in path")
         }
         args.extend(solver_flags(solver));
         Ok(())
     }
+}
+
+/// The program that CBMC would start for `solver` and `cbmc_args`, if `found` says it is missing.
+/// CBMC runs SMT solvers and external SAT solvers as separate programs, found in PATH; when one is
+/// missing, CBMC reports every property as an error and gives no reason. The program is the one
+/// CBMC actually runs, so a solver flag or `--external-smt2-solver` in `cbmc_args` takes the place
+/// of `solver` as CBMC would let it.
+fn missing_solver_program(
+    solver: &CbmcSolver,
+    cbmc_args: &[OsString],
+    found: impl Fn(&str) -> bool,
+) -> Option<String> {
+    effective_solver(cbmc_args, solver)?.program.filter(|program| !found(program))
+}
+
+/// CBMC's SMT backends, highest priority first, with the program CBMC starts for each. CBMC picks
+/// the first one present, whatever the argument order: `--cvc5 --z3` and `--z3 --cvc5` both run
+/// CVC 5.
+const SMT_SOLVER_PRIORITY: [(&str, &str, &str); 7] = [
+    ("--bitwuzla", "bitwuzla", "bitwuzla"),
+    ("--boolector", "boolector", "boolector"),
+    ("--cprover-smt2", "cprover-smt2", "smt2_solver"),
+    ("--mathsat", "mathsat", "mathsat"),
+    ("--cvc5", "cvc5", "cvc5"),
+    ("--yices", "yices", "yices"),
+    ("--z3", "z3", "z3"),
+];
+
+/// The solver CBMC runs for a harness.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EffectiveSolver {
+    /// The name `--export-json` reports: the program CBMC starts, or the name of a solver built
+    /// into CBMC.
+    pub name: String,
+    /// The program CBMC starts and looks up in PATH, or `None` for a SAT solver built into CBMC.
+    pub program: Option<String>,
+}
+
+/// The solver CBMC runs for Kani's own solver flags followed by `--cbmc-args`, or `None` when
+/// CBMC chooses for itself (bare `--smt2`). CBMC uses the first occurrence of a repeated
+/// `--sat-solver`, `--external-sat-solver`, `--external-smt2-solver` or `--unwind`, so a
+/// `--cbmc-args --sat-solver` does not replace the one Kani passes. A named SMT solver flag keeps
+/// its dialect while `--external-smt2-solver` swaps in another executable, which is what runs.
+/// CBMC rejects an SMT flag together with `--external-sat-solver`, or a named one with
+/// `--incremental-smt2-solver`; the harness then does not complete, so the result is best effort.
+pub(crate) fn effective_solver(
+    cbmc_args: &[OsString],
+    base: &CbmcSolver,
+) -> Option<EffectiveSolver> {
+    let argv: Vec<OsString> =
+        solver_flags(base).into_iter().chain(cbmc_args.iter().cloned()).collect();
+    let argv: Vec<Option<&str>> = argv.iter().map(|arg| arg.to_str()).collect();
+    let has = |flag: &str| argv.contains(&Some(flag));
+    let value = |flag: &str| {
+        let position = argv.iter().position(|arg| *arg == Some(flag))?;
+        argv.get(position + 1).copied().flatten().map(str::to_string)
+    };
+    let program = |name: String| EffectiveSolver { program: Some(name.clone()), name };
+
+    if let Some((_, name, executable)) = SMT_SOLVER_PRIORITY.iter().find(|(flag, ..)| has(flag)) {
+        return Some(match value("--external-smt2-solver") {
+            Some(executable) => program(executable),
+            None => {
+                EffectiveSolver { name: name.to_string(), program: Some(executable.to_string()) }
+            }
+        });
+    }
+    if let Some(executable) =
+        value("--incremental-smt2-solver").or_else(|| value("--external-smt2-solver"))
+    {
+        return Some(program(executable));
+    }
+    if has("--smt2") {
+        return None;
+    }
+    if let Some(executable) = value("--external-sat-solver") {
+        return Some(program(executable));
+    }
+    // No solver flag at all is CBMC's own default.
+    let name = value("--sat-solver").unwrap_or_else(|| "minisat".to_string());
+    Some(EffectiveSolver { name, program: None })
 }
 
 /// The CBMC flags that select `solver`.
@@ -465,12 +559,14 @@ fn cbmc_reported_out_of_memory(items: &[ParserItem]) -> bool {
     })
 }
 
-/// Whether CBMC reported its overall status (`cProverStatus`). When CBMC prints a result array,
-/// it prints its overall status only after the complete array (`output_overall_result` in
-/// `goto-checker/report_util.cpp`), so a result array without it may be truncated, whatever
-/// stopped CBMC.
+/// Checks for `cProverStatus` after the `result` array.
+/// CBMC writes this entry after the complete array (see `output_overall_result`
+/// in `goto-checker/report_util.cpp`).
 fn cbmc_reported_prover_status(items: &[ParserItem]) -> bool {
-    items.iter().any(|item| matches!(item, ParserItem::ProverStatus { .. }))
+    items
+        .iter()
+        .skip_while(|item| !matches!(item, ParserItem::Result { .. }))
+        .any(|item| matches!(item, ParserItem::ProverStatus { .. }))
 }
 
 impl VerificationResult {
@@ -484,8 +580,9 @@ impl VerificationResult {
     ///      (Do not mistake lack of results for success: report it as failure.)
     ///
     /// Results are only used if CBMC finished reporting them: it must have printed its overall
-    /// status after the result array (see `cbmc_reported_prover_status`), must not have run out
-    /// of memory, and its exit status must agree (see `cbmc_completed_results`).
+    /// status after the result array (see `cbmc_reported_prover_status`) and closed the root
+    /// array. It must not have run out of memory, and its exit status must agree (see
+    /// `cbmc_completed_results`).
     pub(crate) fn from(
         output: VerificationOutput,
         should_panic: bool,
@@ -493,18 +590,22 @@ impl VerificationResult {
     ) -> VerificationResult {
         let runtime = start_time.elapsed();
         let ignored_quantifiers = count_ignored_quantifiers(&output.processed_items);
+        let malformed_report = output.parse_error.is_some();
+        let finished_reporting = !malformed_report
+            && output.complete
+            && cbmc_reported_prover_status(&output.processed_items);
         let (remaining_items, results) = extract_results(output.processed_items);
         let reported_results = results.is_some();
 
         if let Some(results) = results
-            && cbmc_reported_prover_status(&remaining_items)
+            && finished_reporting
             && !cbmc_reported_out_of_memory(&remaining_items)
             && cbmc_completed_results(output.process_status, &results)
         {
             let (mut status, mut failed_properties) =
                 verification_outcome_from_properties(&results, should_panic);
             // `format_result` prints the explanation.
-            if results.iter().any(is_vacuous_harness_cover) {
+            if results.iter().any(|prop| vacuity(prop).is_some()) {
                 status = VerificationStatus::Failure;
                 failed_properties = FailedProperties::Other;
             }
@@ -534,7 +635,7 @@ impl VerificationResult {
             let exit_status =
                 if output.process_status == 137 || cbmc_reported_out_of_memory(&remaining_items) {
                     ExitStatus::OutOfMemory
-                } else if reported_results && !cbmc_reported_prover_status(&remaining_items) {
+                } else if !malformed_report && reported_results && !finished_reporting {
                     ExitStatus::IncompleteResults(output.process_status)
                 } else {
                     ExitStatus::Other(output.process_status)
@@ -655,7 +756,7 @@ impl VerificationResult {
                         format!(
                             "CBMC did not finish reporting its results (exit status {exit_status})"
                         ),
-                        "CBMC's output ended before its overall verification status, so the \
+                        "CBMC's output did not contain a complete verification report, so the \
                     results it reported may be incomplete and were not used.\n",
                     ),
                     ExitStatus::Other(exit_status) => {
@@ -711,10 +812,10 @@ fn determine_failed_properties(properties: &[Property]) -> FailedProperties {
     if failed_properties.is_empty() {
         FailedProperties::None
     } else {
-        // Check if all failed properties correspond to the `assertion` class.
-        // Note: Panics caused by `panic!` and `assert!` fall into this class.
+        // Check if all failed properties are panics. Kani's own checks (`kani::assert` and
+        // contract conditions, class `assertion`) are not.
         let all_failed_checks_are_panics =
-            failed_properties.iter().all(|prop| prop.property_class() == "assertion");
+            failed_properties.iter().all(|prop| prop.property_class() == "panic");
         if all_failed_checks_are_panics {
             FailedProperties::PanicsOnly
         } else {
@@ -786,17 +887,38 @@ fn coverage_results_from_properties(properties: &[Property]) -> Option<CoverageR
     Some(CoverageResults::new(coverage_results))
 }
 /// Solve Unwind Value from conflicting inputs of unwind values. (--default-unwind, annotation-unwind, --unwind)
+///
+/// The precedence is `--unwind` > `#[kani::unwind]` > `--default-unwind` > the autoharness
+/// default. The autoharness default (`autoharness_default_unwind`, `None` outside autoharness)
+/// only applies to automatically generated harnesses: manual harnesses verified in the same
+/// `autoharness` run must resolve exactly as they would under plain `kani`/`cargo kani` (#5103).
 pub fn resolve_unwind_value(
     args: &VerificationArgs,
     harness_metadata: &HarnessMetadata,
+    autoharness_default_unwind: Option<u32>,
 ) -> Option<u32> {
     // Check for which flag is being passed and prioritize extracting unwind from the
     // respective flag/annotation.
-    args.unwind.or(harness_metadata.attributes.unwind_value).or(args.default_unwind)
+    args.unwind
+        .or(harness_metadata.attributes.unwind_value)
+        .or(args.default_unwind)
+        .or(autoharness_default_unwind.filter(|_| harness_metadata.is_automatically_generated))
+}
+
+/// Resolve the timeout for verifying a harness: `--harness-timeout` if passed, otherwise the
+/// autoharness default (`autoharness_harness_timeout`, `None` outside autoharness), which, like
+/// the autoharness unwinding default, only applies to automatically generated harnesses.
+pub fn resolve_harness_timeout(
+    args: &VerificationArgs,
+    harness_metadata: &HarnessMetadata,
+    autoharness_harness_timeout: Option<Timeout>,
+) -> Option<Timeout> {
+    args.harness_timeout
+        .or(autoharness_harness_timeout.filter(|_| harness_metadata.is_automatically_generated))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::args;
     use crate::cbmc_output_parser::{PropertyId, SourceLocation};
     use crate::metadata::tests::mock_proof_harness;
@@ -832,15 +954,23 @@ mod tests {
         ));
         assert!(matches!(
             determine_failed_properties(&[
-                property("assertion", 1, CheckStatus::Failure),
+                property("panic", 1, CheckStatus::Failure),
                 property("assertion", 2, CheckStatus::Success),
             ]),
             FailedProperties::PanicsOnly
         ));
         assert!(matches!(
             determine_failed_properties(&[
-                property("assertion", 1, CheckStatus::Failure),
+                property("panic", 1, CheckStatus::Failure),
                 property("overflow", 2, CheckStatus::Failure),
+            ]),
+            FailedProperties::Other
+        ));
+        // A failed `kani::assert` or contract condition is not a panic.
+        assert!(matches!(
+            determine_failed_properties(&[
+                property("panic", 1, CheckStatus::Failure),
+                property("assertion", 2, CheckStatus::Failure),
             ]),
             FailedProperties::Other
         ));
@@ -850,7 +980,7 @@ mod tests {
         ));
         assert!(matches!(
             determine_failed_properties(&[
-                property("assertion", 1, CheckStatus::Failure),
+                property("panic", 1, CheckStatus::Failure),
                 property("cover", 2, CheckStatus::Error),
             ]),
             FailedProperties::Error
@@ -860,8 +990,8 @@ mod tests {
     #[test]
     fn verification_outcome_from_properties_truth_table() {
         let none = [property("assertion", 1, CheckStatus::Success)];
-        let panics_only = [property("assertion", 1, CheckStatus::Failure)];
-        let other = [property("overflow", 1, CheckStatus::Failure)];
+        let panics_only = [property("panic", 1, CheckStatus::Failure)];
+        let other = [property("assertion", 1, CheckStatus::Failure)];
         let error = [property("cover", 1, CheckStatus::Error)];
 
         assert!(matches!(
@@ -902,6 +1032,8 @@ mod tests {
     #[test]
     fn verification_result_from_ignored_quantifiers_overrides_without_error_status_property() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Message {
@@ -921,6 +1053,8 @@ mod tests {
     #[test]
     fn verification_result_from_without_ignored_quantifiers_does_not_override() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 0,
             processed_items: vec![
                 ParserItem::Result { result: vec![property("assertion", 1, CheckStatus::Success)] },
@@ -936,6 +1070,8 @@ mod tests {
     #[test]
     fn verification_result_from_no_results_reports_out_of_memory_for_process_status_137() {
         let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
             process_status: 137,
             processed_items: vec![ParserItem::Message {
                 message_text: "Killed".to_string(),
@@ -950,7 +1086,12 @@ mod tests {
 
     #[test]
     fn verification_result_from_no_results_reports_other_for_non_137_process_status() {
-        let output = VerificationOutput { process_status: 6, processed_items: vec![] };
+        let output = VerificationOutput {
+            complete: true,
+            parse_error: None,
+            process_status: 6,
+            processed_items: vec![],
+        };
         let vr = VerificationResult::from(output, false, Instant::now());
         assert!(matches!(vr.status, VerificationStatus::Failure));
         assert!(matches!(vr.failed_properties, FailedProperties::Other));
@@ -1050,7 +1191,8 @@ mod tests {
                     "printf '  {{\\n    \"messageText\": \"warning {i}\",\\n    \"messageType\": \"WARNING\"\\n  }},\\n'; "
                 ));
             }
-            script.push_str("exec sleep 100");
+            // Deliver a result prefix and leave stdout open while the parser awaits more.
+            script.push_str("printf '  {\\n    \"result\": [\\n      {\\n'; exec sleep 100");
 
             let mut child = TokioCommand::new("sh")
                 .arg("-c")
@@ -1077,8 +1219,10 @@ mod tests {
             )
             .await;
             assert_eq!(all_seen.ok(), Some(true), "the fake process must emit every warning and stay blocked");
+            assert!(tokio::time::timeout(Duration::from_millis(20), parse.as_mut()).await.is_err());
             drop(parse);
             child.kill().await.unwrap();
+            assert!(!child.wait().await.unwrap().success());
 
             let (warnings, truncated) =
                 std::mem::take(&mut *captured.lock().unwrap()).into_parts();
@@ -1086,6 +1230,76 @@ mod tests {
             assert_eq!(truncated, 5);
             assert_eq!(warnings[0].message, "warning 0");
         });
+    }
+
+    #[test]
+    fn effective_solver_program_per_solver() {
+        let program = |solver: CbmcSolver| effective_solver(&[], &solver).and_then(|s| s.program);
+        assert_eq!(program(CbmcSolver::Bitwuzla).as_deref(), Some("bitwuzla"));
+        assert_eq!(program(CbmcSolver::Cvc5).as_deref(), Some("cvc5"));
+        assert_eq!(program(CbmcSolver::Kissat).as_deref(), Some("kissat"));
+        assert_eq!(program(CbmcSolver::Z3).as_deref(), Some("z3"));
+        assert_eq!(
+            program(CbmcSolver::Binary("my-solver".to_string())).as_deref(),
+            Some("my-solver")
+        );
+        assert_eq!(program(CbmcSolver::Cadical), None);
+        assert_eq!(program(CbmcSolver::Minisat), None);
+    }
+
+    #[test]
+    fn missing_solver_program_reported() {
+        let none: [OsString; 0] = [];
+        let missing = |solver: &CbmcSolver, args: &[OsString]| {
+            missing_solver_program(solver, args, |_| false)
+        };
+        let some = |program: &str| Some(program.to_string());
+        assert_eq!(missing(&CbmcSolver::Z3, &none), some("z3"));
+        assert_eq!(missing(&CbmcSolver::Cvc5, &none), some("cvc5"));
+        assert_eq!(missing(&CbmcSolver::Bitwuzla, &none), some("bitwuzla"));
+        assert_eq!(missing(&CbmcSolver::Kissat, &none), some("kissat"));
+        assert_eq!(missing(&CbmcSolver::Cadical, &none), None);
+        assert_eq!(missing(&CbmcSolver::Minisat, &none), None);
+        // A program found in PATH is not reported.
+        assert_eq!(missing_solver_program(&CbmcSolver::Z3, &none, |p| p == "z3"), None);
+    }
+
+    /// The check looks for the program CBMC runs once `--cbmc-args` are added, not for the solver
+    /// Kani passes.
+    #[test]
+    fn missing_solver_program_follows_cbmc_args() {
+        let args = |flags: &[&str]| flags.iter().map(OsString::from).collect::<Vec<_>>();
+        // CBMC prefers Bitwuzla over Z3 whatever the order, so only Bitwuzla has to be in PATH.
+        let bitwuzla = args(&["--bitwuzla"]);
+        assert_eq!(missing_solver_program(&CbmcSolver::Z3, &bitwuzla, |p| p == "bitwuzla"), None);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &bitwuzla, |p| p == "z3"),
+            Some("bitwuzla".to_string())
+        );
+        // `--external-smt2-solver` names the program CBMC runs instead of the named SMT solver.
+        let custom = args(&["--external-smt2-solver", "/opt/z3/bin/z3"]);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &custom, |p| p == "/opt/z3/bin/z3"),
+            None
+        );
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Z3, &custom, |p| p == "z3"),
+            Some("/opt/z3/bin/z3".to_string())
+        );
+        // A SAT solver built into CBMC needs no program.
+        let cadical = args(&["--sat-solver", "cadical"]);
+        assert_eq!(missing_solver_program(&CbmcSolver::Minisat, &cadical, |_| false), None);
+        // `--cprover-smt2` runs CBMC's `smt2_solver` program.
+        let cprover = args(&["--cprover-smt2"]);
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Cadical, &cprover, |_| false),
+            Some("smt2_solver".to_string())
+        );
+        // A bare `--smt2` lets CBMC choose, so there is nothing to check.
+        assert_eq!(
+            missing_solver_program(&CbmcSolver::Cadical, &args(&["--smt2"]), |_| false),
+            None
+        );
     }
 
     #[test]
@@ -1135,11 +1349,60 @@ mod tests {
             let item = format!(r#"{{ "cProverStatus": "{status}" }}"#);
             processed_items.push(serde_json::from_str(&item).unwrap());
         }
-        VerificationOutput { process_status, processed_items }
+        VerificationOutput { complete: true, parse_error: None, process_status, processed_items }
     }
 
     fn verify(output: VerificationOutput) -> VerificationResult {
         VerificationResult::from(output, false, Instant::now())
+    }
+
+    pub(crate) fn fixture_verification(
+        mut output: VerificationOutput,
+        format: &OutputFormat,
+    ) -> VerificationResult {
+        let (filter, captured) = warning_capturing_filter(true, |item| {
+            kani_cbmc_output_filter(item, false, true, format, None)
+        });
+        output.processed_items = output.processed_items.into_iter().filter_map(filter).collect();
+        let mut result = verify(output);
+        (result.warnings, result.warnings_truncated) =
+            std::mem::take(&mut *captured.lock().unwrap()).into_parts();
+        result.runtime = Duration::ZERO;
+        result
+    }
+
+    #[test]
+    fn streamed_fixture_preserves_regular_and_terse_reports() {
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let bytes = json_ui_fixture(1, 1);
+        for format in [OutputFormat::Regular, OutputFormat::Terse] {
+            let [buffered, streamed] =
+                compare_fixture(&bytes, 10).map(|output| fixture_verification(output, &format));
+            assert_eq!(streamed.status, VerificationStatus::Failure);
+            assert_eq!(streamed.results.as_ref().unwrap(), buffered.results.as_ref().unwrap());
+            let rendered = streamed.render(&format, false);
+            assert_eq!(rendered, buffered.render(&format, false));
+            assert_eq!(rendered.contains("Check 1:"), matches!(format, OutputFormat::Regular));
+            assert!(rendered.contains("1 of 2 cover properties satisfied"));
+            assert!(rendered.contains("Failed Checks: failed check"));
+        }
+    }
+
+    #[test]
+    fn streamed_cover_without_failed_checks_accepts_cbmc_exit_10() {
+        use crate::cbmc_output_parser::json_ui_fixtures::{compare_fixture, json_ui_fixture};
+
+        let mut events: serde_json::Value = serde_json::from_str(&json_ui_fixture(1, 1)).unwrap();
+        events[2]["result"].as_array_mut().unwrap().remove(1);
+        let bytes = format!("{}\n", serde_json::to_string_pretty(&events).unwrap());
+        for output in compare_fixture(&bytes, 10) {
+            let result = fixture_verification(output, &OutputFormat::Regular);
+            assert_eq!(result.status, VerificationStatus::Success);
+            let properties = result.results.unwrap();
+            assert_eq!(properties[1].status, CheckStatus::Satisfied);
+            assert_eq!(properties[2].status, CheckStatus::Unsatisfiable);
+        }
     }
 
     /// CBMC's exit status for complete results must not change the verdict the properties give.
@@ -1229,6 +1492,7 @@ mod tests {
             resolve_unwind_value(
                 &args::StandaloneArgs::try_parse_from(args).unwrap().verify_opts,
                 harness,
+                None,
             )
         }
 
@@ -1243,5 +1507,92 @@ mod tests {
         assert_eq!(resolve(&args_only_default, &harness_some), Some(3));
         assert_eq!(resolve(&args_only_harness, &harness_some), Some(1));
         assert_eq!(resolve(&args_both, &harness_some), Some(1));
+    }
+
+    fn verify_opts(args: &[&str]) -> VerificationArgs {
+        args::StandaloneArgs::try_parse_from(args).unwrap().verify_opts
+    }
+
+    fn automatic_harness(name: &str) -> HarnessMetadata {
+        let mut harness = mock_proof_harness(name, None, None, None);
+        harness.is_automatically_generated = true;
+        harness
+    }
+
+    /// The autoharness unwinding default only reaches automatically generated harnesses, c.f.
+    /// https://github.com/model-checking/kani/issues/5103.
+    #[test]
+    fn autoharness_default_unwind_is_scoped_to_automatic_harnesses() {
+        const AUTO: Option<u32> = Some(20);
+        let args_empty = ["kani", "x.rs"];
+        let args_only_default = ["kani", "x.rs", "--default-unwind", "2"];
+        let args_only_harness = ["kani", "x.rs", "--unwind", "1", "--harness", "check_one"];
+
+        let manual_none = mock_proof_harness("check_one", None, None, None);
+        let manual_some = mock_proof_harness("check_one", Some(3), None, None);
+        let automatic = automatic_harness("check_one");
+
+        // A manual harness without `#[kani::unwind]` keeps CBMC's default (no `--unwind`), as
+        // under plain `kani`; an automatic harness gets the autoharness default.
+        assert_eq!(resolve_unwind_value(&verify_opts(&args_empty), &manual_none, AUTO), None);
+        assert_eq!(resolve_unwind_value(&verify_opts(&args_empty), &automatic, AUTO), Some(20));
+
+        // A manual harness's `#[kani::unwind]` attribute still applies.
+        assert_eq!(resolve_unwind_value(&verify_opts(&args_empty), &manual_some, AUTO), Some(3));
+
+        // An explicit `--default-unwind` / `--unwind` still applies to every harness and beats
+        // the autoharness default.
+        for harness in [&manual_none, &automatic] {
+            assert_eq!(
+                resolve_unwind_value(&verify_opts(&args_only_default), harness, AUTO),
+                Some(2)
+            );
+            assert_eq!(
+                resolve_unwind_value(&verify_opts(&args_only_harness), harness, AUTO),
+                Some(1)
+            );
+        }
+        // `--unwind` still beats the attribute, and the attribute still beats `--default-unwind`.
+        assert_eq!(
+            resolve_unwind_value(&verify_opts(&args_only_harness), &manual_some, AUTO),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_unwind_value(&verify_opts(&args_only_default), &manual_some, AUTO),
+            Some(3)
+        );
+
+        // Outside autoharness there is no autoharness default, whatever the harness.
+        assert_eq!(resolve_unwind_value(&verify_opts(&args_empty), &automatic, None), None);
+    }
+
+    /// Like the unwinding default, the autoharness timeout only reaches automatically generated
+    /// harnesses, while an explicit `--harness-timeout` applies to every harness.
+    #[test]
+    fn autoharness_timeout_is_scoped_to_automatic_harnesses() {
+        let auto_timeout: Option<Timeout> = Some("60s".parse().unwrap());
+        let args_empty = ["kani", "x.rs"];
+        let args_timeout = ["kani", "x.rs", "-Z", "unstable-options", "--harness-timeout", "5m"];
+        let explicit: Option<Timeout> = Some("5m".parse().unwrap());
+
+        let manual = mock_proof_harness("check_one", None, None, None);
+        let automatic = automatic_harness("check_one");
+
+        assert_eq!(resolve_harness_timeout(&verify_opts(&args_empty), &manual, auto_timeout), None);
+        assert_eq!(
+            resolve_harness_timeout(&verify_opts(&args_empty), &automatic, auto_timeout),
+            auto_timeout
+        );
+        for harness in [&manual, &automatic] {
+            assert_eq!(
+                resolve_harness_timeout(&verify_opts(&args_timeout), harness, auto_timeout),
+                explicit
+            );
+            assert_eq!(
+                resolve_harness_timeout(&verify_opts(&args_timeout), harness, None),
+                explicit
+            );
+        }
+        assert_eq!(resolve_harness_timeout(&verify_opts(&args_empty), &automatic, None), None);
     }
 }

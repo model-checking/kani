@@ -1,0 +1,6 @@
+- Status: FAILURE\
+- Description: "contract clause panics: index out of bounds: the length is less than or equal to the given index"
+
+Verification failed for - first
+Verification failed for - second
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

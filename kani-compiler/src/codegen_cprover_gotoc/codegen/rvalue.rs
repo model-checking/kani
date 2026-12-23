@@ -4,7 +4,7 @@
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::codegen::place::ProjectedPlace;
 use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type_stable;
-use crate::codegen_cprover_gotoc::utils::{dynamic_fat_ptr, slice_fat_ptr};
+use crate::codegen_cprover_gotoc::utils::{cast_bool_for_ordering, dynamic_fat_ptr, slice_fat_ptr};
 use crate::codegen_cprover_gotoc::{GotocCtx, VtableCtx};
 use crate::kani_middle::abi::LayoutOf;
 use crate::kani_middle::coercion::{
@@ -479,10 +479,13 @@ impl GotocCtx<'_, '_> {
         let value_expr = self.codegen_operand_stable(value);
         let distance_expr = self.codegen_operand_stable(distance);
         let value_width = value_expr.typ().sizeof_in_bits(&self.symbol_table);
-        let value_width_expr = Expr::int_constant(value_width, distance_expr.typ().clone());
+        // Compare as unsigned: a width of 128 does not fit in an `i8` distance. Negative
+        // distances are ruled out by the check below, which runs first.
+        let unsigned_typ = distance_expr.typ().to_unsigned().unwrap();
+        let value_width_expr = Expr::int_constant(value_width, unsigned_typ.clone());
 
         let excessive_distance_check = self.codegen_assert_assume(
-            distance_expr.clone().lt(value_width_expr),
+            distance_expr.clone().cast_to(unsigned_typ).lt(value_width_expr),
             PropertyClass::ArithmeticOverflow,
             "attempt to shift by excessive shift distance",
             loc,
@@ -677,15 +680,19 @@ impl GotocCtx<'_, '_> {
             AggregateKind::Adt(..) | AggregateKind::Closure(..) | AggregateKind::Tuple => {
                 let typ = self.codegen_ty_stable(res_ty);
                 let layout = self.layout_of_stable(res_ty);
-                Expr::struct_expr_from_values(
-                    typ,
+                // `index_by_increasing_offset` reports one pseudo-field for a primitive layout.
+                // A struct with no fields can still have one (the `x87_f80_raw` lang item is an
+                // x87 float), and then there are no operands: its type is only padding.
+                let values = if operands.is_empty() {
+                    vec![]
+                } else {
                     layout
                         .fields
                         .index_by_increasing_offset()
                         .map(|idx| self.codegen_operand_stable(&operands[idx]))
-                        .collect(),
-                    &self.symbol_table,
-                )
+                        .collect()
+                };
+                Expr::struct_expr_from_values(typ, values, &self.symbol_table)
             }
             AggregateKind::RawPtr(pointee_ty, _) => {
                 // We expect two operands: "data" and "meta"
@@ -1351,7 +1358,17 @@ impl GotocCtx<'_, '_> {
                     let instance = Instance::resolve(def, &args).unwrap();
                     // We need to handle this case in a special way because `codegen_operand_stable` compiles FnDefs to dummy structs.
                     // (cf. the function documentation)
-                    self.codegen_func_expr(instance, loc).address_of()
+                    if instance.is_foreign_item() {
+                        let fn_ptr = self.codegen_foreign_fn_pointer(instance, loc);
+                        // A foreign function returning `()` or `!` is declared as returning
+                        // `void` (see `codegen_ffi_ret_type`), while the Rust function pointer
+                        // type returns `struct Unit` (or `struct Never`). Calls through the
+                        // pointer do not use such a result, so CBMC accepts the function as a
+                        // target of the cast pointer.
+                        fn_ptr.cast_to(self.codegen_ty_stable(t))
+                    } else {
+                        self.codegen_func_expr(instance, loc).address_of()
+                    }
                 }
                 _ => unreachable!(),
             },
@@ -1588,7 +1605,7 @@ impl GotocCtx<'_, '_> {
         assert!(!vtable_layout.is_unsized(), "Can't create a vtable for an unsized type");
         let vt_size = Expr::int_constant(vtable_layout.size.bytes(), Type::size_t())
             .with_size_of_annotation(self.codegen_ty_stable(operand_type));
-        let vt_align = Expr::int_constant(vtable_layout.align.abi.bytes(), Type::size_t());
+        let vt_align = Expr::int_constant(vtable_layout.align.bytes(), Type::size_t());
 
         (vt_size, vt_align)
     }
@@ -1656,7 +1673,7 @@ impl GotocCtx<'_, '_> {
                     let trait_ref =
                         rustc_internal::internal(ctx.tcx, principal.with_self_ty(src_mir_type));
                     let trait_ref = ctx.tcx.instantiate_bound_regions_with_erased(trait_ref);
-                    ctx.tcx.vtable_entries(trait_ref)
+                    ctx.tcx.vtable_entries(trait_ref).unwrap_or_else(|guar| guar.raise_fatal())
                 } else {
                     TyCtxt::COMMON_VTABLE_ENTRIES
                 };
@@ -1829,6 +1846,12 @@ impl GotocCtx<'_, '_> {
         res_ty: Ty,
         is_float: bool,
     ) -> Expr {
+        let (left, right) = if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            (cast_bool_for_ordering(left), cast_bool_for_ordering(right))
+        } else {
+            (left, right)
+        };
+
         match op {
             BinOp::Eq => {
                 if is_float {

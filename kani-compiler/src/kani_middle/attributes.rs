@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use kani_metadata::{CbmcSolver, HarnessAttributes, HarnessKind, Stub};
 use quote::ToTokens;
-use rustc_ast::{LitKind, MetaItem, MetaItemKind};
-use rustc_attr_ir::{AttrArgs, Attribute};
+use rustc_ast::{LitKind, MetaItem, MetaItemInner, MetaItemKind};
+use rustc_attr_ir::{AttrArgs, AttrItem, Attribute};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_errors::ErrorGuaranteed;
 use rustc_hir::{
@@ -30,6 +30,71 @@ use syn::{Expr, ExprLit, Lit, PathSegment, TypePath};
 
 use super::resolve::{FnResolution, ResolveError, resolve_fn_path, resolve_item};
 use tracing::{debug, trace};
+
+/// All attributes of `def_id` whose path is `path`, e.g. `kanitool::disable_checks`.
+///
+/// This replaces `TyCtxt::get_attrs_by_path`, which rustc removed in rust-lang/rust#164744.
+/// `rustc_attr_ir::find_attr!` only matches parsed built-in attributes, and Kani's `kanitool::*`
+/// tool attributes stay unparsed, so filter `get_all_attrs` by path, as rustc's own callers now do.
+pub fn attrs_by_path<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    path: &[Symbol],
+) -> impl Iterator<Item = &'tcx Attribute> {
+    #[allow(deprecated)]
+    let attrs = tcx.get_all_attrs(def_id);
+    attrs.iter().filter(move |attr| attr_path_matches(attr, path))
+}
+
+/// Whether `attr` is a tool (or derive helper) attribute whose path is `path`. rustc removed
+/// `Attribute::path_matches` (nightly-2026-11-17); this is the same test it used to perform.
+fn attr_path_matches(attr: &Attribute, path: &[Symbol]) -> bool {
+    match attr {
+        Attribute::Tool { item, .. } | Attribute::DeriveHelper(item) => {
+            item.path.segments.iter().eq(path)
+        }
+        _ => false,
+    }
+}
+
+/// The string value of a `path = "value"` attribute, e.g. `#[kanitool::fn_marker = "..."]`.
+/// rustc removed `Attribute::value_str` (nightly-2026-11-17); `value_lit` gives the literal.
+pub fn attr_value_str(attr: &Attribute) -> Option<Symbol> {
+    attr.value_lit().and_then(|lit| lit.kind.str())
+}
+
+/// The item of a `kanitool::*` attribute. rustc does not parse tool attributes, so they are
+/// always `Attribute::Tool`.
+fn normal_item(attr: &Attribute) -> &AttrItem {
+    match attr {
+        Attribute::Tool { item, .. } => item,
+        Attribute::Parsed(_) | Attribute::DeriveHelper(_) => {
+            unreachable!("Kani attributes are unparsed tool attributes: {attr:?}")
+        }
+    }
+}
+
+/// The meta items of a `kanitool::*` attribute delimited with parentheses, e.g. `a, b = "c"` in
+/// `#[kanitool::key(a, b = "c")]`. rustc removed `meta_item_list` for tool attributes in
+/// rust-lang/rust#165201, so read them from the delimited arguments, as it used to.
+pub fn attr_meta_item_list(attr: &Attribute) -> Option<Vec<MetaItemInner>> {
+    match &normal_item(attr).args {
+        AttrArgs::Delimited(args) => {
+            MetaItemKind::list_from_tokens(&args.tokens).map(|items| items.into_iter().collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a `kanitool::*` attribute has no arguments, e.g. `#[kanitool::proof]`.
+pub fn attr_is_word(attr: &Attribute) -> bool {
+    matches!(normal_item(attr).args, AttrArgs::Empty)
+}
+
+/// The span of a `kanitool::*` attribute (rustc removed `Attribute::span` in rust-lang/rust#164744).
+pub fn attr_span(attr: &Attribute) -> Span {
+    normal_item(attr).span
+}
 
 #[derive(Debug, Clone, Copy, AsRefStr, EnumString, PartialEq, Eq, PartialOrd, Ord)]
 #[strum(serialize_all = "snake_case")]
@@ -62,9 +127,6 @@ enum KaniAttributeKind {
     /// name of the function which was generated as the sound stub from the
     /// contract of this function.
     ReplacedWith,
-    /// Attribute on a function with a contract that identifies the code
-    /// implementing the recursive check for the harness.
-    RecursionCheck,
     /// Attribute on a function that was auto-generated from expanding a
     /// function contract.
     IsContractGenerated,
@@ -74,12 +136,9 @@ enum KaniAttributeKind {
     /// expanded with additional pointer arguments that are not used in the function
     /// but referenced by the `modifies` annotation.
     ModifiesWrapper,
-    /// Attribute used to mark contracts for functions with recursion.
-    /// We use this attribute to properly instantiate `kani::any_modifies` in
-    /// cases when recursion is present given our contracts instrumentation.
+    /// Deprecated attribute that used to mark contracts for functions with recursion. Kani now
+    /// detects recursion, so the attribute has no effect, and Kani warns when it is used.
     Recursion,
-    /// Attribute used to mark the static variable used for tracking recursion check.
-    RecursionTracker,
     /// Generic marker that can be used to mark functions so this list doesn't have to keep growing.
     /// This takes a key which is the marker.
     FnMarker,
@@ -104,9 +163,7 @@ impl KaniAttributeKind {
             | KaniAttributeKind::StubSet
             | KaniAttributeKind::FnMarker
             | KaniAttributeKind::Recursion
-            | KaniAttributeKind::RecursionTracker
             | KaniAttributeKind::ReplacedWith
-            | KaniAttributeKind::RecursionCheck
             | KaniAttributeKind::CheckedWith
             | KaniAttributeKind::ModifiesWrapper
             | KaniAttributeKind::AssertedWith
@@ -152,10 +209,6 @@ pub struct KaniAttributes<'tcx> {
 #[derive(Clone, Debug)]
 /// Bundle contract attributes for a function annotated with contracts.
 pub struct ContractAttributes {
-    /// Whether the contract was marked with #[recursion] attribute.
-    pub has_recursion: bool,
-    /// The name of the contract recursion check.
-    pub recursion_check: Symbol,
     /// The name of the contract check.
     pub checked_with: Symbol,
     /// The name of the contract replacement.
@@ -241,8 +294,22 @@ impl<'tcx> KaniAttributes<'tcx> {
             .collect()
     }
 
-    pub(crate) fn has_recursion(&self) -> bool {
-        self.map.contains_key(&KaniAttributeKind::Recursion)
+    /// Warn about the deprecated attributes of this item.
+    pub(super) fn check_deprecated_attributes(&self) {
+        if let Some(attrs) = self.map.get(&KaniAttributeKind::Recursion) {
+            self.tcx
+                .dcx()
+                .struct_span_warn(
+                    attr_span(attrs[0]),
+                    "the `kani::recursion` attribute is deprecated and has no effect: Kani now \
+                     detects recursion when it checks a function contract",
+                )
+                .with_help(
+                    "remove the attribute; see \
+                     https://model-checking.github.io/kani/reference/experimental/contracts.html#recursive-functions",
+                )
+                .emit();
+        }
     }
 
     /// Parse and extract the `proof_for_contract(TARGET)` attribute. The
@@ -268,30 +335,25 @@ impl<'tcx> KaniAttributes<'tcx> {
     /// `None` indicates this function does not use a contract, or an error was found.
     /// Note that the error will already be emitted, so we don't return an error.
     pub fn contract_attributes(&self) -> Option<ContractAttributes> {
-        let has_recursion = self.has_recursion();
-        let recursion_check = self.attribute_value(KaniAttributeKind::RecursionCheck);
         let checked_with = self.attribute_value(KaniAttributeKind::CheckedWith);
         let replace_with = self.attribute_value(KaniAttributeKind::ReplacedWith);
         let modifies_wrapper = self.attribute_value(KaniAttributeKind::ModifiesWrapper);
         let asserted_with = self.attribute_value(KaniAttributeKind::AssertedWith);
 
-        let total = recursion_check
+        let total = checked_with
             .iter()
-            .chain(&checked_with)
             .chain(&replace_with)
             .chain(&modifies_wrapper)
             .chain(&asserted_with)
             .count();
-        if total != 0 && total != 5 {
+        if total != 0 && total != 4 {
             self.tcx.sess.dcx().err(format!(
                 "Failed to parse contract instrumentation tags in function `{}`.\
-                Expected `5` attributes, but was only able to process `{total}`",
+                Expected `4` attributes, but was only able to process `{total}`",
                 self.tcx.def_path_str(self.item)
             ));
         }
         Some(ContractAttributes {
-            has_recursion,
-            recursion_check: recursion_check?,
             checked_with: checked_with?,
             replaced_with: replace_with?,
             modifies_wrapper: modifies_wrapper?,
@@ -332,7 +394,7 @@ impl<'tcx> KaniAttributes<'tcx> {
         let mut stub_verified_targets = FxHashMap::default();
 
         for (&kind, attrs) in self.map.iter() {
-            let local_error = |msg| self.tcx.dcx().span_err(attrs[0].span(), msg);
+            let local_error = |msg| self.tcx.dcx().span_err(attr_span(attrs[0]), msg);
 
             if !is_harness && kind.is_harness_only() {
                 local_error(format!(
@@ -400,14 +462,13 @@ impl<'tcx> KaniAttributes<'tcx> {
                         self.check_stub_verified(attr);
                         let res = self.parse_single_path_attr(attr);
                         if let Ok(target) = res {
-                            stub_verified_targets.insert(target.def().to_owned(), attr.span());
+                            stub_verified_targets.insert(target.def().to_owned(), attr_span(attr));
                         }
                     });
                 }
                 KaniAttributeKind::FnMarker
                 | KaniAttributeKind::CheckedWith
                 | KaniAttributeKind::ModifiesWrapper
-                | KaniAttributeKind::RecursionCheck
                 | KaniAttributeKind::AssertedWith
                 | KaniAttributeKind::ReplacedWith => {
                     self.attribute_value(kind);
@@ -416,9 +477,6 @@ impl<'tcx> KaniAttributes<'tcx> {
                     // Ignored here because this is only used by the proc macros
                     // to communicate with one another. So by the time it gets
                     // here we don't care if it's valid or not.
-                }
-                KaniAttributeKind::RecursionTracker => {
-                    // Nothing to do here. This is used by contract instrumentation.
                 }
                 KaniAttributeKind::DisableChecks => {
                     // Ignored here, because it should be an internal attribute. Actual validation
@@ -467,7 +525,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                     kind.as_ref()
                 );
                 if let Some(attr) = self.map.get(&kind).unwrap().first() {
-                    self.tcx.dcx().span_err(attr.span(), msg);
+                    self.tcx.dcx().span_err(attr_span(attr), msg);
                 } else {
                     self.tcx.dcx().err(msg);
                 }
@@ -483,7 +541,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                     kind.as_ref()
                 );
                 if let Some(attr) = self.map.get(&kind).unwrap().first() {
-                    self.tcx.dcx().span_err(attr.span(), msg);
+                    self.tcx.dcx().span_err(attr_span(attr), msg);
                 } else {
                     self.tcx.dcx().err(msg);
                 }
@@ -593,8 +651,6 @@ impl<'tcx> KaniAttributes<'tcx> {
                 KaniAttributeKind::CheckedWith
                 | KaniAttributeKind::IsContractGenerated
                 | KaniAttributeKind::ModifiesWrapper
-                | KaniAttributeKind::RecursionCheck
-                | KaniAttributeKind::RecursionTracker
                 | KaniAttributeKind::AssertedWith
                 | KaniAttributeKind::ReplacedWith => {
                     self.tcx.dcx().span_err(self.tcx.def_span(self.item), format!("Contracts are not supported on harnesses. (Found the kani-internal contract attribute `{}`)", kind.as_ref()));
@@ -629,7 +685,7 @@ impl<'tcx> KaniAttributes<'tcx> {
             self.tcx
                 .dcx()
                 .struct_span_err(
-                    attr.span(),
+                    attr_span(attr),
                     format!(
                         "Failed to check contract: `{}` has no contract.",
                         target_attributes.item_name(),
@@ -665,7 +721,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                 .is_none()
             {
                 dcx.struct_span_err(
-                    attr.span(),
+                    attr_span(attr),
                     format!(
                         "Target function in stub_verified, `{}`, has no contract.",
                         stub_target.trimmed_name()
@@ -700,7 +756,7 @@ impl<'tcx> KaniAttributes<'tcx> {
 
     /// Check that if this item is tagged with a proof_attribute, it is a valid harness.
     fn check_proof_attribute(&self, kind: KaniAttributeKind, proof_attribute: &Attribute) {
-        let span = proof_attribute.span();
+        let span = attr_span(proof_attribute);
         let tcx = self.tcx;
         if let KaniAttributeKind::Proof = kind {
             expect_no_args(tcx, kind, proof_attribute);
@@ -779,9 +835,9 @@ impl<'tcx> KaniAttributes<'tcx> {
         });
 
         match path {
-            Ok(path) => self.resolve_path(current_module, &path, attr.span()),
+            Ok(path) => self.resolve_path(current_module, &path, attr_span(attr)),
             Err(err) => {
-                self.tcx.dcx().span_err(attr.span(), err.to_string());
+                self.tcx.dcx().span_err(attr_span(attr), err.to_string());
                 Err(err)
             }
         }
@@ -796,7 +852,7 @@ impl<'tcx> KaniAttributes<'tcx> {
         .filter_map(|attr| {
             let paths = parse_paths(self.tcx, attr).unwrap_or_else(|_| {
                 self.tcx.dcx().span_err(
-                    attr.span(),
+                    attr_span(attr),
                     format!(
                     "attribute `kani::{}` takes two path arguments; found argument that is not a path",
                     KaniAttributeKind::Stub.as_ref())
@@ -805,8 +861,8 @@ impl<'tcx> KaniAttributes<'tcx> {
             });
             match paths.as_slice() {
                 [orig, replace] => {
-                    let original_res = self.resolve_path(current_module, orig, attr.span()).map(|res| res.def());
-                    let replace_res = self.resolve_path(current_module, replace, attr.span()).map(|res| res.def());
+                    let original_res = self.resolve_path(current_module, orig, attr_span(attr)).map(|res| res.def());
+                    let replace_res = self.resolve_path(current_module, replace, attr_span(attr)).map(|res| res.def());
 
                     if let Ok(original_res) = original_res && let Ok(replace_res) = replace_res {
                         // Emit an error if either the original or the replacement is local yet
@@ -820,7 +876,7 @@ impl<'tcx> KaniAttributes<'tcx> {
 
                         if o_bad || r_bad {
                             let mut err = self.tcx.dcx().struct_span_err(
-                                attr.span(),
+                                attr_span(attr),
                                 "invalid stub: function does not have a body. \
                                  This typically means a trait method without a default implementation was specified.",
                             );
@@ -858,7 +914,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                 }
                 _ => {
                     self.tcx.dcx().span_err(
-                        attr.span(),
+                        attr_span(attr),
                         format!(
                             "attribute `kani::stub` takes two path arguments; found {}",
                             paths.len()
@@ -882,7 +938,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                 Ok(p) => p,
                 Err(_) => {
                     self.tcx.dcx().span_err(
-                        attr.span(),
+                        attr_span(attr),
                         "attribute `kani::use_stub_set` takes a single path argument",
                     );
                     continue;
@@ -890,7 +946,7 @@ impl<'tcx> KaniAttributes<'tcx> {
             };
             if paths.len() != 1 {
                 self.tcx.dcx().span_err(
-                    attr.span(),
+                    attr_span(attr),
                     format!(
                         "attribute `kani::use_stub_set` takes exactly one argument; found {}",
                         paths.len()
@@ -903,7 +959,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                 Ok(def_id) => {
                     self.collect_stubs_from_set(
                         def_id,
-                        attr.span(),
+                        attr_span(attr),
                         &mut stubs,
                         &mut HashSet::from([def_id]),
                         &mut vec![def_id],
@@ -911,7 +967,7 @@ impl<'tcx> KaniAttributes<'tcx> {
                 }
                 Err(err) => {
                     self.tcx.dcx().span_err(
-                        attr.span(),
+                        attr_span(attr),
                         format!("failed to resolve stub set `{name_str}`: {err}"),
                     );
                 }
@@ -939,7 +995,7 @@ impl<'tcx> KaniAttributes<'tcx> {
         #[allow(deprecated)]
         let attrs = self.tcx.get_all_attrs(def_id);
         let stub_set_attr = attrs.iter().find(|a| {
-            if let Attribute::Unparsed(normal) = a {
+            if let Attribute::Tool { item: normal, .. } = a {
                 let segments = &normal.path.segments;
                 segments.len() == 2
                     && segments[0].as_str() == "kanitool"
@@ -1079,8 +1135,8 @@ fn expect_key_string_value(
     sess: &Session,
     attr: &Attribute,
 ) -> Result<rustc_span::Symbol, ErrorGuaranteed> {
-    let span = attr.span();
-    let AttrArgs::Eq { expr, .. } = &attr.get_normal_item().args else {
+    let span = attr_span(attr);
+    let AttrArgs::Eq { expr, .. } = &normal_item(attr).args else {
         return Err(sess
             .dcx()
             .span_err(span, "Expected attribute of the form #[attr = \"value\"]"));
@@ -1103,7 +1159,7 @@ fn expect_single<'tcx>(
     });
     if attributes.len() > 1 {
         tcx.dcx().span_err(
-            attr.span(),
+            attr_span(attr),
             format!("only one '#[kani::{}]' attribute is allowed per harness", kind.as_ref()),
         );
     }
@@ -1134,7 +1190,7 @@ impl UnstableAttrParseError<'_> {
     fn report(&self, tcx: TyCtxt) -> ErrorGuaranteed {
         tcx.dcx()
             .struct_span_err(
-                self.attr.span(),
+                attr_span(self.attr),
                 format!("failed to parse `#[kani::unstable_feature]`: {}", self.reason),
             )
             .with_note(format!(
@@ -1173,9 +1229,12 @@ impl<'a> TryFrom<&'a Attribute> for UnstableAttribute {
 }
 
 fn expect_no_args(tcx: TyCtxt, kind: KaniAttributeKind, attr: &Attribute) {
-    if !attr.is_word() {
+    if !attr_is_word(attr) {
         tcx.dcx()
-            .struct_span_err(attr.span(), format!("unexpected argument for `{}`", kind.as_ref()))
+            .struct_span_err(
+                attr_span(attr),
+                format!("unexpected argument for `{}`", kind.as_ref()),
+            )
             .with_help("remove the extra argument")
             .emit();
     }
@@ -1188,7 +1247,7 @@ fn parse_unwind(tcx: TyCtxt, attr: &Attribute) -> Option<u32> {
         None => {
             // There are no integers or too many arguments given to the attribute
             tcx.dcx().span_err(
-                attr.span(),
+                attr_span(attr),
                 "invalid argument for `unwind` attribute, expected an integer",
             );
             None
@@ -1197,7 +1256,8 @@ fn parse_unwind(tcx: TyCtxt, attr: &Attribute) -> Option<u32> {
             if let Ok(val) = unwind_integer_value.try_into() {
                 Some(val)
             } else {
-                tcx.dcx().span_err(attr.span(), "value above maximum permitted value - u32::MAX");
+                tcx.dcx()
+                    .span_err(attr_span(attr), "value above maximum permitted value - u32::MAX");
                 None
             }
         }
@@ -1210,15 +1270,15 @@ fn parse_solver(tcx: TyCtxt, attr: &Attribute) -> Option<CbmcSolver> {
     const ATTRIBUTE: &str = "#[kani::solver]";
     let invalid_arg_err = |attr: &Attribute| {
         tcx.dcx().span_err(
-            attr.span(),
+            attr_span(attr),
             format!("invalid argument for `{ATTRIBUTE}` attribute, expected one of the supported solvers (e.g. `kissat`) or a SAT solver binary (e.g. `bin=\"<SAT_SOLVER_BINARY>\"`)"),
         )
     };
 
-    let attr_args = attr.meta_item_list().unwrap();
+    let attr_args = attr_meta_item_list(attr).unwrap();
     if attr_args.len() != 1 {
         tcx.dcx().span_err(
-            attr.span(),
+            attr_span(attr),
             format!(
                 "the `{ATTRIBUTE}` attribute expects a single argument. Got {} arguments.",
                 attr_args.len()
@@ -1241,7 +1301,7 @@ fn parse_solver(tcx: TyCtxt, attr: &Attribute) -> Option<CbmcSolver> {
             match solver {
                 Ok(solver) => Some(solver),
                 Err(_) => {
-                    tcx.dcx().span_err(attr.span(), format!("unknown solver `{ident_str}`"));
+                    tcx.dcx().span_err(attr_span(attr), format!("unknown solver `{ident_str}`"));
                     None
                 }
             }
@@ -1260,7 +1320,7 @@ fn parse_solver(tcx: TyCtxt, attr: &Attribute) -> Option<CbmcSolver> {
 /// For example, `unwind(8)` return `Some(8)`
 fn parse_integer(attr: &Attribute) -> Option<u128> {
     // Vector of meta items , that contain the arguments given the attribute
-    let attr_args = attr.meta_item_list()?;
+    let attr_args = attr_meta_item_list(attr)?;
     // Only extracts one integer value as argument
     if attr_args.len() == 1 {
         let x = attr_args[0].lit()?;
@@ -1287,8 +1347,8 @@ fn parse_paths(tcx: TyCtxt, attr: &Attribute) -> Result<Vec<TypePath>, syn::Erro
 
 /// Parse the arguments of the attribute into a (key, value) map.
 fn parse_key_values(attr: &Attribute) -> Result<BTreeMap<String, String>, String> {
-    trace!(list=?attr.meta_item_list(), ?attr, "parse_key_values");
-    let args = attr.meta_item_list().ok_or("malformed attribute input")?;
+    trace!(list=?attr_meta_item_list(attr), ?attr, "parse_key_values");
+    let args = attr_meta_item_list(attr).ok_or("malformed attribute input")?;
     args.iter()
         .map(|arg| match arg.meta_item() {
             Some(MetaItem { path: key, kind: MetaItemKind::NameValue(val), .. }) => {
@@ -1304,7 +1364,7 @@ fn parse_key_values(attr: &Attribute) -> Result<BTreeMap<String, String>, String
 
 /// If the attribute is named `kanitool::name`, this extracts `name`
 fn attr_kind(tcx: TyCtxt, attr: &Attribute) -> Option<KaniAttributeKind> {
-    if let Attribute::Unparsed(normal) = attr {
+    if let Attribute::Tool { item: normal, .. } = attr {
         let segments = &normal.path.segments;
         if (!segments.is_empty()) && segments[0].as_str() == "kanitool" {
             let ident_str = segments[1..]
@@ -1315,7 +1375,7 @@ fn attr_kind(tcx: TyCtxt, attr: &Attribute) -> Option<KaniAttributeKind> {
             KaniAttributeKind::try_from(ident_str.as_str())
                 .inspect_err(|&err| {
                     debug!(?err, "attr_kind_failed");
-                    tcx.dcx().span_err(attr.span(), format!("unknown attribute `{ident_str}`"));
+                    tcx.dcx().span_err(attr_span(attr), format!("unknown attribute `{ident_str}`"));
                 })
                 .ok()
         } else {

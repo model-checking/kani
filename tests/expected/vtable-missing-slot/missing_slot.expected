@@ -1,0 +1,4 @@
+Status: FAILURE\
+- Description: "Calling a trait method through slot 2 of a vtable that has no such slot is not currently supported by Kani
+
+Verification failed for - check

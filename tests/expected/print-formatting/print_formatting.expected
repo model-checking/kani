@@ -1,0 +1,25 @@
+Display for i32>::fmt.pointer_dereference\
+- Status: FAILURE\
+- Description: "dereference failure: deallocated dynamic object"
+
+Display for u8>::fmt.pointer_dereference\
+- Status: FAILURE\
+- Description: "dereference failure: deallocated dynamic object"
+
+<std::KaniPrintSink as std::fmt::Write>::write_str.pointer_dereference\
+- Status: FAILURE\
+- Description: "dereference failure: deallocated dynamic object"
+
+<Wrapper as std::fmt::Display>::fmt.pointer_dereference\
+- Status: FAILURE\
+- Description: "dereference failure: deallocated dynamic object"
+
+Status: FAILURE\
+- Description: "a formatting trait implementation returned an error when the underlying stream did not"
+
+Verification failed for - display_through_dangling_reference
+Verification failed for - debug_through_dangling_reference
+Verification failed for - boxed_dyn_display_of_freed_str
+Verification failed for - user_display_reads_freed_memory
+Verification failed for - display_returns_an_error
+Complete - 1 successfully verified harnesses, 5 failures, 6 total.

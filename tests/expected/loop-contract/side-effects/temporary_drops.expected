@@ -1,0 +1,6 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - decreases_temporary
+Verification failed for - decreases_value
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

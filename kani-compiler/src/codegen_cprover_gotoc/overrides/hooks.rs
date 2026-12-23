@@ -23,8 +23,11 @@ use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{BasicBlockIdx, Place};
 use rustc_public::rustc_internal;
 use rustc_public::ty::ClosureKind;
+use rustc_public::ty::FnDef;
 use rustc_public::ty::RigidTy;
+use rustc_public::ty::TyKind;
 use rustc_public::{CrateDef, ty::Span};
+use rustc_span::def_id::DefId;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -48,6 +51,19 @@ pub trait GotocHook {
         target: Option<BasicBlockIdx>,
         span: Span,
     ) -> Stmt;
+
+    /// Generate semantics at the start of the hooked function's body.
+    ///
+    /// Calls whose callee is a function pointer cannot be intercepted at the call site. Hooks
+    /// that can be reified as function pointers use this entry statement as a fallback.
+    fn codegen_function_entry(
+        &self,
+        _gcx: &mut GotocCtx,
+        _args: Vec<Expr>,
+        _span: Span,
+    ) -> Option<Stmt> {
+        None
+    }
 }
 
 /// A hook for Kani's `cover` function (declared in `library/kani/src/lib.rs`).
@@ -128,38 +144,13 @@ impl GotocHook for Cover {
     }
 }
 
-struct Assume;
-impl GotocHook for Assume {
-    fn hook_applies(
-        &self,
-        _tcx: TyCtxt,
-        _instance: Instance,
-        _instance_name: &str,
-        _kani_tool_attr: Option<&String>,
-    ) -> bool {
-        unreachable!("{UNEXPECTED_CALL}")
-    }
-
-    fn handle(
-        &self,
-        gcx: &mut GotocCtx,
-        _instance: Instance,
-        mut fargs: Vec<Expr>,
-        _assign_to: &Place,
-        target: Option<BasicBlockIdx>,
-        span: Span,
-    ) -> Stmt {
-        assert_eq!(fargs.len(), 1);
-        let cond = fargs.remove(0).cast_to(Type::bool());
-        let target = target.unwrap();
-        let loc = gcx.codegen_span_stable(span);
-
-        Stmt::block(vec![gcx.codegen_assume(cond, loc), Stmt::goto(bb_label(target), loc)], loc)
-    }
-}
-
-struct Assert;
-impl GotocHook for Assert {
+/// A cover of one of Kani's own vacuity checks (`kani::internal_cover`). Kani generates it like
+/// a user cover, but its location has no file, unlike the location of an ordinary user cover:
+/// kani-driver recognizes these covers by that (see `is_internal_cover` in kani-driver), so that
+/// a user cover with the same text does not pass for one. Path remapping to an empty file can
+/// still produce a cover without a file (see `kani::internal_cover`).
+struct InternalCover;
+impl GotocHook for InternalCover {
     fn hook_applies(
         &self,
         _tcx: TyCtxt,
@@ -182,21 +173,537 @@ impl GotocHook for Assert {
         assert_eq!(fargs.len(), 2);
         let cond = fargs.remove(0).cast_to(Type::bool());
         let msg = fargs.remove(0);
-        let msg = extract_msg_or_err(gcx, &msg, span, "assert");
+        let msg = extract_msg_or_err(gcx, &msg, span, "internal_cover");
         let target = target.unwrap();
         let caller_loc = gcx.codegen_caller_span_stable(span);
 
         let (msg, reach_stmt) = gcx.codegen_reachability_check(msg, span);
+        // The location of the cover keeps its function, which names the property, but has an
+        // empty file name, which no source file has.
+        let line = match &caller_loc {
+            Location::Loc { start_line, .. } => *start_line,
+            _ => 0,
+        };
+        let function = gcx.current_fn().readable_name().to_string();
+        let cover_loc = Location::new(String::new(), Some(function), line, None, line, None, &[]);
 
         Stmt::block(
             vec![
                 reach_stmt,
-                gcx.codegen_assert_assume(cond, PropertyClass::Assertion, &msg, caller_loc),
+                gcx.codegen_assert(cond.not(), PropertyClass::Cover, &msg, cover_loc),
                 Stmt::goto(bb_label(target), caller_loc),
             ],
             caller_loc,
         )
     }
+}
+
+struct Assume;
+impl GotocHook for Assume {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let cond = fargs.remove(0).cast_to(Type::bool());
+        let target = target.unwrap();
+        let loc = gcx.codegen_span_stable(span);
+        let mut stmts = vec![];
+        // An assumption during a clause evaluation would remove executions of the program, in
+        // particular of the caller of a contract replacement. So it must hold. Only the
+        // assumptions of the `Arbitrary` implementations and value generators of the Kani library
+        // are exempt: they constrain a fresh nondeterministic value with a fixed condition that
+        // some value satisfies. The predicate of `kani::any_where` or of a derived `Arbitrary`
+        // is user code, which may depend on the state or never hold. The contract's own
+        // assumptions use `contract_assume`.
+        if !fresh_value_assumption(gcx, gcx.current_fn().instance_stable(), instance)
+            && let Some(depth) = gcx.clause_depth_in_clause_code()
+        {
+            let zero = Expr::int_constant(0, depth.typ().clone());
+            stmts.push(gcx.codegen_assert(
+                depth.eq(zero).or(cond.clone()),
+                PropertyClass::ContractClause,
+                "contract clause assumes a condition that does not always hold",
+                loc,
+            ));
+        }
+        stmts.push(gcx.codegen_assume(cond, loc));
+        stmts.push(Stmt::goto(bb_label(target), loc));
+        Stmt::block(stmts, loc)
+    }
+
+    fn codegen_function_entry(
+        &self,
+        gcx: &mut GotocCtx,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Stmt> {
+        assert_eq!(args.len(), 1);
+        let cond = args.remove(0).cast_to(Type::bool());
+        let mut stmts = vec![];
+        // A call through a function pointer, e.g. `kani::assume` passed as `fn(bool)`, which a
+        // clause evaluation may make: check the assumption there as `handle` does. The library's
+        // own assumptions call the hook directly, so they are not affected.
+        if let Some(depth) = clause_depth(gcx) {
+            let zero = Expr::int_constant(0, depth.typ().clone());
+            stmts.push(gcx.codegen_assert(
+                depth.eq(zero).or(cond.clone()),
+                PropertyClass::ContractClause,
+                "contract clause assumes a condition that does not always hold",
+                gcx.codegen_caller_span_stable(span),
+            ));
+        }
+        let loc = gcx.codegen_span_stable(span);
+        stmts.push(gcx.codegen_assume(cond, loc));
+        Some(Stmt::block(stmts, loc))
+    }
+}
+
+/// Whether `function`, which calls the `kani::assume` hook `assume`, only constrains a fresh
+/// nondeterministic value with a fixed condition of the Kani library: it is a method of an
+/// `Arbitrary` or `BoundedArbitrary` implementation of the Kani library, or one of its value
+/// generators, or it is `kani::any_where` called with a predicate that one of those defines. User
+/// code cannot add functions to the Kani library, and `any_where` with a predicate of user code
+/// stays checked.
+fn fresh_value_assumption(gcx: &GotocCtx, function: Instance, assume: Instance) -> bool {
+    if function.def.krate() != assume.def.krate() {
+        return false;
+    }
+    let tcx = gcx.tcx;
+    let kani = rustc_internal::internal(tcx, assume.def.def_id()).krate;
+    let fresh_value_generator = |def_id: DefId| {
+        def_id.krate == kani
+            && (matches!(
+                tcx.item_name(def_id).as_str(),
+                "any_range"
+                    | "any_slice_ref"
+                    | "any_char_slice_searcher"
+                    | "any_slice_ref_unbounded"
+                    | "any_slice_mut_unbounded"
+                    | "any_vec_unbounded"
+                    | "any_vec"
+                    | "any_alloc_status"
+                    | "create_in_bounds_ptr"
+            ) || tcx.trait_impl_of_assoc(def_id).is_some_and(|impl_id| {
+                let trait_id = tcx.impl_trait_ref(impl_id).skip_binder().def_id;
+                trait_id.krate == kani
+                    && matches!(tcx.item_name(trait_id).as_str(), "Arbitrary" | "BoundedArbitrary")
+            }))
+    };
+    let def_id = rustc_internal::internal(tcx, function.def.def_id());
+    if fresh_value_generator(def_id) {
+        return true;
+    }
+    // `kani::any_where::<T, F>`: the predicate `F` is a closure, which its defining function owns.
+    tcx.item_name(def_id).as_str() == "any_where"
+        && function.args().0.iter().any(|arg| {
+            matches!(arg.ty().map(|ty| ty.kind()), Some(TyKind::RigidTy(RigidTy::Closure(closure, _)))
+                if fresh_value_generator(tcx.typeck_root_def_id(rustc_internal::internal(tcx, closure.def_id()))))
+        })
+}
+
+/// The depth of contract clause evaluation (`CONTRACT_CLAUSE_DEPTH` in `kani_core`), if the
+/// harness evaluates clauses.
+fn clause_depth(gcx: &GotocCtx) -> Option<Expr> {
+    gcx.symbol_table.lookup(CLAUSE_DEPTH_SYMBOL).map(|s| s.to_expr())
+}
+
+/// The symbol of `CONTRACT_CLAUSE_DEPTH` in `kani_core`.
+pub(crate) const CLAUSE_DEPTH_SYMBOL: &str = "__CPROVER_kani_contract_clause_depth";
+
+/// A global of the state of the clause effect check (see `clause_effects_enter` in `kani_core`).
+/// The `__CPROVER_` prefix keeps `--nondet-static` from havocking it. Only the hooks of
+/// `__VERIFIER` functions write it, which DFCC does not instrument.
+fn clause_global(gcx: &mut GotocCtx, name: &str, typ: Type, init: Expr, loc: Location) -> Expr {
+    gcx.ensure_global_var_init(name, false, false, typ, loc, move |_, _| init.clone()).to_expr()
+}
+
+/// The depth of the clause evaluation that the check tracks, or 0 if it tracks none.
+fn clause_tracked_depth(gcx: &mut GotocCtx, typ: Type, loc: Location) -> Expr {
+    let zero = Expr::int_constant(0, typ.clone());
+    clause_global(gcx, "__CPROVER_kani_clause_tracked_depth", typ, zero, loc)
+}
+
+/// The object that the tracked clause evaluation tracks, chosen on entry.
+fn clause_target(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let zero = Expr::int_constant(0, Type::size_t());
+    clause_global(gcx, "__CPROVER_kani_clause_target", Type::size_t(), zero, loc)
+}
+
+/// Whether the tracked clause evaluation created the tracked object.
+fn clause_target_owned(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    clause_global(gcx, "__CPROVER_kani_clause_target_owned", Type::bool(), Expr::bool_false(), loc)
+}
+
+/// Whether the tracked clause evaluation saved a byte of the tracked object.
+fn clause_tracking(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    clause_global(gcx, "__CPROVER_kani_clause_tracking", Type::bool(), Expr::bool_false(), loc)
+}
+
+/// The address of the saved byte.
+fn clause_tracked(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let typ = Type::unsigned_int(8).to_pointer();
+    let null = typ.null();
+    clause_global(gcx, "__CPROVER_kani_clause_tracked", typ, null, loc)
+}
+
+/// The value of the saved byte at the first write to the tracked object.
+fn clause_tracked_value(gcx: &mut GotocCtx, loc: Location) -> Expr {
+    let typ = Type::unsigned_int(8);
+    let zero = Expr::int_constant(0, typ.clone());
+    clause_global(gcx, "__CPROVER_kani_clause_tracked_value", typ, zero, loc)
+}
+
+/// The hooks of the clause effect check (see `clause_effects_enter` in `kani_core`, and
+/// `ClauseEffectPass`, which inserts the calls).
+///
+/// The check tracks one clause evaluation at a time (`tracked_depth`, its depth of evaluation).
+/// When an evaluation starts and none is tracked, the check chooses nondeterministically whether
+/// to track it, at any depth, so that an evaluation nested in another one is checked too. The
+/// tracked evaluation chooses one object (`target`). The first write to it, if the evaluation did
+/// not create it, saves one of its bytes, also chosen nondeterministically. The end of the
+/// evaluation checks that the byte has its saved value. A failure on one choice is a failure of
+/// the check, so over all choices this checks every byte of every object that existed when each
+/// evaluation started, without per-object state. The code of the evaluations nested in the
+/// tracked one is part of it: the objects that they create are its own. A write that is undone
+/// before the end, such as the borrow flag of a `RefCell`, is not an effect.
+///
+/// The choices are demonic: the check only asserts, it never assumes anything about the program.
+#[derive(Clone, Copy)]
+enum ClauseHook {
+    Enter,
+    Exit,
+    Check,
+    MarkOwned,
+    Write,
+    Dealloc,
+    Forbid,
+}
+
+impl GotocHook for ClauseHook {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        let loc = gcx.codegen_span_stable(span);
+        let target = target.unwrap();
+        // `clause_effects_check(value)` returns its argument (codegen omits an argument of a
+        // zero-sized type, which needs no assignment).
+        let result = if let ClauseHook::Check = self
+            && !fargs.is_empty()
+        {
+            let value = fargs.remove(0);
+            let place = unwrap_or_return_codegen_unimplemented_stmt!(
+                gcx,
+                gcx.codegen_place_stable(assign_to, loc)
+            );
+            Some(place.goto_expr.assign(value, loc))
+        } else {
+            None
+        };
+        let Some(depth) = clause_depth(gcx) else {
+            // The harness never evaluates a clause.
+            return Stmt::block(
+                result.into_iter().chain([Stmt::goto(bb_label(target), loc)]).collect(),
+                loc,
+            );
+        };
+        let zero = Expr::int_constant(0, depth.typ().clone());
+        // Whether an evaluation is tracked. The evaluation that runs is the tracked one, or one
+        // nested in it.
+        let tracked_depth = clause_tracked_depth(gcx, depth.typ().clone(), loc);
+        let in_tracked = tracked_depth.clone().neq(zero.clone());
+        let body = match self {
+            // `enter_contract_clause` calls it once it raised the depth: `depth` is the depth of
+            // the evaluation that starts.
+            ClauseHook::Enter => {
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let tracking = clause_tracking(gcx, loc);
+                let choose = in_tracked.not().and(Expr::nondet(Type::bool()));
+                choose.if_then_else(
+                    Stmt::block(
+                        vec![
+                            tracked_depth.assign(depth.clone(), loc),
+                            obj.assign(Expr::nondet(Type::size_t()), loc),
+                            owned.assign(Expr::bool_false(), loc),
+                            tracking.assign(Expr::bool_false(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
+                    loc,
+                )
+            }
+            // `exit_contract_clause` calls it before it lowers the depth: `depth` is the depth of
+            // the evaluation that ends.
+            ClauseHook::Exit => {
+                let tracking = clause_tracking(gcx, loc);
+                tracked_depth.clone().eq(depth.clone()).if_then_else(
+                    Stmt::block(
+                        vec![
+                            tracked_depth.assign(zero.clone(), loc),
+                            tracking.assign(Expr::bool_false(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
+                    loc,
+                )
+            }
+            ClauseHook::Check => {
+                // The tracked pointer is valid whenever the check reads it: it points into an
+                // object that existed when the tracked evaluation started, and that is still
+                // alive at its end. A deallocation of it fails `Dealloc`, and the evaluation
+                // starts and ends in the same function, so the frames that existed when it
+                // started still exist. So CBMC's pointer checks would only add properties.
+                let loc = gcx.codegen_span_stable_with_pragmas(span, &["disable:pointer-check"]);
+                let tracking = clause_tracking(gcx, loc);
+                let tracked = clause_tracked(gcx, loc);
+                let value = clause_tracked_value(gcx, loc);
+                // Only the end of the tracked evaluation, not of one nested in it.
+                let ends_tracked = tracked_depth.eq(depth.clone());
+                gcx.codegen_assert(
+                    ends_tracked.and(tracking).not().or(tracked.dereference().eq(value)),
+                    PropertyClass::ContractClause,
+                    "contract clause changes memory that it did not allocate",
+                    loc,
+                )
+            }
+            ClauseHook::MarkOwned => {
+                let ptr = fargs.remove(0).cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                in_tracked.and(ptr.pointer_object().eq(obj)).if_then_else(
+                    owned.assign(Expr::bool_true(), loc),
+                    None,
+                    loc,
+                )
+            }
+            ClauseHook::Dealloc => {
+                let ptr = fargs.remove(0).cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let loc = gcx.codegen_caller_span_stable(span);
+                let ok = in_tracked
+                    .not()
+                    .or(ptr.clone().is_nonnull().not())
+                    .or(ptr.pointer_object().neq(obj))
+                    .or(owned);
+                gcx.codegen_assert(
+                    ok,
+                    PropertyClass::ContractClause,
+                    "contract clause deallocates memory that it did not allocate",
+                    loc,
+                )
+            }
+            ClauseHook::Forbid => {
+                let msg = fargs.remove(0);
+                let msg = extract_msg_or_err(gcx, &msg, span, "clause_forbid");
+                let loc = gcx.codegen_caller_span_stable(span);
+                gcx.codegen_assert(depth.eq(zero), PropertyClass::ContractClause, &msg, loc)
+            }
+            ClauseHook::Write => {
+                let ptr = fargs.remove(0).cast_to(Type::unsigned_int(8).to_pointer());
+                let void_ptr = ptr.clone().cast_to(Type::void_pointer());
+                let obj = clause_target(gcx, loc);
+                let owned = clause_target_owned(gcx, loc);
+                let tracking = clause_tracking(gcx, loc);
+                let tracked = clause_tracked(gcx, loc);
+                let value = clause_tracked_value(gcx, loc);
+                let first_write = in_tracked
+                    .and(void_ptr.clone().pointer_object().eq(obj))
+                    .and(owned.not())
+                    .and(tracking.clone().not());
+                let (offset, offset_decl) =
+                    gcx.decl_temp_variable(Type::size_t(), Some(Expr::nondet(Type::size_t())), loc);
+                let ssize = Type::ssize_t();
+                let delta = offset
+                    .clone()
+                    .cast_to(ssize.clone())
+                    .sub(void_ptr.clone().pointer_offset().cast_to(ssize));
+                // The offset is a fresh value: the assumption constrains nothing else.
+                first_write.if_then_else(
+                    Stmt::block(
+                        vec![
+                            offset_decl,
+                            Stmt::assume(offset.lt(void_ptr.object_size()), loc),
+                            tracking.assign(Expr::bool_true(), loc),
+                            tracked.clone().assign(ptr.plus(delta), loc),
+                            value.assign(tracked.dereference(), loc),
+                        ],
+                        loc,
+                    ),
+                    None,
+                    loc,
+                )
+            }
+        };
+        Stmt::block(
+            [body].into_iter().chain(result).chain([Stmt::goto(bb_label(target), loc)]).collect(),
+            loc,
+        )
+    }
+}
+
+/// `kani::internal::contract_assume(cond)`: an assumption of the contract itself (see
+/// `contract_assume` in `kani_core`). Unlike `kani::assume`, it is not checked in clause code.
+struct ContractAssume;
+impl GotocHook for ContractAssume {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        mut fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert_eq!(fargs.len(), 1);
+        let cond = fargs.remove(0).cast_to(Type::bool());
+        let loc = gcx.codegen_span_stable(span);
+        Stmt::block(
+            vec![gcx.codegen_assume(cond, loc), Stmt::goto(bb_label(target.unwrap()), loc)],
+            loc,
+        )
+    }
+}
+
+/// `kani::assert(cond, msg)`: a Kani check of class [`PropertyClass::Assertion`].
+struct Assert;
+impl GotocHook for Assert {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Assertion)
+    }
+
+    fn codegen_function_entry(
+        &self,
+        gcx: &mut GotocCtx,
+        mut args: Vec<Expr>,
+        span: Span,
+    ) -> Option<Stmt> {
+        assert_eq!(args.len(), 2);
+        let cond = args.remove(0).cast_to(Type::bool());
+        Some(gcx.codegen_assert_assume(
+            cond,
+            PropertyClass::Assertion,
+            "kani::assert called through a function pointer",
+            gcx.codegen_caller_span_stable(span),
+        ))
+    }
+}
+
+/// `kani::panic_assert(cond, msg)`, which Kani's `assert!`, `assert_eq!` and `assert_ne!`
+/// overrides call: a Rust assertion, so a failure is a panic ([`PropertyClass::Panic`]).
+struct PanicAssert;
+impl GotocHook for PanicAssert {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        _assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        codegen_assert_hook(gcx, fargs, target, span, PropertyClass::Panic)
+    }
+}
+
+/// Generate `assert(cond); assume(cond)` with a reachability check for a call to an
+/// assertion hook taking `(cond: bool, msg: &'static str)`.
+fn codegen_assert_hook(
+    gcx: &mut GotocCtx,
+    mut fargs: Vec<Expr>,
+    target: Option<BasicBlockIdx>,
+    span: Span,
+    property_class: PropertyClass,
+) -> Stmt {
+    assert_eq!(fargs.len(), 2);
+    let cond = fargs.remove(0).cast_to(Type::bool());
+    let msg = fargs.remove(0);
+    let msg = extract_msg_or_err(gcx, &msg, span, "assert");
+    let target = target.unwrap();
+    let caller_loc = gcx.codegen_caller_span_stable(span);
+
+    let (msg, reach_stmt) = gcx.codegen_reachability_check(msg, span);
+
+    Stmt::block(
+        vec![
+            reach_stmt,
+            gcx.codegen_assert_assume(cond, property_class, &msg, caller_loc),
+            Stmt::goto(bb_label(target), caller_loc),
+        ],
+        caller_loc,
+    )
 }
 
 struct UnsupportedCheck;
@@ -403,6 +910,9 @@ impl GotocHook for Nondet {
     }
 }
 
+/// Handles panic calls, including rewritten native assertions targeting `panic_stub`.
+/// For those calls, operand 0 supplies the diagnostic and the remaining operands are
+/// evaluated in order to preserve their safety checks.
 struct Panic;
 
 impl GotocHook for Panic {
@@ -480,6 +990,51 @@ impl GotocHook for IsAllocated {
         Stmt::block(
             vec![
                 ret_place.goto_expr.assign(Expr::read_ok(ptr, size).cast_to(ret_type), loc),
+                Stmt::goto(bb_label(target), loc),
+            ],
+            loc,
+        )
+    }
+}
+
+/// Whether the caller is the instance of the function under contract verification whose
+/// `modifies` clause the contract instrumentation enforces (see
+/// `GotocCtx::enforced_contract_instance`). The contract pass inserts the call in the body of
+/// every instance of that function, before Kani picks the enforced instance, so the result is
+/// only known here.
+struct IsEnforcedContractInstance;
+impl GotocHook for IsEnforcedContractInstance {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        _instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        unreachable!("{UNEXPECTED_CALL}")
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        fargs: Vec<Expr>,
+        assign_to: &Place,
+        target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        assert!(fargs.is_empty());
+        let enforced = gcx.enforced_contract_instance == Some(gcx.current_fn().instance_stable());
+        let target = target.unwrap();
+        let loc = gcx.codegen_caller_span_stable(span);
+        let ret_place = unwrap_or_return_codegen_unimplemented_stmt!(
+            gcx,
+            gcx.codegen_place_stable(assign_to, loc)
+        );
+        let ret_type = ret_place.goto_expr.typ().clone();
+        Stmt::block(
+            vec![
+                ret_place.goto_expr.assign(Expr::bool_constant(enforced).cast_to(ret_type), loc),
                 Stmt::goto(bb_label(target), loc),
             ],
             loc,
@@ -873,7 +1428,7 @@ impl GotocHook for LoopInvariantRegister {
 
         gcx.has_loop_contracts = true;
 
-        if gcx.queries.args().unstable_features.contains(&"loop-contracts".to_string()) {
+        if gcx.queries.args().unstable_features.iter().any(|arg| arg == "loop-contracts") {
             // When loop-contracts is enabled, codegen
             // free(0)
             // goto target --- with loop contracts annotated.
@@ -1176,6 +1731,7 @@ fn handle_quantifier(
     let lower_bound_comparison = lower_bound.clone().le(new_variable_expr.clone());
     let upper_bound_comparison = new_variable_expr.clone().lt(upper_bound.clone());
     let range = lower_bound_comparison.and(upper_bound_comparison);
+    let definedness = codegen_quantifier_definedness(gcx, &instance, &fargs, loc);
 
     let quantifier_expr = match quantifier_kind {
         QuantifierKind::ForAll => {
@@ -1188,18 +1744,57 @@ fn handle_quantifier(
         }
     };
 
-    Stmt::block(
-        vec![
-            unwrap_or_return_codegen_unimplemented_stmt!(
-                gcx,
-                gcx.codegen_place_stable(assign_to, loc)
-            )
+    let assign =
+        unwrap_or_return_codegen_unimplemented_stmt!(gcx, gcx.codegen_place_stable(assign_to, loc))
             .goto_expr
-            .assign(quantifier_expr.cast_to(Type::CInteger(CIntType::Bool)), loc),
-            Stmt::goto(bb_label(target), loc),
-        ],
+            .assign(quantifier_expr.cast_to(Type::CInteger(CIntType::Bool)), loc);
+    Stmt::block(
+        definedness.into_iter().chain([assign, Stmt::goto(bb_label(target), loc)]).collect(),
         loc,
     )
+}
+
+/// In code that may run in a clause evaluation, a call of the predicate of a quantifier on a
+/// nondeterministic value of its range, before the quantified expression.
+///
+/// The code that a clause runs must be defined and must not assume a condition that may not
+/// hold, which codegen checks in that code (see `codegen_panic_in_clause_code`). The quantified
+/// expression keeps the value of the predicate, but not the checks of its code, such as a
+/// division by zero, a failed `assert!` or a `kani::assume`. The call runs that code with its
+/// checks, so a clause fails if they fail for some value of the range. The call changes no memory
+/// of the program: `ClauseEffectPass` rejects an effect in the code of a quantifier predicate.
+/// Without checks in the predicate (no assertion, assumption or call), there is nothing to keep.
+fn codegen_quantifier_definedness(
+    gcx: &mut GotocCtx,
+    instance: &Instance,
+    fargs: &[Expr],
+    loc: Location,
+) -> Option<Stmt> {
+    gcx.clause_depth_in_clause_code()?;
+    let closure = find_closure_instance(instance)?;
+    let body = match &gcx.symbol_table.lookup(closure.mangled_name())?.value {
+        SymbolValues::Stmt(stmt) => stmt.clone(),
+        _ => return None,
+    };
+    if !scan_quantifier_statement(&body, QuantifierScan::MayDiscard) {
+        return None;
+    }
+    let (lower_bound, upper_bound, predicate) = (&fargs[0], &fargs[1], &fargs[2]);
+    let typ = lower_bound.typ().clone();
+    let (value, value_decl) = gcx.decl_temp_variable(typ.clone(), Some(Expr::nondet(typ)), loc);
+    let mut stmts = vec![value_decl];
+    let env = if predicate.is_symbol() {
+        predicate.clone().address_of()
+    } else {
+        let (env, env_decl) =
+            gcx.decl_temp_variable(predicate.typ().clone(), Some(predicate.clone()), loc);
+        stmts.push(env_decl);
+        env.address_of()
+    };
+    let call = gcx.codegen_func_expr(closure, loc).call(vec![env, value.clone()]).as_stmt(loc);
+    let in_range = lower_bound.clone().le(value.clone()).and(value.lt(upper_bound.clone()));
+    stmts.push(in_range.if_then_else(call, None, loc));
+    Some(Stmt::block(stmts, loc))
 }
 
 /// Build a pure expression for the quantifier predicate by looking up the
@@ -1660,7 +2255,9 @@ fn collect_assignments(stmt: &Stmt, map: &mut HashMap<InternedString, Expr>) {
     }
 }
 
-pub fn fn_hooks() -> GotocHooks {
+/// The hooks of the code generation. `kani_functions` are the functions of the Kani library
+/// (see `find_kani_functions`): a hook of the Kani library only applies to its own function.
+pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
     let kani_lib_hooks = [
         (KaniHook::Assert, Rc::new(Assert) as Rc<dyn GotocHook>),
         (KaniHook::Assume, Rc::new(Assume)),
@@ -1668,21 +2265,40 @@ pub fn fn_hooks() -> GotocHooks {
         (KaniHook::Exists, Rc::new(Exists)),
         (KaniHook::Forall, Rc::new(Forall)),
         (KaniHook::Panic, Rc::new(Panic)),
+        (KaniHook::PanicAssert, Rc::new(PanicAssert)),
         (KaniHook::Check, Rc::new(Check)),
         (KaniHook::Cover, Rc::new(Cover)),
+        (KaniHook::InternalCover, Rc::new(InternalCover)),
         (KaniHook::AnyRaw, Rc::new(Nondet)),
         (KaniHook::SafetyCheck, Rc::new(SafetyCheck)),
         (KaniHook::SafetyCheckNoAssume, Rc::new(SafetyCheckNoAssume)),
         (KaniHook::IsAllocated, Rc::new(IsAllocated)),
+        (KaniHook::IsEnforcedContractInstance, Rc::new(IsEnforcedContractInstance)),
         (KaniHook::PointerObject, Rc::new(PointerObject)),
         (KaniHook::PointerOffset, Rc::new(PointerOffset)),
         (KaniHook::UnsupportedCheck, Rc::new(UnsupportedCheck)),
         (KaniHook::UntrackedDeref, Rc::new(UntrackedDeref)),
         (KaniHook::InitContracts, Rc::new(InitContracts)),
         (KaniHook::FloatToIntInRange, Rc::new(FloatToIntInRange)),
+        (KaniHook::ClauseEffectsEnter, Rc::new(ClauseHook::Enter)),
+        (KaniHook::ClauseEffectsExit, Rc::new(ClauseHook::Exit)),
+        (KaniHook::ClauseEffectsCheck, Rc::new(ClauseHook::Check)),
+        (KaniHook::ClauseMarkOwned, Rc::new(ClauseHook::MarkOwned)),
+        (KaniHook::ClauseWrite, Rc::new(ClauseHook::Write)),
+        (KaniHook::ClauseDealloc, Rc::new(ClauseHook::Dealloc)),
+        (KaniHook::ClauseForbid, Rc::new(ClauseHook::Forbid)),
+        (KaniHook::ContractAssume, Rc::new(ContractAssume)),
     ];
+    let kani_lib_hook_defs = kani_functions
+        .iter()
+        .filter_map(|(function, def)| match function {
+            KaniFunction::Hook(hook) => Some((*hook, *def)),
+            _ => None,
+        })
+        .collect();
     GotocHooks {
         kani_lib_hooks: HashMap::from(kani_lib_hooks),
+        kani_lib_hook_defs,
         other_hooks: vec![
             Rc::new(Panic),
             Rc::new(RustAlloc),
@@ -1696,6 +2312,13 @@ pub struct GotocHooks {
     /// Match functions that are unique and defined in the Kani library, which we can prefetch
     /// using `KaniFunctions`.
     kani_lib_hooks: HashMap<KaniHook, Rc<dyn GotocHook>>,
+    /// The function of the Kani library that each of these hooks replaces. A hook applies only
+    /// to that function: a function of another crate that carries the same `kanitool::fn_marker`
+    /// is an ordinary function, so that user code cannot produce, for example, the internal
+    /// covers that kani-driver relies on to detect vacuous harnesses. A second function with the
+    /// marker in the crate of the Kani library, which is `core` when Kani verifies the standard
+    /// library, is a compile error (see `duplicate_kani_functions`).
+    kani_lib_hook_defs: HashMap<KaniHook, FnDef>,
     /// Match functions that are not defined in the Kani library, which we cannot prefetch
     /// beforehand.
     other_hooks: Vec<Rc<dyn GotocHook>>,
@@ -1706,6 +2329,8 @@ impl GotocHooks {
         let fn_attr = attributes::fn_marker(instance.def);
         if let Some(ref fn_attr) = fn_attr
             && let Some(KaniFunction::Hook(hook)) = try_get_kani_function(fn_attr)
+            && self.kani_lib_hook_defs.get(&hook).map(|def| def.def_id())
+                == Some(instance.def.def_id())
         {
             return Some(self.kani_lib_hooks[&hook].clone());
         }

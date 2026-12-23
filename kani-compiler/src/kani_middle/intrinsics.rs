@@ -9,7 +9,7 @@ use rustc_index::IndexVec;
 use rustc_middle::mir::{Body, Const as mirConst, ConstValue, Operand, TerminatorKind};
 use rustc_middle::mir::{Local, LocalDecl};
 use rustc_middle::ty::{self, Ty, TyCtxt};
-use rustc_middle::ty::{Const, GenericArgsRef, IntrinsicDef};
+use rustc_middle::ty::{Const, GenericArgs, Intrinsic, IntrinsicDef};
 use rustc_span::Spanned;
 use rustc_span::symbol::{Symbol, sym};
 use tracing::{debug, trace};
@@ -33,13 +33,13 @@ impl<'tcx> ModelIntrinsics<'tcx> {
 
     pub fn transform(&self, body: &mut Body<'tcx>) {
         for block in body.basic_blocks.as_mut() {
-            let terminator = block.terminator_mut();
+            let terminator = &mut block.terminator;
             if let TerminatorKind::Call { func, args, .. } = &mut terminator.kind {
                 let func_ty = func.ty(&self.local_decls, self.tcx);
                 if let Some((intrinsic, generics)) = resolve_rust_intrinsic(self.tcx, func_ty) {
                     let intrinsic_name = intrinsic.name;
                     trace!(?func, ?intrinsic_name, "run_pass");
-                    if intrinsic_name == sym::simd_bitmask {
+                    if intrinsic_name == Intrinsic::Rustc(sym::simd_bitmask) {
                         self.replace_simd_bitmask(func, args, generics)
                     }
                 }
@@ -53,7 +53,7 @@ impl<'tcx> ModelIntrinsics<'tcx> {
         &self,
         func: &mut Operand<'tcx>,
         args: &[Spanned<Operand<'tcx>>],
-        gen_args: GenericArgsRef<'tcx>,
+        gen_args: GenericArgs<'tcx>,
     ) {
         assert_eq!(args.len(), 1);
         let tcx = self.tcx;
@@ -98,7 +98,7 @@ fn simd_len_and_type<'tcx>(tcx: TyCtxt<'tcx>, simd_ty: Ty<'tcx>) -> (Const<'tcx>
                 .skip_normalization();
 
             match f0_ty.kind() {
-                ty::Array(elem_ty, len) => (*len, *elem_ty),
+                ty::Array(elem_ty, len) => (len, elem_ty),
                 _ => (Const::from_target_usize(tcx, variant.fields.len() as u64), f0_ty),
             }
         }
@@ -109,8 +109,8 @@ fn simd_len_and_type<'tcx>(tcx: TyCtxt<'tcx>, simd_ty: Ty<'tcx>) -> (Const<'tcx>
 fn resolve_rust_intrinsic<'tcx>(
     tcx: TyCtxt<'tcx>,
     func_ty: Ty<'tcx>,
-) -> Option<(IntrinsicDef, GenericArgsRef<'tcx>)> {
-    if let ty::FnDef(def_id, args) = *func_ty.kind()
+) -> Option<(IntrinsicDef, GenericArgs<'tcx>)> {
+    if let ty::FnDef(def_id, args) = func_ty.kind()
         && let Some(symbol) = tcx.intrinsic(def_id)
     {
         return Some((symbol, args.skip_binder()));

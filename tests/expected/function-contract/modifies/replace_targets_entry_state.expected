@@ -1,0 +1,21 @@
+rec::{closure#1}.assertion\
+- Status: FAILURE\
+- Description: "|&r| !outer || !r"
+
+stub_prefix.panic\
+- Status: FAILURE\
+- Description: ""prefix(2, ..) keeps a[0]""
+
+stub_select_separate.panic\
+- Status: FAILURE\
+- Description: ""select_separate(false, ..) keeps cells[0]""
+
+stub_select.panic\
+- Status: FAILURE\
+- Description: ""select(false, ..) keeps cells[0]""
+
+Verification failed for - check_rec
+Verification failed for - stub_prefix
+Verification failed for - stub_select_separate
+Verification failed for - stub_select
+Complete - 3 successfully verified harnesses, 4 failures, 7 total.

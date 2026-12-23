@@ -13,7 +13,9 @@
 
 #![feature(intrinsics, rustc_attrs)]
 
-// Body-less, declared exactly as `core::intrinsics::size_of` is.
+// Body-less, declared exactly as `core::intrinsics::size_of` is. Since rust-lang/rust#165769 an
+// intrinsic without a fallback body has no MIR, so autoharness doesn't list it at all. It stays here
+// to check that it doesn't break the run.
 #[rustc_nounwind]
 #[rustc_intrinsic]
 #[rustc_comptime]

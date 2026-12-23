@@ -1,0 +1,4 @@
+- Status: FAILURE\
+- Description: "contract clause calls the foreign function `strlen`"
+
+Verification failed for - f_check

@@ -1,0 +1,12 @@
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"\
+assume_and_dealloc.rs:8:20 in function big::
+
+- Status: FAILURE\
+- Description: "contract clause deallocates memory that it did not allocate"
+
+Verification failed for - assume_check
+Verification failed for - assume_replace
+Verification failed for - dealloc_check
+Verification failed for - dealloc_replace
+Complete - 0 successfully verified harnesses, 4 failures, 4 total.

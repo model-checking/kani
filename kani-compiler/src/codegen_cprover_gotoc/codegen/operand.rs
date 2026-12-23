@@ -451,13 +451,17 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         let base_addr = match GlobalAlloc::from(alloc_id) {
             GlobalAlloc::Function(instance) => {
                 // We want to return the function pointer (not to be confused with function item)
-                self.codegen_func_expr(instance, loc).address_of()
+                if instance.is_foreign_item() && !instance.has_body() {
+                    self.codegen_foreign_fn_pointer(instance, loc)
+                } else {
+                    self.codegen_func_expr(instance, loc).address_of()
+                }
             }
             GlobalAlloc::Static(def) => {
                 if is_anon_static(self.tcx, def.def_id()) {
                     let alloc = def.eval_initializer().unwrap();
                     let name = format!("{}::{alloc_id:?}", self.full_crate_name());
-                    self.codegen_nested_static_allocation(&alloc, Some(name), loc)
+                    self.codegen_nested_static_allocation(&alloc, name, loc)
                 } else {
                     self.codegen_static_pointer(def)
                 }
@@ -573,6 +577,9 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     has_interior_mutabity,
                     is_definitely_const,
                 );
+                // Only constant allocations may be shared. Statics have their own storage
+                // and must never be reused for a constant with the same bytes.
+                self.alloc_map.insert(alloc.clone(), alloc_name.clone());
                 alloc_name
             }
             Some(name) => name.clone(),
@@ -586,13 +593,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     fn codegen_nested_static_allocation(
         &mut self,
         alloc: &Allocation,
-        name: Option<String>,
+        name: String,
         loc: Location,
     ) -> Expr {
-        // The memory behind this allocation isn't constant, but codegen_alloc_in_memory (which codegen_const_allocation calls)
-        // uses alloc's mutability field to set the const-ness of the allocation in CBMC's symbol table,
-        // so we can reuse the code and without worrying that the allocation is set as immutable.
-        self.codegen_const_allocation(alloc, name, loc, false)
+        // The memory behind this allocation isn't constant. codegen_alloc_in_memory uses alloc's
+        // mutability field to set the const-ness of the allocation in CBMC's symbol table.
+        if self.symbol_table.lookup(&name).is_none() {
+            self.codegen_alloc_in_memory(alloc.clone(), name.clone(), loc, false, false);
+        }
+        self.symbol_table.lookup(name).unwrap().to_expr().address_of()
     }
 
     /// Insert an allocation into the goto symbol table, and generate an init value.
@@ -664,8 +673,6 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             loc,
             init_fn,
         );
-
-        self.alloc_map.insert(alloc, name);
     }
 
     /// This is an internal helper function for `codegen_alloc_in_memory`.
@@ -763,9 +770,12 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// For a given function instance, generate a ZST struct and return a singleton reference to that.
     /// This is the Rust "function item". See <https://doc.rust-lang.org/reference/types/function-item.html>
     /// This is not the function pointer, for that use `codegen_func_expr`.
+    ///
+    /// The singleton does not refer to the function's symbol, which may not exist: like rustc's
+    /// collector, reachability does not always collect a function whose item is never called or
+    /// converted to a function pointer, e.g. one that is only stored in a struct field.
     fn codegen_fn_item(&mut self, instance: Instance, loc: Location) -> Expr {
-        let func_symbol = self.codegen_func_symbol(instance);
-        let mangled_name = func_symbol.name;
+        let mangled_name = instance.mangled_name();
         let fn_item_struct_ty = self.codegen_fndef_type_stable(instance);
         // This zero-sized object that a function name refers to in Rust is globally unique, so we create such a global object.
         let fn_singleton_name = format!("{mangled_name}::FnDefSingleton");

@@ -26,6 +26,7 @@ mod iter;
 mod mem;
 mod mem_init;
 mod models;
+mod valid_value;
 
 pub use kani_macros::*;
 
@@ -62,6 +63,10 @@ macro_rules! kani_lib {
 
             mod mem_init {
                 kani_core::kani_mem_init!(core);
+            }
+
+            mod valid_value {
+                kani_core::kani_valid_value!(core);
             }
         }
     };
@@ -106,6 +111,14 @@ macro_rules! kani_lib {
             //!    That is, reference and pointer accesses cannot be interleaved.
             //!
             //! Kani is able to verify #1, #2, and #3 today.
+            //!
+            //! The functions here accept pointers to any `T: PointeeSized`. For a type with no known
+            //! size or alignment, such as an `extern type`, the predicates that depend on them return
+            //! `false`, and `checked_size_of_raw` and `checked_align_of_raw` return `None`. Under
+            //! concrete playback these run as ordinary Rust, which can only compute the size of a
+            //! value whose size is known at run time, so there `T` must be `MetaSized`: code that
+            //! relies on the looser bound does not build for concrete playback. `same_allocation`
+            //! does not depend on size and accepts any `T: PointeeSized` in both modes.
             kani_core::kani_mem!(std);
         }
 
@@ -124,6 +137,15 @@ macro_rules! kani_lib {
             //! Note that for each harness, tracked object and tracked offset are chosen non-deterministically,
             //! so calls to `is_xxx_initialized` should be only used in assertion contexts.
             kani_core::kani_mem_init!(std);
+        }
+
+        mod valid_value {
+            //! State for `-Z valid-value-checks`: whether the bytes a typed read covers may have
+            //! been written without a type check, as `write_bytes` and copies write them. Like
+            //! memory initialization, it is tracked for one byte chosen nondeterministically per
+            //! harness, so a read of an invalid value at any byte is found by the execution that
+            //! tracks that byte.
+            kani_core::kani_valid_value!(std);
         }
     };
 }
@@ -269,6 +291,29 @@ macro_rules! kani_intrinsics {
         #[inline(never)]
         #[kanitool::fn_marker = "CoverHook"]
         pub const fn cover(_cond: bool, _msg: &'static str) {}
+
+        /// A cover of one of Kani's own vacuity checks: the cover that an automatic harness
+        /// reaches before it calls the function under test, and the two covers of a contract
+        /// check (see `internal::contract_check_mode` and
+        /// `internal::contract_precondition_holds`).
+        ///
+        /// Kani generates it like [`cover`], but with a location that has no file. The location
+        /// of an ordinary user cover has one, so kani-driver can tell these covers from a user
+        /// cover with the same text. Kani ignores the marker of this hook on a function of
+        /// another crate, and reports a compile error for a second function with it in the crate
+        /// of the Kani library (`core`, when Kani verifies the standard library).
+        ///
+        /// This is not a defense against deliberate misuse. A dependency compiled with
+        /// `--remap-path-prefix` that maps its source file to an empty path has covers without a
+        /// file. A harness that calls the `#[doc(hidden)]` functions
+        /// `internal::contract_check_mode` or `internal::contract_precondition_holds` itself
+        /// reaches their covers. And when Kani verifies the standard library, this function is in
+        /// `core`, so a harness in `core` can call it. Each of these can defeat the vacuity check
+        /// of a harness.
+        #[inline(never)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "InternalCoverHook"]
+        pub(crate) const fn internal_cover(_cond: bool, _msg: &'static str) {}
 
         /// This creates an symbolic *valid* value of type `T`. You can assign the return value of this
         /// function to a variable that you want to make symbolic.
@@ -473,9 +518,9 @@ macro_rules! kani_intrinsics {
         #[inline(never)]
         #[doc(hidden)]
         pub fn any_modifies<T>() -> T {
-            // This function should not be reacheable.
-            // Users must include `#[kani::recursion]` in any function contracts for recursive functions;
-            // otherwise, this might not be properly instantiate. We mark this as unreachable to make
+            // This function should not be reachable: Kani replaces every call to it in the
+            // contract replacements that a harness may run (a verified stub, or the recursive
+            // calls of the function under verification). We mark this as unreachable to make
             // sure Kani doesn't report any false positives.
             unreachable!()
         }
@@ -558,6 +603,19 @@ macro_rules! kani_intrinsics {
             panic!("{}", message)
         }
 
+        /// A Rust assertion: like [`assert`], but a failure is a panic rather than a Kani check.
+        ///
+        /// Kani's `assert!`, `assert_eq!` and `assert_ne!` overrides call this function, so
+        /// `#[kani::should_panic]` and `--prove-safety-only` treat their failures as panics, and
+        /// treat `kani::assert` failures as failed checks. For concrete executions, it invokes the
+        /// regular `core::assert!()` macro.
+        #[inline(never)]
+        #[kanitool::fn_marker = "PanicAssertHook"]
+        #[doc(hidden)]
+        pub const fn panic_assert(cond: bool, msg: &'static str) {
+            assert!(cond, "{}", msg);
+        }
+
         #[doc(hidden)]
         #[allow(dead_code)]
         #[kanitool::fn_marker = "SafetyCheckHook"]
@@ -580,6 +638,22 @@ macro_rules! kani_intrinsics {
 
             #[cfg(feature = "concrete_playback")]
             assert!(cond, "Safety check failed: {msg}");
+        }
+
+        /// Whether the function that calls this is the instance of the function under contract
+        /// verification whose `modifies` clause the contract instrumentation enforces in this
+        /// harness. Kani picks that instance after it transforms the bodies, so it generates the
+        /// result with the code of the caller (see `internal::contract_check_mode`).
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #[kanitool::fn_marker = "IsEnforcedContractInstanceHook"]
+        #[inline(never)]
+        pub(crate) fn is_enforced_contract_instance() -> bool {
+            #[cfg(not(feature = "concrete_playback"))]
+            return kani_intrinsic();
+
+            #[cfg(feature = "concrete_playback")]
+            true
         }
 
         /// This should indicate that Kani does not support a certain operation.
@@ -687,6 +761,28 @@ macro_rules! kani_intrinsics {
             #[kanitool::fn_marker = "InitContractsHook"]
             pub fn init_contracts() {}
 
+            /// Forget `closure` without dropping the values that it captures by value.
+            ///
+            /// A contract replacement builds a closure with the body of the function, which it
+            /// never calls, to take out of the replacement the arguments that the body consumes,
+            /// and forgets it, so that their destructors do not run. The contract describes
+            /// what happens to these arguments. The `FnOnce` bound makes the compiler infer the
+            /// closure as `FnOnce`, like the closures of the contract (see #3764).
+            #[doc(hidden)]
+            #[inline(always)]
+            pub fn forget_captures<T, F: FnOnce() -> T>(closure: F) {
+                core::mem::forget(closure)
+            }
+
+            /// Keep a value that `old` saves without ever dropping it: the program does not have
+            /// the value, so its destructor is not part of the program's behavior. The contract
+            /// macros read it through `Deref`.
+            #[doc(hidden)]
+            #[inline(always)]
+            pub fn keep_saved_value<T>(value: T) -> core::mem::ManuallyDrop<T> {
+                core::mem::ManuallyDrop::new(value)
+            }
+
             /// This should only be used within contracts. The intent is to
             /// perform type inference on a closure's argument
             #[doc(hidden)]
@@ -701,19 +797,47 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[doc(hidden)]
             pub unsafe fn write_any<T: ?Sized>(_pointer: *mut T) {
-                // This function should not be reacheable.
-                // Users must include `#[kani::recursion]` in any function contracts for recursive functions;
-                // otherwise, this might not be properly instantiate. We mark this as unreachable to make
-                // sure Kani doesn't report any false positives.
+                // This function should not be reachable: Kani replaces every call to it in the
+                // contract replacements that a harness may run. We mark this as unreachable to
+                // make sure Kani doesn't report any false positives.
                 super::kani_intrinsic()
             }
 
             /// Fill in a slice with kani::any.
             /// Intended as a post compilation replacement for write_any
+            ///
+            /// Each element is written through a raw pointer with `write_any_slim`, so the target
+            /// may hold uninitialized memory under `-Z uninit-checks`, see
+            /// <https://github.com/model-checking/kani/issues/5181>.
             #[kanitool::fn_marker = "WriteAnySliceModel"]
             #[inline(always)]
             pub unsafe fn write_any_slice<T: Arbitrary>(slice: *mut [T]) {
-                (*slice).fill_with(T::any)
+                let data = slice.cast::<T>();
+                let len = slice.len();
+                let size = match len.checked_mul(core::mem::size_of::<T>()) {
+                    Some(size) if size <= isize::MAX as usize => size,
+                    _ => {
+                        super::safety_check(
+                            false,
+                            "Slice modifies target size must not exceed isize::MAX",
+                        );
+                        return;
+                    }
+                };
+
+                // A slice pointer must be aligned and non-null even when the slice is empty.
+                // A nonempty byte range must be allocated before any element is written.
+                super::safety_check(data.is_aligned(), "Slice modifies target must be aligned");
+                super::safety_check(!data.is_null(), "Slice modifies target must be non-null");
+                super::safety_check(
+                    // SAFETY: only used as an assertion.
+                    size == 0 || unsafe { super::mem::is_allocated(data.cast::<()>(), size) },
+                    "Slice modifies target must be allocated",
+                );
+                for i in 0..len {
+                    // SAFETY: the element is within the target checked above.
+                    unsafe { write_any_slim(data.add(i)) };
+                }
             }
 
             /// Fill in a pointer with kani::any.
@@ -757,7 +881,13 @@ macro_rules! kani_intrinsics {
             #[allow(dead_code)]
             #[kanitool::fn_marker = "RunLoopContractModel"]
             fn run_loop_contract_fn<F: Fn() -> bool>(func: &F, _transformed: usize) -> bool {
-                func()
+                // The evaluation of a loop invariant is a clause evaluation. The closure ends
+                // with the check, which reports a failure at the invariant. The check here also
+                // runs after a `return` from the closure, e.g. one that a macro hides.
+                enter_contract_clause();
+                let result = clause_effects_check(func());
+                exit_contract_clause();
+                result
             }
 
             /// This is used by contracts to select which version of the contract to use during codegen.
@@ -767,10 +897,7 @@ macro_rules! kani_intrinsics {
             /// Keep the original body.
             pub const ORIGINAL: Mode = 0;
 
-            /// Run the check with recursion support.
-            pub const RECURSION_CHECK: Mode = 1;
-
-            /// Run the simple check with no recursion support.
+            /// Run the check of the function under contract verification.
             pub const SIMPLE_CHECK: Mode = 2;
 
             /// Stub the body with its contract.
@@ -778,6 +905,164 @@ macro_rules! kani_intrinsics {
 
             /// Insert the contract into the body of the function as assertion(s).
             pub const ASSERT: Mode = 4;
+
+            /// Fail verification: the function under contract verification re-entered itself,
+            /// but Kani did not detect this recursion at compile time, so it cannot use the
+            /// contract for the recursive call. Only used as the `reentry` mode of
+            /// [contract_check_mode]; the compiler checks for this value after the call.
+            pub const UNDETECTED_RECURSION: Mode = 5;
+
+            /// Fail verification, and then check the contract as for `SIMPLE_CHECK`: the harness
+            /// called the function under contract verification again after the check of an
+            /// earlier call ended, which starts a second check. Only returned by
+            /// [contract_check_mode]; the compiler checks for this value after the call.
+            pub const SECOND_CHECK: Mode = 6;
+
+            /// Fail verification, and then check the contract as for `SIMPLE_CHECK`: the first
+            /// check of the harness starts on an instance of the function under contract
+            /// verification whose `modifies` clause the contract instrumentation does not
+            /// enforce. Only returned by [contract_check_mode]; the compiler checks for this
+            /// value after the call.
+            pub const UNENFORCED_CHECK: Mode = 7;
+
+            /// Identifies the instance of the function under contract verification whose
+            /// check is in progress, or `0` if none is. Set by [contract_check_mode] when the
+            /// harness calls the function, and cleared by [end_contract_check] when the check
+            /// returns. A call made while the check is in progress is a re-entry if it is a
+            /// call to the same instance, and any other call otherwise.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefix, see `CONTRACT_CLAUSE_DEPTH`).
+            #[unsafe(export_name = "__CPROVER_kani_contract_checked_instance")]
+            static mut CONTRACT_CHECKED_INSTANCE: usize = 0;
+
+            /// Whether a contract check started in this run. Set by [contract_check_mode] with
+            /// `CONTRACT_CHECKED_INSTANCE`, and never cleared.
+            ///
+            /// A harness checks the contract of one call, and the instrumentation enforces the
+            /// frame of one instance. So [contract_check_mode] returns `SECOND_CHECK` for any
+            /// later check, which fails verification.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefix, see `CONTRACT_CLAUSE_DEPTH`).
+            #[unsafe(export_name = "__CPROVER_kani_contract_check_started")]
+            static mut CONTRACT_CHECK_STARTED: bool = false;
+
+            /// The mode of a call to an instance of the function under contract verification.
+            ///
+            /// Kani replaces the mode selection of every instance of that function with a call
+            /// to this function, where `instance` is a nonzero identifier of the instance. The
+            /// first call checks the contract (`SIMPLE_CHECK`) and records the instance. While
+            /// the check is in progress, a call to the same instance is a re-entry and uses
+            /// `reentry` (`REPLACE` to apply the contract as induction hypothesis, or
+            /// `UNDETECTED_RECURSION` if Kani did not detect the recursion at compile time), and
+            /// a call to another instance uses `nested`. A call after the check ended would
+            /// start a second check, and fails verification (`SECOND_CHECK`, see
+            /// `CONTRACT_CHECK_STARTED`).
+            ///
+            /// `enforced` says whether `instance` is the instance whose `modifies` clause the
+            /// contract instrumentation enforces (see `check_contract_instance` in kani-compiler).
+            /// A first check that starts on another instance would not have its frame checked, so
+            /// it fails verification (`UNENFORCED_CHECK`).
+            ///
+            /// Calls made while evaluating a contract clause use the original body, and do not
+            /// start a check. The exception is a re-entry that Kani did not detect at compile
+            /// time: like a re-entry from the body, it uses `UNDETECTED_RECURSION`, so that every
+            /// recursion that Kani misses fails verification.
+            ///
+            /// The first call also reaches an internal cover (see `internal_cover`),
+            /// which kani-driver recognizes by its location without a file, its description
+            /// (`kani_metadata::CONTRACT_VACUITY_COVER`) and this function: if no execution
+            /// reaches it, the harness checks nothing, and kani-driver reports it as vacuous.
+            ///
+            /// See [enter_contract_clause] regarding the symbol name.
+            ///
+            /// It only reads and writes the contract state in statics, whose addresses are
+            /// always valid, so Kani does not add pointer checks to it (as for the functions of
+            /// `mem_init`). The same holds for [end_contract_check].
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ContractCheckModeModel"]
+            #[kanitool::disable_checks(pointer)]
+            #[unsafe(export_name = "__VERIFIER_kani_contract_check_mode")]
+            pub fn contract_check_mode(
+                instance: usize,
+                reentry: Mode,
+                nested: Mode,
+                enforced: bool,
+            ) -> Mode {
+                unsafe {
+                    if CONTRACT_CLAUSE_DEPTH > 0 {
+                        if CONTRACT_CHECKED_INSTANCE == instance && reentry == UNDETECTED_RECURSION
+                        {
+                            UNDETECTED_RECURSION
+                        } else {
+                            ORIGINAL
+                        }
+                    } else if CONTRACT_CHECKED_INSTANCE == 0 {
+                        CONTRACT_CHECKED_INSTANCE = instance;
+                        if CONTRACT_CHECK_STARTED {
+                            SECOND_CHECK
+                        } else {
+                            CONTRACT_CHECK_STARTED = true;
+                            super::internal_cover(
+                                true,
+                                "proof_for_contract: an execution reaches the contract check",
+                            );
+                            if enforced { SIMPLE_CHECK } else { UNENFORCED_CHECK }
+                        }
+                    } else if CONTRACT_CHECKED_INSTANCE == instance {
+                        reentry
+                    } else {
+                        nested
+                    }
+                }
+            }
+
+            /// Mark that the contract check started by [contract_check_mode] assumed the
+            /// precondition, and is about to run the body. The check closure calls this function
+            /// right before it calls the body.
+            ///
+            /// It reaches an internal cover (see `internal_cover`), which kani-driver
+            /// recognizes by its location without a file, its description
+            /// (`kani_metadata::CONTRACT_PRECONDITION_COVER`) and this function: if an execution
+            /// reaches the check but none reaches this cover, no input of the harness satisfies
+            /// the precondition, so the check checks nothing, and kani-driver reports the harness
+            /// as vacuous.
+            #[doc(hidden)]
+            #[inline(never)]
+            pub fn contract_precondition_holds() {
+                super::internal_cover(
+                    true,
+                    "proof_for_contract: an execution satisfies the precondition of the contract",
+                );
+            }
+
+            /// Mark the end of the contract check started by [contract_check_mode].
+            ///
+            /// See [enter_contract_clause] regarding the symbol name.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "EndContractCheckModel"]
+            #[kanitool::disable_checks(pointer)]
+            #[unsafe(export_name = "__VERIFIER_kani_end_contract_check")]
+            pub fn end_contract_check() {
+                unsafe {
+                    CONTRACT_CHECKED_INSTANCE = 0;
+                }
+            }
+
+            /// Run the check closure of the function under contract verification, then mark
+            /// the end of the check. Kani uses this body for `kani_register_contract` when it
+            /// registers that closure.
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[kanitool::fn_marker = "RunContractCheckModel"]
+            fn run_contract_check_fn<T, F: FnOnce() -> T>(func: F) -> T {
+                let result = func();
+                end_contract_check();
+                result
+            }
 
             /// Tracks whether execution is currently evaluating a contract
             /// clause (requires / ensures / modifies expression). Nesting is
@@ -792,19 +1077,106 @@ macro_rules! kani_intrinsics {
             /// dispatch (including OUTSIDE any enter/exit bracket) without
             /// risking a spuriously-nonzero havocked value causing a call to
             /// be mis-dispatched to the original body.
+            ///
+            /// The prefix also keeps CBMC from havocking the static: its
+            /// `--nondet-static` (which the contract instrumentation applies
+            /// to the other statics) skips `__CPROVER_` symbols. So the static
+            /// keeps its zero initializer, which CBMC applies once, before
+            /// the harness runs. The same holds for the other contract state
+            /// in this module. Kani does not reset this state when a harness
+            /// starts: a harness is also an ordinary function, which the code
+            /// under verification may call while a contract check is in
+            /// progress, and such a call must not change the state of that
+            /// check.
             #[unsafe(export_name = "__CPROVER_kani_contract_clause_depth")]
             static mut CONTRACT_CLAUSE_DEPTH: usize = 0;
 
-            /// Resets the clause-depth counter at harness entry. Static
-            /// variables are not reliably zero-initialized in every
-            /// verification configuration, so harnesses reset the counter
-            /// explicitly before the first contract dispatch.
+            /// Whether a panic is permitted by the `panics_only_if` / `panics_if` clauses of the
+            /// function under contract verification, for the current call. In a
+            /// `proof_for_contract` harness whose target has one of these clauses, Kani checks
+            /// this flag at every panic site, instead of failing unconditionally.
+            ///
+            /// Like `CONTRACT_CLAUSE_DEPTH`, the state is verifier-internal (hence the
+            /// `__CPROVER_` symbol prefixes, see `CONTRACT_CLAUSE_DEPTH`). Kani's compiler
+            /// refers to this symbol by name.
+            #[unsafe(export_name = "__CPROVER_kani_panic_permitted")]
+            static mut PANIC_PERMITTED: bool = false;
+            /// Whether a `panics_only_if` condition was recorded for the current call.
+            #[unsafe(export_name = "__CPROVER_kani_panics_only_if_set")]
+            static mut PANICS_ONLY_IF_SET: bool = false;
+            /// The recorded `panics_only_if` condition.
+            #[unsafe(export_name = "__CPROVER_kani_panics_only_if")]
+            static mut PANICS_ONLY_IF: bool = false;
+            /// The recorded `panics_if` condition, `false` if there is none.
+            #[unsafe(export_name = "__CPROVER_kani_panics_if")]
+            static mut PANICS_IF: bool = false;
+
+            /// The panic-permission state of a call, saved on entry and restored on return.
+            #[doc(hidden)]
+            #[derive(Clone, Copy)]
+            pub struct PanicPermission {
+                only_if_set: bool,
+                only_if: bool,
+                must: bool,
+            }
+
+            /// Record the `panics_only_if` condition of the function under contract
+            /// verification, on entry. Returns the state to restore on return.
+            ///
+            /// A panic is permitted if the `panics_only_if` condition holds or, without a
+            /// `panics_only_if` clause, if the `panics_if` condition holds. All accesses to the
+            /// state happen directly in the `__VERIFIER`-named functions, so that CBMC's
+            /// contract instrumentation does not check them against the write set of the
+            /// function under contract (see [enter_contract_clause]).
             #[doc(hidden)]
             #[inline(never)]
-            #[kanitool::fn_marker = "ResetContractClauseDepthModel"]
-            pub fn reset_contract_clause_depth() {
+            #[kanitool::fn_marker = "SetPanicsOnlyIfModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_set_panics_only_if")]
+            pub fn set_panics_only_if(cond: bool) -> PanicPermission {
                 unsafe {
-                    CONTRACT_CLAUSE_DEPTH = 0;
+                    let prev = PanicPermission {
+                        only_if_set: PANICS_ONLY_IF_SET,
+                        only_if: PANICS_ONLY_IF,
+                        must: PANICS_IF,
+                    };
+                    PANICS_ONLY_IF_SET = true;
+                    PANICS_ONLY_IF = cond;
+                    PANIC_PERMITTED = cond;
+                    prev
+                }
+            }
+
+            /// Record the `panics_if` condition of the function under contract verification,
+            /// on entry. Returns the state to restore on return.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "SetPanicsIfModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_set_panics_if")]
+            pub fn set_panics_if(cond: bool) -> PanicPermission {
+                unsafe {
+                    let prev = PanicPermission {
+                        only_if_set: PANICS_ONLY_IF_SET,
+                        only_if: PANICS_ONLY_IF,
+                        must: PANICS_IF,
+                    };
+                    PANICS_IF = cond;
+                    PANIC_PERMITTED = if PANICS_ONLY_IF_SET { PANICS_ONLY_IF } else { cond };
+                    prev
+                }
+            }
+
+            /// Restore the panic-permission state saved by [set_panics_only_if] or
+            /// [set_panics_if], when the function returns.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "RestorePanicPermissionModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_restore_panic_permission")]
+            pub fn restore_panic_permission(prev: PanicPermission) {
+                unsafe {
+                    PANICS_ONLY_IF_SET = prev.only_if_set;
+                    PANICS_ONLY_IF = prev.only_if;
+                    PANICS_IF = prev.must;
+                    PANIC_PERMITTED = if prev.only_if_set { prev.only_if } else { prev.must };
                 }
             }
 
@@ -835,6 +1207,9 @@ macro_rules! kani_intrinsics {
                         CONTRACT_CLAUSE_DEPTH = depth + 1;
                     }
                 }
+                // Every evaluation, also a nested one, may be the one that the effect check
+                // tracks: the hook reads the depth of the evaluation that starts.
+                clause_effects_enter();
             }
 
             /// Marks the end of the evaluation of a contract clause.
@@ -845,6 +1220,8 @@ macro_rules! kani_intrinsics {
             #[kanitool::fn_marker = "ExitContractClauseModel"]
             #[unsafe(export_name = "__VERIFIER_kani_exit_contract_clause")]
             pub fn exit_contract_clause() {
+                // The hook reads the depth of the evaluation that ends.
+                clause_effects_exit();
                 unsafe {
                     let depth = CONTRACT_CLAUSE_DEPTH;
                     if depth > 0 {
@@ -853,18 +1230,126 @@ macro_rules! kani_intrinsics {
                 }
             }
 
+            // The clause effect check: a clause evaluation must leave every object that existed
+            // when it started as it found it, also an evaluation nested in another one. The check
+            // tracks one evaluation at a time, chosen nondeterministically when it starts, at any
+            // depth. The tracked evaluation chooses one object nondeterministically. The first
+            // write to that object, if the evaluation did not create it, saves one of its bytes,
+            // also chosen nondeterministically, and the end of the evaluation checks that the byte
+            // has its saved value. Over all choices, this checks every byte of every object for
+            // every evaluation. The `ClauseEffectPass` of the compiler inserts the calls to these
+            // functions, and codegen implements the hooks. See
+            // `docs/src/contract-clause-effects.md`.
+            //
+            // The state is verifier-internal (`__CPROVER_kani_clause_*` symbols, created by
+            // codegen), like `CONTRACT_CLAUSE_DEPTH`. Only the `__VERIFIER` functions below and
+            // `enter_contract_clause` / `exit_contract_clause` write it, so that DFCC does not
+            // check those writes against the frame of the function under contract.
+
+            /// Start a clause evaluation: if the check tracks none, choose whether to track this
+            /// one, and its object.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsEnterHook"]
+            fn clause_effects_enter() {}
+
+            /// End a clause evaluation: stop the effect tracking if the check tracks this one.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsExitHook"]
+            fn clause_effects_exit() {}
+
+            /// Check, at the end of a clause, that its evaluation left the byte that it tracks
+            /// unchanged, and return `value`, the value of the clause. The contract macros call
+            /// it after the value of the clause is computed and its temporaries are dropped,
+            /// before the clause guard is dropped. The value goes through the call, so that the
+            /// code that uses it writes it after the evaluation. It only reads the state, so
+            /// codegen inlines it, and a failure points at the clause.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseEffectsCheckHook"]
+            pub fn clause_effects_check<T>(value: T) -> T {
+                value
+            }
+
+            /// Record that the object of `ptr` was created during the clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_mark_owned")]
+            pub fn clause_mark_owned(ptr: *const ()) {
+                clause_mark_owned_hook(ptr)
+            }
+
+            /// Record a write to the object of `ptr` during a clause evaluation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteModel"]
+            #[unsafe(export_name = "__VERIFIER_kani_clause_write")]
+            pub fn clause_write(ptr: *const ()) {
+                clause_write_hook(ptr)
+            }
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseMarkOwnedHook"]
+            fn clause_mark_owned_hook(_ptr: *const ()) {}
+
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseWriteHook"]
+            fn clause_write_hook(_ptr: *const ()) {}
+
+            /// Check that a deallocation of the object of `ptr` during a clause evaluation is of
+            /// an object that the evaluation created. It only reads the state, so codegen inlines
+            /// it at the deallocation.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseDeallocHook"]
+            pub fn clause_dealloc(_ptr: *const ()) {}
+
+            /// Fail verification with `msg` if a clause is being evaluated: an operation that a
+            /// clause must not perform, such as a call to a foreign function.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ClauseForbidHook"]
+            pub fn clause_forbid(_msg: &'static str) {}
+
+            /// Assume `cond`, for the assumptions of the contract itself: the precondition in a
+            /// contract check, and the postcondition in a contract replacement. Unlike
+            /// `kani::assume`, it is not checked when a clause is being evaluated, so that a
+            /// clause can call a function that is replaced by its contract.
+            #[doc(hidden)]
+            #[inline(never)]
+            #[kanitool::fn_marker = "ContractAssumeHook"]
+            pub fn contract_assume(_cond: bool) {}
+
             /// RAII guard returned by [enter_contract_clause_guard]. Its
             /// `Drop` impl calls [exit_contract_clause] so the counter is
             /// balanced even when the bracketed expression exits its
             /// enclosing function early (via `?` / `return`) or panics-
             /// unwinds. This prevents the depth from leaking to a nonzero
             /// value outside a clause and mis-dispatching later calls.
+            ///
+            /// The contract macros set `done` once the clause has produced its value. A guard
+            /// dropped without it means that the clause left the code that evaluates it before
+            /// it produced its value, e.g. by a `return` that a macro call hides from the
+            /// compile-time check of the contract macros, so it fails verification.
             #[doc(hidden)]
-            pub struct ContractClauseGuard;
+            pub struct ContractClauseGuard {
+                #[doc(hidden)]
+                pub done: bool,
+            }
 
             impl Drop for ContractClauseGuard {
                 #[inline(never)]
                 fn drop(&mut self) {
+                    if !self.done {
+                        clause_forbid(
+                            "contract clause exits early with `return`, `?`, `break` or \
+                             `continue`",
+                        );
+                    }
                     exit_contract_clause();
                 }
             }
@@ -877,7 +1362,7 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             pub fn enter_contract_clause_guard() -> ContractClauseGuard {
                 enter_contract_clause();
-                ContractClauseGuard
+                ContractClauseGuard { done: false }
             }
 
             /// Whether execution is currently evaluating a contract clause.

@@ -51,10 +51,13 @@ pub fn split_for_remembers(stmts: &[Stmt], contract_mode: ContractMode) -> (&[St
         ContractMode::Replace | ContractMode::Assert => "assert",
     };
 
+    // Only the leading statements are preconditions: in assert mode, postconditions are also
+    // `kani::assert` calls, but they come after the body.
     for stmt in stmts {
-        if stmt_is_precondition(stmt, check_str) {
-            pos += 1;
+        if !stmt_is_precondition(stmt, check_str) {
+            break;
         }
+        pos += 1;
     }
     stmts.split_at(pos)
 }
@@ -64,9 +67,10 @@ fn is_kani_check_call(expr: &Expr, check_str: &str) -> bool {
     if let Expr::Call(ExprCall { func, .. }) = expr
         && let Expr::Path(ExprPath { path: Path { segments, .. }, .. }) = func.as_ref()
     {
-        let first_two_idents =
-            segments.iter().take(2).map(|sgmt| sgmt.ident.to_string()).collect::<Vec<_>>();
-        first_two_idents == vec!["kani", check_str]
+        let idents = segments.iter().map(|sgmt| sgmt.ident.to_string()).collect::<Vec<_>>();
+        // A check closure assumes its preconditions with `kani::internal::contract_assume`.
+        idents.iter().take(2).eq(["kani", check_str].iter())
+            || (check_str == "assume" && idents == ["kani", "internal", "contract_assume"])
     } else {
         false
     }
@@ -150,7 +154,9 @@ pub fn build_ensures(data: &ExprClosure) -> (TokenStream2, Expr) {
         remembers_exprs.iter().fold(quote!(), |collect, (ident, expr)| {
             let bracketed =
                 crate::sysroot::contracts::helpers::bracket_clause_expr(quote!((#expr).clone()));
-            quote!(let #ident = #bracketed; #collect)
+            // The program does not have the saved value, so it is never dropped, also when a
+            // `move` postcondition closure takes it.
+            quote!(let #ident = kani::internal::keep_saved_value(#bracketed); #collect)
         });
 
     let result: Ident = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
@@ -248,8 +254,8 @@ impl OldTrigger for OldLifter {
             Ident::new(&format!("remember_kani_internal_{:x}", hasher.finish()), Span::call_site());
         // save the original expression to be lifted into the past remember environment
         remembers_exprs.insert(ident.clone(), (*e).clone());
-        // change the expression to refer to the new remember variable
-        let _ = std::mem::replace(e, Expr::Verbatim(quote!((#ident))));
+        // change the expression to refer to the new remember variable, a `ManuallyDrop`
+        let _ = std::mem::replace(e, Expr::Verbatim(quote!((*#ident))));
         true
     }
 }

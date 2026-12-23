@@ -10,7 +10,9 @@ use crate::args::ReachabilityType;
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::codegen_units::CodegenUnit;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
-use crate::kani_middle::mined_invariants::{MinedConjunct, MinedExpr, mine_self_assert_conjuncts};
+use crate::kani_middle::mined_invariants::{
+    AssertFns, MinedConjunct, MinedExpr, mine_self_assert_conjuncts,
+};
 use crate::kani_middle::transform::body::{
     InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -69,9 +71,9 @@ struct AnyModels {
     /// The FnDef of KaniHook::Assume (used for layout-niche assumptions and constructor
     /// success).
     kani_assume: FnDef,
-    /// The FnDef of KaniHook::Assert (rewritten into assumptions when inlining
-    /// assert-guarded constructors).
-    kani_assert: FnDef,
+    /// The assertion functions (rewritten into assumptions when inlining assert-guarded
+    /// constructors; `kani::assert` is also used to insert checks).
+    assert_fns: AssertFns,
     /// The FnDef of KaniModel::AssumeSafe
     kani_assume_safe: FnDef,
     /// The FnDef of KaniModel::BoundedAny
@@ -115,7 +117,7 @@ impl AnyModels {
                 .get(&KaniModel::AnyCharSliceSearcher.into())
                 .unwrap(),
             kani_assume: *kani_fns.get(&KaniHook::Assume.into()).unwrap(),
-            kani_assert: *kani_fns.get(&KaniHook::Assert.into()).unwrap(),
+            assert_fns: AssertFns::from_kani_functions(kani_fns),
             kani_assume_safe: *kani_fns.get(&KaniModel::AssumeSafe.into()).unwrap(),
             kani_bounded_any: *kani_fns.get(&KaniModel::BoundedAny.into()).unwrap(),
             smart_pointer_models: SmartPointerModels::from_kani_functions(kani_fns),
@@ -303,7 +305,9 @@ fn remap_block(bb: &mut BasicBlock, local_map: &[Local], block_offset: usize) ->
                     Rvalue::ThreadLocalRef(_) => return false,
                 }
             }
-            StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            StatementKind::StorageLive(l)
+            | StatementKind::StorageDead(l)
+            | StatementKind::StorageAlloc(l) => {
                 *l = local_map[*l];
             }
             StatementKind::SetDiscriminant { place, .. }
@@ -388,7 +392,7 @@ const INLINE_MAX_BLOCKS: usize = 32;
 fn inline_with_assumed_panics(
     tcx: TyCtxt,
     kani_assume: FnDef,
-    kani_assert: FnDef,
+    assert_fns: AssertFns,
     body: &mut MutableBody,
     source: &mut SourceInstruction,
     callee: Instance,
@@ -408,7 +412,7 @@ fn inline_with_assumed_panics(
 
     struct Ctx<'tcx, 'a> {
         tcx: TyCtxt<'tcx>,
-        kani_assert: FnDef,
+        assert_fns: AssertFns,
         assume_inst: Instance,
         body: &'a mut MutableBody,
         planned: Vec<Option<BasicBlock>>,
@@ -450,7 +454,7 @@ fn inline_with_assumed_panics(
                 TerminatorKind::Call { func, .. } => {
                     match func.ty(fn_body.locals()).map(|t| t.kind()) {
                         Ok(TyKind::RigidTy(RigidTy::FnDef(def, _))) => {
-                            def == self.kani_assert
+                            self.assert_fns.contains(def)
                                 || is_assert_unchecked_def(def)
                                 || is_panic_def(self.tcx, def)
                         }
@@ -509,7 +513,7 @@ fn inline_with_assumed_panics(
                             _ => None,
                         };
                         if let Some((def, _)) = &fn_def
-                            && (*def == self.kani_assert || is_assert_unchecked_def(*def))
+                            && (self.assert_fns.contains(*def) || is_assert_unchecked_def(*def))
                             && let Some(cond) = args.first()
                         {
                             // kani::assert(cond, msg) / assert_unchecked(cond) -> assume(cond)
@@ -638,7 +642,7 @@ fn inline_with_assumed_panics(
         local_map.push(body.new_local(decl.ty, span, Mutability::Mut));
     }
 
-    let mut ctx = Ctx { tcx, kani_assert, assume_inst, body, planned: vec![], block_offset, span };
+    let mut ctx = Ctx { tcx, assert_fns, assume_inst, body, planned: vec![], block_offset, span };
     let outer_base = ctx.alloc(callee_body.blocks.len());
     if !ctx.plan_body(&callee_body, &local_map, outer_base, continuation, 0) {
         return None;
@@ -1833,7 +1837,7 @@ fn call_kani_any_for_ty(
         if models.constructor_args && matches!(ty.kind(), TyKind::RigidTy(RigidTy::Adt(..))) {
             let conjuncts = mined_cache
                 .entry(ty)
-                .or_insert_with(|| mine_self_assert_conjuncts(tcx, ty, models.kani_assert))
+                .or_insert_with(|| mine_self_assert_conjuncts(tcx, ty, models.assert_fns))
                 .clone();
             if !conjuncts.is_empty() {
                 assume_mined_invariants(tcx, models.kani_assume, body, source, lcl, ty, &conjuncts);
@@ -1966,7 +1970,7 @@ impl AutomaticArbitraryPass {
         let ret_lcl = inline_with_assumed_panics(
             tcx,
             self.models.kani_assume,
-            self.models.kani_assert,
+            self.models.assert_fns,
             &mut new_body,
             &mut source,
             ctor,
@@ -2292,9 +2296,8 @@ pub struct AutomaticHarnessPass {
     /// The `check_*_fmt` model for each formatting trait, c.f. `FmtTrait::model`.
     check_fmt_models: FxHashMap<FmtTrait, FnDef>,
     init_contracts_hook: Instance,
-    reset_clause_depth: Instance,
     kani_autoharness_intrinsic: FnDef,
-    /// The FnDef of KaniHook::Cover, c.f. `cover_function_reached`.
+    /// The `FnDef` of `KaniHook::InternalCover`, c.f. `cover_function_reached`.
     kani_cover: FnDef,
     /// Whether --check-invariants is enabled: check values returned by verified functions
     /// against the type's mined invariant conjuncts.
@@ -2312,17 +2315,12 @@ impl AutomaticHarnessPass {
         let init_contracts_hook = *kani_fns.get(&KaniHook::InitContracts.into()).unwrap();
         let init_contracts_hook =
             Instance::resolve(init_contracts_hook, &GenericArgs(vec![])).unwrap();
-        let reset_clause_depth =
-            *kani_fns.get(&KaniModel::ResetContractClauseDepth.into()).unwrap();
-        let reset_clause_depth =
-            Instance::resolve(reset_clause_depth, &GenericArgs(vec![])).unwrap();
-        let kani_cover = *kani_fns.get(&KaniHook::Cover.into()).unwrap();
+        let kani_cover = *kani_fns.get(&KaniHook::InternalCover.into()).unwrap();
         let check_invariants = query_db.args().autoharness_check_invariants;
         Self {
             models: AnyModels::new(query_db),
             check_fmt_models,
             init_contracts_hook,
-            reset_clause_depth,
             kani_autoharness_intrinsic,
             kani_cover,
             check_invariants,
@@ -2352,7 +2350,8 @@ impl AutomaticHarnessPass {
             user_ty: None,
             const_: MirConst::from_bool(true),
         });
-        // kani-driver recognizes this cover by the start of its description.
+        // kani-driver recognizes this cover by the start of its description, and by the
+        // location without a file of an internal cover (see `KaniHook::InternalCover`).
         let msg =
             format!("{}`{}`", kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX, function.name());
         let msg_op = body.new_str_operand(&msg, span);
@@ -2444,31 +2443,10 @@ impl TransformPass for AutomaticHarnessPass {
         }
 
         // Contract harnesses need a free(NULL) statement, c.f. kani_core::init_contracts().
-        //
-        // Order matters: `reset_contract_clause_depth` must execute BEFORE
-        // `init_contracts` (which triggers the first contract dispatch that
-        // reads the counter). Because `insert_call(..., Before, ...)`
-        // splits the block so that the newly-inserted call runs FIRST (and
-        // then advances `source` past it), we insert `reset` first (so it
-        // becomes the current first call) and `init_contracts` second (so
-        // it runs after `reset`). The manual `proof_for_contract` path in
-        // `library/kani_macros/src/sysroot/contracts/mod.rs` produces the
-        // same final order (two `stmts.insert(0, ...)` calls with reset
-        // inserted last so it ends up first).
+        // As in the manual `proof_for_contract` path, the contract state of `kani_core` is not
+        // reset here: it is zero-initialized once, before the harness runs.
         let attrs = KaniAttributes::for_def_id(tcx, def.def_id());
         if attrs.has_contract() {
-            let reset_ret = harness_body.new_local(
-                Ty::new_tuple(&[]),
-                source.span(harness_body.blocks()),
-                Mutability::Not,
-            );
-            harness_body.insert_call(
-                &self.reset_clause_depth,
-                &mut source,
-                InsertPosition::Before,
-                vec![],
-                Place::from(reset_ret),
-            );
             let ret_local = harness_body.new_local(
                 Ty::from_rigid_kind(RigidTy::Tuple(vec![])),
                 source.span(harness_body.blocks()),
@@ -2605,13 +2583,13 @@ impl TransformPass for AutomaticHarnessPass {
                 let conjuncts = mined_cache
                     .entry(check_ty)
                     .or_insert_with(|| {
-                        mine_self_assert_conjuncts(tcx, check_ty, self.models.kani_assert)
+                        mine_self_assert_conjuncts(tcx, check_ty, self.models.assert_fns)
                     })
                     .clone();
                 if !conjuncts.is_empty() {
                     check_mined_invariants(
                         tcx,
-                        self.models.kani_assert,
+                        self.models.assert_fns.kani_assert,
                         &mut harness_body,
                         &mut source,
                         lcl,

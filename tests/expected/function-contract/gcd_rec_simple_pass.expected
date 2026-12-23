@@ -1,3 +1,5 @@
+warning: the `kani::recursion` attribute is deprecated and has no effect: Kani now detects recursion when it checks a function contract
+
 assertion\
 - Status: SUCCESS\
 - Description: "x != 0 && y != 0"

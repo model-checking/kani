@@ -55,6 +55,61 @@ runs:
         cargo bundle -- ${{ env.VERSION }}
         echo "BUNDLE=kani-${{ env.VERSION }}-${{ inputs.platform }}.tar.gz" >> $GITHUB_ENV
 
+    - name: Check minimum macOS version
+      if: ${{ runner.os == 'macOS' }}
+      shell: bash
+      run: |
+        # Every Mach-O file in the bundle must run on macOS 11.0, the oldest version rustc targets:
+        # the tools under bin/, and the proc-macro dylibs under lib/, playback/lib/ and
+        # no_core/lib/, which rustc loads. A tool built from source on the runner targets the
+        # runner's macOS unless told otherwise, so a runner upgrade can silently drop support for
+        # older versions.
+        oldest=11.0
+        dir=$(mktemp -d)
+        tar -xzf "${{ env.BUNDLE }}" -C "$dir"
+        status=0
+        while IFS= read -r -d '' bin; do
+          file "$bin" | grep -q Mach-O || continue
+          minos=$(otool -l "$bin" | awk '
+            /LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" { print $2; b = 0 }
+            /LC_VERSION_MIN_MACOSX/ { v = 1 } v && $1 == "version" { print $2; v = 0 }' | sort -V | tail -1)
+          name=${bin#"$dir"/}
+          echo "$name: minimum macOS ${minos:-unknown}"
+          if [ -z "$minos" ] || [ "$(printf '%s\n%s\n' "$minos" "$oldest" | sort -V | tail -1)" != "$oldest" ]; then
+            echo "::error::$name requires macOS ${minos:-unknown}, but the bundle must run on macOS $oldest"
+            status=1
+          fi
+        done < <(find "$dir" -type f -print0)
+        rm -rf "$dir"
+        exit $status
+
+    - name: Check maximum glibc version
+      if: ${{ runner.os == 'Linux' }}
+      shell: bash
+      run: |
+        # Every ELF file in the bundle must run on glibc 2.35 (Ubuntu 22.04), the oldest the bundles
+        # are built and tested on. A binary built on a newer runner requires that runner's glibc,
+        # and then fails to start on older systems (#5244).
+        newest=2.35
+        dir=$(mktemp -d)
+        tar -xzf "${{ env.BUNDLE }}" -C "$dir"
+        status=0
+        while IFS= read -r -d '' bin; do
+          file "$bin" | grep -q ELF || continue
+          # A static binary has no GLIBC version tags: grep then exits with 1, which must not end the
+          # step (GitHub Actions runs it with `set -eo pipefail`). Any other failure still does.
+          glibc=$(readelf -V "$bin" | { grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' || test $? -eq 1; } |
+            cut -d_ -f2 | sort -uV | tail -1)
+          name=${bin#"$dir"/}
+          echo "$name: glibc ${glibc:-none}"
+          if [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$newest" | sort -V | tail -1)" != "$newest" ]; then
+            echo "::error::$name requires glibc $glibc, but the bundle must run on glibc $newest"
+            status=1
+          fi
+        done < <(find "$dir" -type f -print0)
+        rm -rf "$dir"
+        exit $status
+
     - name: Build package
       shell: bash
       run: |

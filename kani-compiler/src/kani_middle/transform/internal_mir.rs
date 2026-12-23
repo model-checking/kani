@@ -299,7 +299,8 @@ impl RustcInternalMir for WithRetag {
 }
 
 impl RustcInternalMir for UserTypeProjection {
-    type T<'tcx> = rustc_middle::mir::UserTypeProjection;
+    // `UserTypeProjection` has a lifetime as of the 1.102 beta.
+    type T<'tcx> = rustc_middle::mir::UserTypeProjection<'tcx>;
 
     fn internal_mir<'tcx>(&self, _tcx: TyCtxt<'tcx>) -> Self::T<'tcx> {
         unimplemented!("cannot convert back from an opaque field")
@@ -372,6 +373,9 @@ impl RustcInternalMir for StatementKind {
                 rustc_middle::mir::Local::from_usize(*local),
             ),
             StatementKind::StorageDead(local) => rustc_middle::mir::StatementKind::StorageDead(
+                rustc_middle::mir::Local::from_usize(*local),
+            ),
+            StatementKind::StorageAlloc(local) => rustc_middle::mir::StatementKind::StorageAlloc(
                 rustc_middle::mir::Local::from_usize(*local),
             ),
             StatementKind::PlaceMention(place) => {
@@ -643,7 +647,7 @@ impl RustcInternalMir for Body {
                         .iter()
                         .map(|statement| statement.internal_mir(tcx))
                         .collect();
-                    let terminator = Some(stable_basic_block.terminator.internal_mir(tcx));
+                    let terminator = stable_basic_block.terminator.internal_mir(tcx);
                     let is_cleanup = false;
                     rustc_middle::mir::BasicBlockData::new_stmts(statements, terminator, is_cleanup)
                 })

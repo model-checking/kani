@@ -21,6 +21,8 @@ use crate::kani_middle::reachability::CallGraph;
 use crate::kani_middle::transform::body::CheckType;
 use crate::kani_middle::transform::check_uninit::{DelayedUbPass, UninitPass};
 use crate::kani_middle::transform::check_values::ValidValuePass;
+pub use crate::kani_middle::transform::clause_effects::ClauseCode;
+use crate::kani_middle::transform::clause_effects::ClauseEffectPass;
 use crate::kani_middle::transform::clone::{ClonableGlobalPass, ClonableTransformPass};
 use crate::kani_middle::transform::contracts::{AnyModifiesPass, FunctionWithContractPass};
 use crate::kani_middle::transform::kani_intrinsics::IntrinsicGeneratorPass;
@@ -34,11 +36,16 @@ use rustc_middle::ty::{EarlyBinder, TyCtxt, TypingEnv};
 use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{Body, Local};
 use rustc_public::rustc_internal;
+use rustc_span::def_id::DefId;
 use std::collections::HashMap;
 use std::fmt::Debug;
 
 use crate::kani_middle::transform::rustc_intrinsics::RustcIntrinsicsPass;
 pub use internal_mir::RustcInternalMir;
+
+pub(super) fn is_adt_constructor(tcx: TyCtxt, def_id: DefId) -> bool {
+    matches!(tcx.def_kind(def_id), DefKind::Ctor(..))
+}
 
 /// Build the `Body` for an instance whose body `rustc_public` does not surface.
 ///
@@ -48,27 +55,39 @@ pub use internal_mir::RustcInternalMir;
 /// imported from other crates even though rustc can still build their (trivial)
 /// shim body. We reconstruct it here the same way `rustc_public`'s `BodyBuilder`
 /// would: fetch the instance MIR and monomorphize it, then convert to the stable
-/// representation. Any other bodyless instance is a genuine error and panics.
-fn build_missing_body(tcx: TyCtxt, instance: Instance) -> Body {
+/// representation. Returns `None` for any other instance.
+fn build_missing_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
     let internal_instance = rustc_internal::internal(tcx, instance);
-    assert!(
-        matches!(tcx.def_kind(internal_instance.def_id()), DefKind::Ctor(..)),
-        "expected a body for instance `{}`",
-        instance.name()
-    );
+    if !is_adt_constructor(tcx, internal_instance.def_id()) {
+        return None;
+    }
     let internal_body = tcx.instance_mir(internal_instance.def).clone();
     let mono_body = internal_instance.instantiate_mir_and_normalize_erasing_regions(
         tcx,
         TypingEnv::fully_monomorphized(),
         EarlyBinder::bind(tcx, internal_body),
     );
-    rustc_internal::stable(&mono_body)
+    Some(rustc_internal::stable(&mono_body))
+}
+
+/// The body of `instance` before any Kani transformation, or `None` if it has none.
+///
+/// This is the body `checked_body` returns, except for a constructor whose body
+/// `rustc_public::Instance::body()` does not surface: that one is built by `build_missing_body`,
+/// which instantiates and normalizes rustc's MIR for the constructor. Codegen uses the same
+/// body through `BodyTransformation::body_ref`.
+///
+/// Use this rather than `checked_body` for any reachable instance: a constructor imported from
+/// another crate is reachable whenever it is used as a function value (e.g. `.map(Some)`).
+pub(crate) fn instance_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
+    crate::kani_middle::checked_body(tcx, instance).or_else(|| build_missing_body(tcx, instance))
 }
 
 mod automatic;
 pub(crate) mod body;
 mod check_uninit;
 mod check_values;
+mod clause_effects;
 mod contracts;
 mod dump_mir_pass;
 mod internal_mir;
@@ -82,7 +101,7 @@ mod stubs;
 ///
 /// The order however is always the same, we run optimizations first, and instrument the code
 /// after.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BodyTransformation {
     /// The passes that may change the function body according to harness configuration.
     /// The stubbing passes should be applied before so user stubs take precedence.
@@ -99,6 +118,11 @@ pub struct BodyTransformation {
     /// `kani_loop_modifies` binding is, by the instance of the body and the binding local, as
     /// recorded by the passes (see [TransformPass::take_loop_modifies_bindings]).
     loop_modifies_bindings: HashMap<(Instance, Local), Instance>,
+    /// The code that runs while a contract clause is evaluated (see [ClauseEffectPass]).
+    clause_code: ClauseCode,
+    /// What [ClauseEffectPass] keeps for the harnesses of the codegen unit, which share this
+    /// body cache.
+    clause_state: clause_effects::ClauseState,
 }
 
 impl BodyTransformation {
@@ -109,6 +133,8 @@ impl BodyTransformation {
             cache: Default::default(),
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
+            clause_code: Default::default(),
+            clause_state: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -126,6 +152,7 @@ impl BodyTransformation {
             ValidValuePass {
                 safety_check_type,
                 unsupported_check_type: unsupported_check_type.clone(),
+                kani_functions: queries.kani_functions().clone(),
             },
         );
         // Putting `UninitPass` after `ValidValuePass` makes sure that the code generated by
@@ -144,7 +171,7 @@ impl BodyTransformation {
         );
         transformer.add_pass(queries, IntrinsicGeneratorPass::new(unsupported_check_type, queries));
         transformer.add_pass(queries, LoopContractPass::new(tcx, queries, unit));
-        transformer.add_pass(queries, RustcIntrinsicsPass::new(queries));
+        transformer.add_pass(queries, RustcIntrinsicsPass::new(queries, tcx, &unit.stubs));
         transformer
     }
 
@@ -155,12 +182,18 @@ impl BodyTransformation {
             .entry(instance)
             .or_insert_with(|| {
                 // Transform and add to the cache if there's no existing entry.
-                let mut body = crate::kani_middle::checked_body(tcx, instance)
-                    .unwrap_or_else(|| build_missing_body(tcx, instance));
+                let mut body = instance_body(tcx, instance).unwrap_or_else(|| {
+                    panic!("expected a body for instance `{}`", instance.name())
+                });
 
                 let mut modified = false;
+                let mut body_source = instance;
                 for pass in self.stub_passes.iter_mut().chain(self.inst_passes.iter_mut()) {
-                    let result = pass.transform(tcx, body, instance);
+                    let transform_instance = pass.transform_instance(instance, body_source);
+                    let result = pass.transform(tcx, body, transform_instance);
+                    if let Some(source) = pass.take_body_source() {
+                        body_source = source;
+                    }
                     modified |= result.0;
                     body = result.1;
                     self.generated_loop_modifies.extend(
@@ -192,6 +225,11 @@ impl BodyTransformation {
     /// binding belongs to a loop with a loop contract.
     pub fn loop_of_modifies_binding(&self, instance: Instance, binding: Local) -> Option<Instance> {
         self.loop_modifies_bindings.get(&(instance, binding)).copied()
+    }
+
+    /// The code that runs while a contract clause is evaluated, once the global passes ran.
+    pub fn clause_code(&self) -> &ClauseCode {
+        &self.clause_code
     }
 
     /// Retrieve the body of an instance. This does not apply global passes, but will retrieve the
@@ -235,6 +273,17 @@ pub(crate) trait TransformPass: Debug {
 
     /// Run a transformation pass in the function body.
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body);
+
+    /// Select the instance whose attributes apply to this pass. `body_source` identifies the
+    /// resolved ordinary stub supplying the body when a replacement has been applied.
+    fn transform_instance(&self, instance: Instance, _body_source: Instance) -> Instance {
+        instance
+    }
+
+    /// Take the source instance of a successfully replaced body.
+    fn take_body_source(&mut self) -> Option<Instance> {
+        None
+    }
 
     /// Take the locals that codegen must add to the loop modifies clause of the loops of the body
     /// that this pass last transformed, by the instance of the register function that each
@@ -299,6 +348,8 @@ impl GlobalPasses {
                 queries,
             ),
         );
+        // After the passes that add instrumentation, so that it checks their code too.
+        global_passes.add_global_pass(queries, ClauseEffectPass::new(queries));
         global_passes.add_global_pass(queries, DumpMirPass::new(tcx));
         global_passes
     }

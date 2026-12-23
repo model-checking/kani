@@ -1,0 +1,12 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"
+
+Verification failed for - on_entry_write
+Verification failed for - prev_write
+Verification failed for - loop_modifies_write
+Verification failed for - loop_decreases_write
+Verification failed for - on_entry_assume
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

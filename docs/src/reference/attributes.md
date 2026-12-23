@@ -55,9 +55,11 @@ In particular, using the `#[kani::should_panic]` attribute will return one of th
   - `VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)` if there were failed checks but not all them were related to panics.
   - `VERIFICATION:- SUCCESSFUL (encountered one or more panics as expected)` otherwise.
 
-At the moment, to determine if a check is related to a panic, we check if its class is `assertion`.
+To determine if a check is related to a panic, we check if its class is `panic`.
 The class is the second member in the property name, the triple that's printed after `Check X: `: `<function>.<class>.<number>`.
-For example, the class in `Check 1: my_harness.assertion.1` is `assertion`, so this check is considered to be related to a panic.
+For example, the class in `Check 1: my_harness.panic.1` is `panic`, so this check is considered to be related to a panic.
+Panics include `panic!`, `assert!`, `assert_eq!` and the other panicking macros, panicking library functions such as `Option::unwrap`, and the panics that Rust inserts for out-of-bounds indexing, arithmetic overflow and division by zero.
+Kani's own checks are not panics: a failed `kani::assert`, `kani::check` or contract postcondition (class `assertion`) makes a `#[kani::should_panic]` harness fail.
 
 > **NOTE**: The `#[kani::should_panic]` is only recommended for writing
 > harnesses which complement existing harnesses that don't use the same
@@ -212,6 +214,11 @@ At present, `<solver>` can be one of:
  - `cvc5`: [cvc5](https://github.com/cvc5/cvc5).
  - `bin="<SAT_SOLVER_BINARY>"`: A custom solver binary, `"<SAT_SOLVER_BINARY>"`, that must be in path.
 
+MiniSat and CaDiCaL are built into CBMC. The other solvers are separate programs that CBMC runs
+(`kissat`, `z3`, `bitwuzla`, `cvc5`), and they must be in your path: Kani reports an error if the
+selected solver's program is not found. Kani's release bundle includes `kissat`, but not the SMT
+solvers.
+
 ### Example
 
 Kani will use the CaDiCaL solver in the following example:
@@ -247,7 +254,7 @@ There are numerous attributes for function and loop contracts. At present, these
 
 - Proof harness for contracts: `#[kani::proof_for_contract(name-of-function)]`
 - Verified stubbing: `#[kani::stub_verified]`
-- Function contract specification: `#[kani::requires]`, `#[kani::modifies]`, `#[kani::ensures]`, `#[kani::recursion]`
+- Function contract specification: `#[kani::requires]`, `#[kani::modifies]`, `#[kani::ensures]`, and the deprecated `#[kani::recursion]`, which has no effect
 - Loop contract specification: `#[kani::loop_invariant]`, `#[kani::loop_modifies]`, `#[kani::loop_decreases]`.
 
 See the documentation on [function contracts](./experimental/contracts.md) and [loop contracts](./experimental/loop-contracts.md) for details.

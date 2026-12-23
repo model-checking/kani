@@ -1,45 +1,46 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //! This module contains code related to the MIR-to-MIR pass to enable contracts.
-use crate::args::ReachabilityType;
+use crate::args::{BackendOption, ReachabilityType};
 use crate::kani_middle::attributes::KaniAttributes;
-use crate::kani_middle::codegen_units::CodegenUnit;
-use crate::kani_middle::kani_functions::{KaniIntrinsic, KaniModel};
+use crate::kani_middle::codegen_units::{CodegenUnit, Stubs, args_satisfy_predicates};
+use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::transform::body::{
-    InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
+    CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
+use crate::kani_middle::transform::stubs::{ExternFnStubPass, FnStubPass};
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use cbmc::{InternString, InternedString};
 use rustc_middle::ty::TyCtxt;
 use rustc_public::CrateDef;
-use rustc_public::mir::mono::Instance;
+use rustc_public::abi::ValueRepr;
+use rustc_public::mir::mono::{Instance, MonoItem};
 use rustc_public::mir::{
-    BinOp, Body, CastKind, ConstOperand, Mutability, Operand, Place, Rvalue, Terminator,
-    TerminatorKind, VarDebugInfoContents, WithRetag,
+    AggregateKind, BasicBlock, BasicBlockIdx, BinOp, Body, CastKind, ConstOperand, Mutability,
+    Operand, Place, Rvalue, SwitchTargets, Terminator, TerminatorKind, VarDebugInfoContents,
+    WithRetag,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
-    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Ty, TyKind, TypeAndMut,
-    UintTy,
+    ClosureDef, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind,
+    TypeAndMut, UintTy,
 };
 use rustc_span::Symbol;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 use tracing::{debug, trace};
 
-/// Check if we can replace calls to any_modifies or write_any.
+/// Lower `any_modifies` and `write_any` in contract closures.
 ///
-/// This pass will replace the entire body, and it should only be applied to stubs
-/// that have a body.
-///
-/// write_any is replaced with one of write_any_slim, write_any_slice, or write_any_str
-/// depending on what the type of the input it
-///
-/// any_modifies is replaced with any
+/// `any_modifies` is replaced with `any`, or with `any_raw` for a thin raw pointer
+/// or a nonempty tuple of thin raw pointers (CBMC backend only).
+/// `write_any` is replaced with `write_any_slim`, `write_any_slice`, or `write_any_str`
+/// according to the pointee type.
 #[derive(Debug, Clone)]
 pub struct AnyModifiesPass {
     kani_any: Option<FnDef>,
+    kani_any_raw: Option<FnDef>,
     kani_any_modifies: Option<FnDef>,
     kani_write_any: Option<FnDef>,
     kani_write_any_slim: Option<FnDef>,
@@ -61,7 +62,7 @@ impl TransformPass for AnyModifiesPass {
         Self: Sized,
     {
         // TODO: Check if the harness has proof_for_contract
-        query_db.args().unstable_features.contains(&"function-contracts".to_string())
+        query_db.args().unstable_features.iter().any(|arg| arg == "function-contracts")
             && self.kani_any.is_some()
     }
 
@@ -99,6 +100,7 @@ impl AnyModifiesPass {
         };
         AnyModifiesPass {
             kani_any,
+            kani_any_raw: contract_any_raw(queries, kani_fns),
             kani_any_modifies,
             kani_write_any,
             kani_write_any_slim,
@@ -108,19 +110,34 @@ impl AnyModifiesPass {
         }
     }
 
-    /// Replace calls to `any_modifies` by calls to `any`.
+    /// Replace calls to `any_modifies` by `any` (or `any_raw`, see above) and calls to
+    /// `write_any` by the model for the pointee type.
     fn replace_any_modifies(&self, mut body: Body) -> (bool, Body) {
         let mut changed = false;
+        let mut raw_returns = Vec::new();
         let locals = body.locals().to_vec();
-        for bb in body.blocks.iter_mut() {
-            let TerminatorKind::Call { func, args, .. } = &mut bb.terminator.kind else {
+        for (bb_idx, bb) in body.blocks.iter_mut().enumerate() {
+            let TerminatorKind::Call { func, args, destination, target, .. } =
+                &mut bb.terminator.kind
+            else {
                 continue;
             };
             if let TyKind::RigidTy(RigidTy::FnDef(def, instance_args)) =
                 func.ty(&locals).unwrap().kind()
                 && Some(def) == self.kani_any_modifies
             {
-                let instance = Instance::resolve(self.kani_any.unwrap(), &instance_args).unwrap();
+                let mut generator = self.kani_any.unwrap();
+                if let (Some(any_raw), Some(target)) = (self.kani_any_raw, *target) {
+                    match any_modifies_generator(*instance_args.0[0].expect_ty()) {
+                        AnyModifiesGenerator::Raw => generator = any_raw,
+                        AnyModifiesGenerator::RawTuple(fields) => {
+                            raw_returns.push((bb_idx, destination.clone(), target, fields));
+                            continue;
+                        }
+                        AnyModifiesGenerator::Arbitrary => {}
+                    }
+                }
+                let instance = Instance::resolve(generator, &instance_args).unwrap();
                 let literal = MirConst::try_new_zero_sized(instance.ty()).unwrap();
                 let span = bb.terminator.source_info.span;
                 let new_func = ConstOperand { span, user_ty: None, const_: literal };
@@ -173,7 +190,48 @@ impl AnyModifiesPass {
                 changed = true;
             }
         }
-        (changed, body)
+
+        if raw_returns.is_empty() {
+            return (changed, body);
+        }
+
+        // Entries are only added when the raw pointer generator is available.
+        let any_raw = self.kani_any_raw.unwrap();
+        let mut body = MutableBody::from(body);
+        for (bb, destination, target, fields) in raw_returns {
+            let mut source = SourceInstruction::Terminator { bb };
+            let span = source.span(body.blocks());
+            body.replace_terminator(
+                &source,
+                Terminator {
+                    kind: TerminatorKind::Goto { target },
+                    source_info: synthetic_source_info(span),
+                },
+            );
+
+            // Generate pointer values independently, then assign the original tuple place.
+            let mut operands = Vec::with_capacity(fields.len());
+            for ty in fields {
+                let args = GenericArgs(vec![GenericArgKind::Type(ty)]);
+                let instance = Instance::resolve(any_raw, &args).unwrap();
+                let local = Place::from(body.new_local(ty, span, Mutability::Not));
+                body.insert_call(
+                    &instance,
+                    &mut source,
+                    InsertPosition::Before,
+                    vec![],
+                    local.clone(),
+                );
+                operands.push(Operand::Move(local));
+            }
+            body.assign_to(
+                destination,
+                Rvalue::Aggregate(AggregateKind::Tuple, operands),
+                &mut source,
+                InsertPosition::Before,
+            );
+        }
+        (true, body.into())
     }
 
     /// Check if T::Arbitrary requirement for `kani::any()` is met after replacement.
@@ -227,12 +285,50 @@ impl AnyModifiesPass {
     }
 }
 
+fn contract_any_raw(queries: &QueryDb, kani_fns: &HashMap<KaniFunction, FnDef>) -> Option<FnDef> {
+    kani_fns.get(&KaniHook::AnyRaw.into()).copied().filter(|_| match queries.args().backend {
+        #[cfg(feature = "cprover")]
+        BackendOption::CProver => true,
+        #[cfg(feature = "llbc")]
+        BackendOption::Llbc => false,
+    })
+}
+
+fn is_thin_raw_pointer(ty: Ty) -> bool {
+    matches!(ty.kind(), TyKind::RigidTy(RigidTy::RawPtr(..)))
+        && ty.layout().is_ok_and(|layout| matches!(layout.shape().value_repr, ValueRepr::Scalar(_)))
+}
+
+/// How [`AnyModifiesPass`] generates a value of a type for `any_modifies`, when `any_raw` is
+/// available. The missing-`Arbitrary` check of recursive contracts uses the same rule, so that it
+/// only reports the types that need `kani::Arbitrary`.
+enum AnyModifiesGenerator {
+    /// With `kani::any`, which needs `kani::Arbitrary`.
+    Arbitrary,
+    /// With `any_raw`: a thin raw pointer.
+    Raw,
+    /// With `any_raw` for each field: a non-empty tuple of thin raw pointers.
+    RawTuple(Vec<Ty>),
+}
+
+fn any_modifies_generator(ty: Ty) -> AnyModifiesGenerator {
+    if is_thin_raw_pointer(ty) {
+        AnyModifiesGenerator::Raw
+    } else if let TyKind::RigidTy(RigidTy::Tuple(fields)) = ty.kind()
+        && !fields.is_empty()
+        && fields.iter().copied().all(is_thin_raw_pointer)
+    {
+        AnyModifiesGenerator::RawTuple(fields)
+    } else {
+        AnyModifiesGenerator::Arbitrary
+    }
+}
+
 /// This pass will transform functions annotated with contracts based on the harness configuration.
 ///
 /// Functions with contract will always follow the same structure:
 ///
 /// ```ignore
-/// #[kanitool::recursion_check = "__kani_recursion_check_modify"]
 /// #[kanitool::checked_with = "__kani_check_modify"]
 /// #[kanitool::replaced_with = "__kani_replace_modify"]
 /// #[kanitool::asserted_with = "__kani_assert_modify"]
@@ -244,11 +340,6 @@ impl AnyModifiesPass {
 ///     }
 ///     let kani_contract_mode = kani::internal::mode();
 ///     match kani_contract_mode {
-///         kani::internal::RECURSION_CHECK => {
-///             #[kanitool::is_contract_generated(recursion_check)]
-///             let mut __kani_recursion_check_name_fn = || { /* recursion check body */ };
-///             kani_register_contract(__kani_recursion_check_modify)
-///         }
 ///         kani::internal::REPLACE => {
 ///             #[kanitool::is_contract_generated(replace)]
 ///             let mut __kani_replace_name_fn = || { /* replace body */ };
@@ -278,18 +369,28 @@ impl AnyModifiesPass {
 ///    - Replace the non-used generated closures body with unreachable.
 /// 3. Replace the body of `kani_register_contract` by `kani::internal::run_contract_fn` to
 ///    invoke the closure.
+///
+/// For the function under contract verification, the mode is chosen at run time by
+/// `kani::internal::contract_check_mode`: the first call checks the contract, and a call that
+/// re-enters the same instance while the check is in progress uses the contract replacement
+/// (induction) if the compiler found a call path back to the instance. Otherwise the re-entry
+/// fails verification as an unsupported construct. See [`Self::check_modes`].
 #[derive(Debug, Default, Clone)]
 pub struct FunctionWithContractPass {
     /// Function that is being checked, if any.
     check_fn: Option<FnDef>,
     /// Functions that should be stubbed by their contract.
     replace_fns: HashSet<FnDef>,
+    /// Explicit replacements active in this harness.
+    stubs: Stubs,
     /// Should we interpret contracts as assertions? (true iff the no-assert-contracts option is not passed)
     assert_contracts: bool,
     /// Functions annotated with contract attributes will contain contract closures even if they
     /// are not to be used in this harness.
     /// In order to avoid bringing unnecessary logic, we clear their body.
-    unused_closures: HashSet<ClosureDef>,
+    /// Keyed by closure instance: instances of a generic function may use different closures
+    /// (for example, the replacement of a recursive instance but not of an acyclic one).
+    unused_closures: HashSet<Instance>,
     /// Cache KaniRunContract function used to implement contracts.
     run_contract_fn: Option<FnDef>,
     /// Cache of the InContractClauseModel function used to dispatch calls to
@@ -302,6 +403,32 @@ pub struct FunctionWithContractPass {
     /// once each. Keyed by monomorphized instance so that distinct
     /// instantiations of a generic target are each checked.
     arbitrary_cycle_checked: HashSet<Instance>,
+    /// Cache of the `ContractCheckModeModel` function that picks the mode of a call to the
+    /// function under contract verification.
+    contract_check_mode_fn: Option<FnDef>,
+    /// Cache of the `RunContractCheckModel` function used to run the check closure.
+    run_contract_check_fn: Option<FnDef>,
+    /// The identifier of each instance of the function under contract verification, used by
+    /// `contract_check_mode` to tell a re-entry from a call to another instance.
+    checked_instances: HashMap<Instance, usize>,
+    /// The check closures of the function under contract verification.
+    check_closures: HashSet<ClosureDef>,
+    /// The check that fails verification when the function under contract verification
+    /// re-enters itself through a recursion that Kani did not detect at compile time.
+    unsupported_check: Option<CheckType>,
+    /// The check that fails verification when the harness starts a second check of the
+    /// function under contract verification, or a check that the instrumentation does not
+    /// enforce.
+    contract_instance_check: Option<CheckType>,
+    /// Cache of the `IsEnforcedContractInstanceHook` function, which tells whether its caller is
+    /// the instance whose frame the instrumentation enforces.
+    is_enforced_fn: Option<FnDef>,
+    /// Cache of the `any_modifies` and `write_any` intrinsics, which the contract replacement
+    /// uses to havoc the return value and the `modifies` targets.
+    kani_any_modifies: Option<FnDef>,
+    kani_write_any: Option<FnDef>,
+    /// Whether `AnyModifiesPass` generates thin raw pointers without `kani::Arbitrary`.
+    any_raw_available: bool,
 }
 
 impl TransformPass for FunctionWithContractPass {
@@ -319,14 +446,29 @@ impl TransformPass for FunctionWithContractPass {
         true
     }
 
+    fn transform_instance(&self, instance: Instance, body_source: Instance) -> Instance {
+        if let RigidTy::FnDef(def, _) = instance.ty().kind().rigid().unwrap()
+            && (self.check_fn == Some(*def) || self.replace_fns.contains(def))
+        {
+            // Explicit contract checks and verified stubs retain their selected target.
+            instance
+        } else {
+            body_source
+        }
+    }
+
     /// Transform the function body by replacing it with the stub body.
     fn transform(&mut self, tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "FunctionWithContractPass::transform");
         match instance.ty().kind().rigid().unwrap() {
             RigidTy::FnDef(def, args) => {
                 if let Some(mode) = self.contract_mode(tcx, *def) {
-                    if mode == ContractMode::RecursiveCheck {
-                        check_mutual_recursion(tcx, *def, &body);
+                    let closures = ContractClosures::find(tcx, *def, &body);
+                    if mode == ContractMode::SimpleCheck {
+                        let (reentry, nested) = self.check_modes(tcx, *def, instance, &closures);
+                        self.mark_unused_check(&closures, reentry, nested);
+                        let new_body = self.set_check_mode(tcx, body, instance, reentry, nested);
+                        return (true, new_body);
                     }
                     // Key the dedup on the monomorphized instance, not the
                     // `FnDef`: a generic `stub_verified` target can be
@@ -337,21 +479,30 @@ impl TransformPass for FunctionWithContractPass {
                     {
                         self.check_arbitrary_cycle(tcx, *def, args);
                     }
-                    self.mark_unused(tcx, *def, &body, mode);
+                    self.mark_unused(&closures, mode);
                     let new_body = self.set_mode(tcx, body, mode);
                     (true, new_body)
                 } else if KaniAttributes::for_instance(tcx, instance).fn_marker()
                     == Some(Symbol::intern("kani_register_contract"))
                 {
-                    let run = Instance::resolve(self.run_contract_fn.unwrap(), args).unwrap();
+                    // The check closure of the function under verification also marks the end
+                    // of the check when it returns.
+                    let is_check = args.0.get(1).is_some_and(|arg| {
+                        matches!(arg.ty().map(|ty| ty.kind()),
+                            Some(TyKind::RigidTy(RigidTy::Closure(def, _)))
+                                if self.check_closures.contains(&def))
+                    });
+                    let run_fn =
+                        if is_check { self.run_contract_check_fn } else { self.run_contract_fn };
+                    let run = Instance::resolve(run_fn.unwrap(), args).unwrap();
                     (true, run.body().unwrap())
                 } else {
                     // Not a contract annotated function
                     (false, body)
                 }
             }
-            RigidTy::Closure(def, _args) => {
-                if self.unused_closures.contains(def) {
+            RigidTy::Closure(..) => {
+                if self.unused_closures.contains(&instance) {
                     // Delete body and mark it as unreachable.
                     let mut new_body = MutableBody::from(body);
                     new_body.clear_body(TerminatorKind::Unreachable);
@@ -394,21 +545,44 @@ impl FunctionWithContractPass {
                     (check_fn, replace_fns)
                 }
             };
-            let run_contract_fn =
-                queries.kani_functions().get(&KaniModel::RunContract.into()).copied();
+            // Each call to `queries.kani_functions()` checks every entry of the map (see
+            // `validate_kani_functions`), and this constructor runs for every codegen unit, with
+            // or without contracts. So look the map up once.
+            let kani_fns = queries.kani_functions();
+            let kani_fn = |function: KaniFunction| kani_fns.get(&function).copied();
+            let check_instance = |hook: KaniHook| {
+                Instance::resolve(kani_fns[&hook.into()], &GenericArgs(vec![])).unwrap()
+            };
+            let run_contract_fn = kani_fn(KaniModel::RunContract.into());
             assert!(run_contract_fn.is_some(), "Failed to find Kani run contract function");
-            let in_clause_fn =
-                queries.kani_functions().get(&KaniModel::InContractClause.into()).copied();
+            let in_clause_fn = kani_fn(KaniModel::InContractClause.into());
             assert!(in_clause_fn.is_some(), "Failed to find Kani in-contract-clause function");
             FunctionWithContractPass {
                 check_fn,
                 replace_fns,
+                stubs: unit.stubs.clone(),
                 assert_contracts: !queries.args().no_assert_contracts,
                 unused_closures: Default::default(),
                 run_contract_fn,
                 in_clause_fn,
-                kani_any: queries.kani_functions().get(&KaniModel::Any.into()).copied(),
+                kani_any: kani_fn(KaniModel::Any.into()),
                 arbitrary_cycle_checked: Default::default(),
+                contract_check_mode_fn: kani_fn(KaniModel::ContractCheckMode.into()),
+                run_contract_check_fn: kani_fn(KaniModel::RunContractCheck.into()),
+                checked_instances: Default::default(),
+                check_closures: Default::default(),
+                // As `CheckType::new_unsupported_check_assert_assume_false` and
+                // `CheckType::new_safety_check_assert_no_assume`, without another lookup.
+                unsupported_check: Some(CheckType::UnsupportedCheck(check_instance(
+                    KaniHook::UnsupportedCheck,
+                ))),
+                contract_instance_check: Some(CheckType::SafetyCheckNoAssume(check_instance(
+                    KaniHook::SafetyCheckNoAssume,
+                ))),
+                is_enforced_fn: kani_fn(KaniHook::IsEnforcedContractInstance.into()),
+                kani_any_modifies: kani_fn(KaniIntrinsic::AnyModifies.into()),
+                kani_write_any: kani_fn(KaniIntrinsic::WriteAny.into()),
+                any_raw_available: contract_any_raw(queries, kani_fns).is_some(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -422,12 +596,9 @@ impl FunctionWithContractPass {
     /// fn original([self], args*) {
     ///    let kani_contract_mode = kani::internal::mode(); // ** Replace this call
     ///    match kani_contract_mode {
-    ///        kani::internal::RECURSION_CHECK => {
+    ///        kani::internal::REPLACE => {
     ///            let closure = |/*args*/|{ /*body*/};
     ///            kani_register_contract(closure) // ** Replace this call
-    ///        }
-    ///        kani::internal::REPLACE => {
-    ///            // same as above
     ///        }
     ///        kani::internal::SIMPLE_CHECK => {
     ///            // same as above
@@ -457,33 +628,11 @@ impl FunctionWithContractPass {
     fn set_mode(&self, tcx: TyCtxt, body: Body, mode: ContractMode) -> Body {
         debug!(?mode, "set_mode");
         let mut new_body = MutableBody::from(body);
-        let (mut mode_call, ret, target) = new_body
-            .blocks()
-            .iter()
-            .enumerate()
-            .find_map(|(bb_idx, bb)| {
-                if let TerminatorKind::Call { func, target, destination, .. } = &bb.terminator.kind
-                {
-                    let (callee, _) = func.ty(new_body.locals()).unwrap().kind().fn_def()?;
-                    let marker = KaniAttributes::for_def_id(tcx, callee.def_id()).fn_marker();
-                    if marker.is_some_and(|s| s.as_str() == "kani_contract_mode") {
-                        return Some((
-                            SourceInstruction::Terminator { bb: bb_idx },
-                            destination.clone(),
-                            target.unwrap(),
-                        ));
-                    }
-                }
-                None
-            })
-            .unwrap();
+        let (mut mode_call, ret, target) = find_mode_call(tcx, &new_body);
 
         let span = mode_call.span(new_body.blocks());
         let mode_const = new_body.new_uint_operand(mode as _, UintTy::U8, span);
-        if matches!(
-            mode,
-            ContractMode::SimpleCheck | ContractMode::RecursiveCheck | ContractMode::Assert
-        ) {
+        if matches!(mode, ContractMode::SimpleCheck | ContractMode::Assert) {
             // Calls occurring during the evaluation of *contract clauses* of
             // other functions are dispatched to the original body (mode 0,
             // exact semantics) rather than the mode selected for normal
@@ -566,15 +715,14 @@ impl FunctionWithContractPass {
     /// Note that the Check and Replace modes take precedence over the Assert mode.
     /// This precedence ensures that a given `target` of a proof_for_contract(target) or stub_verified(target)
     /// use their Check or Replace closures, respectively, rather than the Assert closure.
+    ///
+    /// The function under contract verification gets `SimpleCheck`, and [`Self::check_modes`]
+    /// picks the modes of its re-entries and of its nested calls.
     fn contract_mode(&self, tcx: TyCtxt, fn_def: FnDef) -> Option<ContractMode> {
         let kani_attributes = KaniAttributes::for_def_id(tcx, fn_def.def_id());
         kani_attributes.has_contract().then(|| {
             if self.check_fn == Some(fn_def) {
-                if kani_attributes.has_recursion() {
-                    ContractMode::RecursiveCheck
-                } else {
-                    ContractMode::SimpleCheck
-                }
+                ContractMode::SimpleCheck
             } else if self.replace_fns.contains(&fn_def) {
                 ContractMode::Replace
             } else if self.assert_contracts {
@@ -585,10 +733,303 @@ impl FunctionWithContractPass {
         })
     }
 
+    /// The modes of the calls to `instance`, an instance of the function under contract
+    /// verification, that happen while its contract check is in progress.
+    ///
+    /// Returns `(reentry, nested)`. `reentry` is the mode of a call to `instance` itself, and
+    /// `nested` the mode of a call to another instance of the same function (for example
+    /// `f::<u16>` called by `f::<u8>`).
+    ///
+    /// A call to another instance is handled like a call to any other function with a
+    /// contract: Kani asserts its contract around its body, unless contracts are not asserted.
+    /// Its contract is not assumed, since this harness does not check it (see #5017).
+    ///
+    /// A re-entry uses the contract replacement, so that the contract is verified by
+    /// induction (the rule for recursive procedures): the check of the body may assume that
+    /// recursive calls satisfy the contract. Kani compiles the replacement if
+    /// [`find_reentry_path`] finds a call path from `instance` back to itself. Otherwise, a
+    /// re-entry is a recursion that the call-graph search does not see, such as a call through
+    /// a function pointer created by the harness, and it fails verification as an unsupported
+    /// construct (see [`Self::set_check_mode`]). It must not reach the check closure, which would
+    /// assume the contract's precondition (see #5016). The deprecated `#[kani::recursion]`
+    /// attribute has no effect.
+    ///
+    /// The replacement havocs the return value and the `modifies` targets, so it needs them
+    /// to implement `kani::Arbitrary`. Kani only keeps it when it may be used, so contracts of
+    /// functions that are not recursive do not need `kani::Arbitrary`. If the function is
+    /// recursive and a havocked type does not implement `kani::Arbitrary`, Kani reports an error
+    /// (see [`Self::report_missing_arbitrary`]).
+    fn check_modes(
+        &self,
+        tcx: TyCtxt,
+        fn_def: FnDef,
+        instance: Instance,
+        closures: &ContractClosures,
+    ) -> (ContractMode, ContractMode) {
+        let nested =
+            if self.assert_contracts { ContractMode::Assert } else { ContractMode::Original };
+        let path = find_reentry_path(tcx, instance, &self.stubs);
+        debug!(?path, "check_modes: call path back to the function under verification");
+        let reentry = if path.is_some() {
+            if self.report_missing_arbitrary(tcx, fn_def, closures.replace) {
+                // Compilation fails. Do not keep the replacement, so that `AnyModifiesPass`
+                // does not report the same types again.
+                nested
+            } else {
+                ContractMode::Replace
+            }
+        } else {
+            // TODO: detect a recursion through a function pointer or a trait object that is
+            // created outside the code that `instance` reaches (#5335).
+            ContractMode::UndetectedRecursion
+        };
+        debug!(?instance, ?reentry, ?nested, "check_modes");
+        (reentry, nested)
+    }
+
+    /// Report an error for each value that the contract replacement in `body` (the body of an
+    /// instance of `fn_def`) havocs with `kani::any()`, and whose type does not implement
+    /// `kani::Arbitrary`. Returns whether it reported an error.
+    ///
+    /// Mirrors the rewrites of `AnyModifiesPass`: `any_modifies::<T>` (the return value) and
+    /// `write_any::<T>` (a `modifies` target) need `T: Arbitrary`, or `E: Arbitrary` for a
+    /// slice `[E]`, except for thin raw pointers when Kani generates them with `any_raw`, and for
+    /// `str`. Each error points at the contract clause that havocs the value: the `modifies`
+    /// clause of a target, or the contract for the return value.
+    fn report_missing_arbitrary(&self, tcx: TyCtxt, fn_def: FnDef, replace: Instance) -> bool {
+        let Some(kani_any) = self.kani_any else { return false };
+        let Some(replace_body) = crate::kani_middle::body_without_tail_calls(tcx, replace) else {
+            return false;
+        };
+        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, fn_def.def_id()));
+        let mut reported = false;
+        for bb in &replace_body.blocks {
+            let TerminatorKind::Call { func, .. } = &bb.terminator.kind else { continue };
+            let Ok(func_ty) = func.ty(replace_body.locals()) else { continue };
+            let TyKind::RigidTy(RigidTy::FnDef(def, args)) = func_ty.kind() else { continue };
+            let Some(ty) = args.0.first().and_then(|arg| arg.ty().copied()) else { continue };
+            let (havocked_ty, havocked) = if Some(def) == self.kani_any_modifies {
+                if self.any_raw_available
+                    && !matches!(any_modifies_generator(ty), AnyModifiesGenerator::Arbitrary)
+                {
+                    continue;
+                }
+                (ty, Havocked::ReturnValue)
+            } else if Some(def) == self.kani_write_any {
+                match ty.kind() {
+                    TyKind::RigidTy(RigidTy::Slice(elem)) => (elem, Havocked::ModifiesTarget),
+                    TyKind::RigidTy(RigidTy::Str) => continue,
+                    _ => (ty, Havocked::ModifiesTarget),
+                }
+            } else {
+                continue;
+            };
+            let any_args = GenericArgs(vec![GenericArgKind::Type(havocked_ty)]);
+            if !args_satisfy_predicates(tcx, kani_any, &any_args) {
+                report_recursive_missing_arbitrary(
+                    tcx,
+                    &fn_name,
+                    bb.terminator.source_info.span,
+                    havocked_ty,
+                    havocked,
+                );
+                reported = true;
+            }
+        }
+        reported
+    }
+
+    /// Set the mode of an instance of the function under contract verification.
+    ///
+    /// Replace the call to `kani_contract_mode` by a call to
+    /// `kani::internal::contract_check_mode(id, reentry, nested, enforced)`, which returns
+    /// `SIMPLE_CHECK` for the call that starts the check, `reentry` for a re-entry, `nested`
+    /// for a call to another instance, and `ORIGINAL` while evaluating a contract clause.
+    ///
+    /// Codegen picks the instance whose frame the instrumentation enforces after this pass (see
+    /// `check_contract_instance`), so `enforced` is the result of a hook that codegen resolves.
+    /// A call that would start a second check, after the first one ended, returns
+    /// [`ContractMode::SecondCheck`], and a first check of an instance that is not enforced
+    /// returns [`ContractMode::UnenforcedCheck`]. Such a call fails a check, and then checks the
+    /// contract like the first call, as the instrumentation does for a second call to the
+    /// checked instance:
+    ///
+    /// ```ignore
+    ///    let enforced = kani::is_enforced_contract_instance();
+    ///    let kani_contract_mode =
+    ///        kani::internal::contract_check_mode(id, reentry, nested, enforced);
+    ///    if kani_contract_mode == SECOND_CHECK || kani_contract_mode == UNENFORCED_CHECK {
+    ///        kani_contract_mode = SIMPLE_CHECK;
+    ///        kani::assert(false, "...");
+    ///    }
+    /// ```
+    ///
+    /// If `reentry` is [`ContractMode::UndetectedRecursion`], Kani did not compile the contract
+    /// replacement, so a re-entry fails verification with an unsupported-construct check:
+    ///
+    /// ```ignore
+    ///    if kani_contract_mode == UNDETECTED_RECURSION {
+    ///        kani::unsupported("...");
+    ///    }
+    /// ```
+    fn set_check_mode(
+        &mut self,
+        tcx: TyCtxt,
+        body: Body,
+        instance: Instance,
+        reentry: ContractMode,
+        nested: ContractMode,
+    ) -> Body {
+        let next_id = self.checked_instances.len() + 1;
+        let id = *self.checked_instances.entry(instance).or_insert(next_id);
+        debug!(?instance, id, ?reentry, ?nested, "set_check_mode");
+        let mut new_body = MutableBody::from(body);
+        let (mut mode_call, ret, target) = find_mode_call(tcx, &new_body);
+        let span = mode_call.span(new_body.blocks());
+        self.insert_check_mode_call(&mut new_body, &mut mode_call, &ret, id, reentry, nested);
+
+        let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, instance.def.def_id()));
+        let instance_name = instance.trimmed_name();
+        let mut branches = vec![
+            (
+                ContractMode::SecondCheck as u128,
+                self.failing_check_block(
+                    &mut new_body,
+                    &ret,
+                    target,
+                    span,
+                    &second_check_msg(&fn_name),
+                ),
+            ),
+            (
+                ContractMode::UnenforcedCheck as u128,
+                self.failing_check_block(
+                    &mut new_body,
+                    &ret,
+                    target,
+                    span,
+                    &unenforced_check_msg(&instance_name, &fn_name),
+                ),
+            ),
+        ];
+        if reentry == ContractMode::UndetectedRecursion {
+            branches.push((
+                ContractMode::UndetectedRecursion as u128,
+                self.undetected_recursion_block(&mut new_body, target, span, &fn_name),
+            ));
+        }
+        let kind = TerminatorKind::SwitchInt {
+            discr: Operand::Copy(ret),
+            targets: SwitchTargets::new(branches, target),
+        };
+        new_body.replace_terminator(
+            &mode_call,
+            Terminator { kind, source_info: synthetic_source_info(span) },
+        );
+        new_body.into()
+    }
+
+    /// Insert, before `mode_call`, the call to `is_enforced_contract_instance` and the call
+    /// `ret = contract_check_mode(id, reentry, nested, enforced)`.
+    fn insert_check_mode_call(
+        &self,
+        body: &mut MutableBody,
+        mode_call: &mut SourceInstruction,
+        ret: &Place,
+        id: usize,
+        reentry: ContractMode,
+        nested: ContractMode,
+    ) {
+        let span = mode_call.span(body.blocks());
+        // Whether this is the instance whose frame the instrumentation enforces, which Kani only
+        // knows when it generates the code.
+        let enforced = body.new_local(Ty::bool_ty(), span, Mutability::Not);
+        let is_enforced =
+            Instance::resolve(self.is_enforced_fn.unwrap(), &GenericArgs(vec![])).unwrap();
+        body.insert_call(
+            &is_enforced,
+            mode_call,
+            InsertPosition::Before,
+            vec![],
+            Place::from(enforced),
+        );
+        let args = vec![
+            body.new_uint_operand(id as _, UintTy::Usize, span),
+            body.new_uint_operand(reentry as _, UintTy::U8, span),
+            body.new_uint_operand(nested as _, UintTy::U8, span),
+            Operand::Move(Place::from(enforced)),
+        ];
+        let check_mode =
+            Instance::resolve(self.contract_check_mode_fn.unwrap(), &GenericArgs(vec![])).unwrap();
+        body.insert_call(&check_mode, mode_call, InsertPosition::Before, args, ret.clone());
+    }
+
+    /// A block that fails the contract instance check with `msg`, sets `ret` to `SIMPLE_CHECK`,
+    /// and jumps to `target`: a check that the instrumentation does not enforce fails, and then
+    /// runs as a check.
+    fn failing_check_block(
+        &self,
+        body: &mut MutableBody,
+        ret: &Place,
+        target: BasicBlockIdx,
+        span: Span,
+        msg: &str,
+    ) -> BasicBlockIdx {
+        let failing_bb = goto_block(body, target, span);
+        let mut failing = SourceInstruction::Terminator { bb: failing_bb };
+        let simple_check = body.new_uint_operand(ContractMode::SimpleCheck as _, UintTy::U8, span);
+        body.assign_to(
+            ret.clone(),
+            Rvalue::Use(simple_check, WithRetag::No),
+            &mut failing,
+            InsertPosition::Before,
+        );
+        let fail = body.insert_assignment(
+            Rvalue::Use(
+                Operand::Constant(ConstOperand {
+                    span,
+                    user_ty: None,
+                    const_: MirConst::from_bool(false),
+                }),
+                WithRetag::No,
+            ),
+            &mut failing,
+            InsertPosition::Before,
+        );
+        body.insert_check(
+            self.contract_instance_check.as_ref().unwrap(),
+            &mut failing,
+            InsertPosition::Before,
+            Some(fail),
+            msg,
+        );
+        failing_bb
+    }
+
+    /// A block that fails an unsupported-construct check for a recursion of `fn_name` that Kani
+    /// did not detect at compile time, and then jumps to `target`.
+    fn undetected_recursion_block(
+        &self,
+        body: &mut MutableBody,
+        target: BasicBlockIdx,
+        span: Span,
+        fn_name: &str,
+    ) -> BasicBlockIdx {
+        let undetected_bb = goto_block(body, target, span);
+        body.insert_check(
+            self.unsupported_check.as_ref().unwrap(),
+            &mut SourceInstruction::Terminator { bb: undetected_bb },
+            InsertPosition::Before,
+            None,
+            &undetected_recursion_msg(fn_name),
+        );
+        undetected_bb
+    }
+
     /// Detect the `stub_verified` / `Arbitrary` cycle described in
     /// <https://github.com/model-checking/kani/pull/4571>.
     ///
-    /// A contract replacement havocs its own return value with
+    /// A contract replacement can havoc its own return value with
     /// `kani::any::<Ret>()` (see `initial_replace_stmts` in `kani_macros`, where
     /// `any_modifies` is emitted and later rewritten to `kani::any` by
     /// [`AnyModifiesPass`]). So if `Ret`'s `Arbitrary` implementation reaches the
@@ -617,7 +1058,9 @@ impl FunctionWithContractPass {
         let any_args = GenericArgs(vec![GenericArgKind::Type(ret_ty)]);
         let Ok(any_instance) = Instance::resolve(kani_any, &any_args) else { return };
 
-        let Some(path) = find_call_path(tcx, &any_instance, &instance, &mut HashSet::new()) else {
+        let Some(path) =
+            find_call_path(tcx, &any_instance, &instance, &self.stubs, &mut HashSet::new())
+        else {
             return;
         };
 
@@ -657,80 +1100,242 @@ impl FunctionWithContractPass {
     }
 
     /// Select any unused closure for body deletion.
-    fn mark_unused(&mut self, tcx: TyCtxt, fn_def: FnDef, body: &Body, mode: ContractMode) {
-        let contract =
-            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
-        let recursion_closure = find_closure(tcx, fn_def, body, contract.recursion_check.as_str());
-        let check_closure = find_closure(tcx, fn_def, body, contract.checked_with.as_str());
-        let replace_closure = find_closure(tcx, fn_def, body, contract.replaced_with.as_str());
-        let assert_closure = find_closure(tcx, fn_def, body, contract.asserted_with.as_str());
+    fn mark_unused(&mut self, closures: &ContractClosures, mode: ContractMode) {
+        let ContractClosures {
+            check: check_closure,
+            replace: replace_closure,
+            assert: assert_closure,
+        } = *closures;
         match mode {
             ContractMode::Original => {
                 // No contract instrumentation needed. Add all closures to the list of unused.
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
-                self.unused_closures.insert(assert_closure);
-            }
-            ContractMode::RecursiveCheck => {
-                self.unused_closures.insert(replace_closure);
-                self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::SimpleCheck => {
                 self.unused_closures.insert(replace_closure);
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::Replace => {
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(assert_closure);
             }
             ContractMode::Assert => {
-                self.unused_closures.insert(recursion_closure);
                 self.unused_closures.insert(check_closure);
                 self.unused_closures.insert(replace_closure);
             }
+            ContractMode::UndetectedRecursion
+            | ContractMode::SecondCheck
+            | ContractMode::UnenforcedCheck => {
+                unreachable!("only a call to the function under verification has this mode")
+            }
+        }
+    }
+
+    /// Select the unused closures of the function under contract verification, given the
+    /// modes of its re-entries and nested calls (see [`Self::check_modes`]), and record its check
+    /// closure.
+    fn mark_unused_check(
+        &mut self,
+        closures: &ContractClosures,
+        reentry: ContractMode,
+        nested: ContractMode,
+    ) {
+        let ContractClosures {
+            check: check_closure,
+            replace: replace_closure,
+            assert: assert_closure,
+        } = *closures;
+        let TyKind::RigidTy(RigidTy::Closure(check_def, _)) = check_closure.ty().kind() else {
+            unreachable!("the check closure is a closure")
+        };
+        self.check_closures.insert(check_def);
+        if reentry != ContractMode::Replace {
+            self.unused_closures.insert(replace_closure);
+        }
+        if reentry != ContractMode::Assert && nested != ContractMode::Assert {
+            self.unused_closures.insert(assert_closure);
         }
     }
 }
 
+/// An empty block that jumps to `target`.
+fn goto_block(body: &mut MutableBody, target: BasicBlockIdx, span: Span) -> BasicBlockIdx {
+    body.push_raw_bb(BasicBlock {
+        statements: vec![],
+        terminator: Terminator {
+            kind: TerminatorKind::Goto { target },
+            source_info: synthetic_source_info(span),
+        },
+    })
+}
+
+/// The message of the check that fails when the harness starts a second contract check of
+/// `fn_name` ([`ContractMode::SecondCheck`]).
+fn second_check_msg(fn_name: &str) -> String {
+    format!(
+        "The harness calls `{fn_name}` again after the contract check of an earlier call ended, \
+         directly or through a function pointer or a trait object. Kani checks the contract of \
+         only one call to `{fn_name}` per harness, and it may not check the `modifies` clause of \
+         another call"
+    )
+}
+
+/// The message of the check that fails when the first contract check of the harness starts on
+/// `instance`, which is not the instance of `fn_name` whose frame Kani enforces
+/// ([`ContractMode::UnenforcedCheck`]).
+fn unenforced_check_msg(instance: &str, fn_name: &str) -> String {
+    format!(
+        "`{instance}` is not the instance of `{fn_name}` whose `modifies` clause Kani enforces in \
+         this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
+    )
+}
+
+/// The message of the unsupported-construct check that fails when `fn_name` re-enters itself
+/// through a recursion that Kani did not detect at compile time
+/// ([`ContractMode::UndetectedRecursion`]).
+fn undetected_recursion_msg(fn_name: &str) -> String {
+    format!(
+        "Kani could not detect at compile time that `{fn_name}` is recursive, so it cannot check \
+         the contract of `{fn_name}` by induction. A recursion that Kani does not detect at \
+         compile time, such as a call through a function pointer or a trait object created \
+         outside of `{fn_name}`, is not currently supported by Kani"
+    )
+}
+
 /// Enumeration that store the value of which implementation should be selected.
 ///
-/// Keep the discriminant values in sync with [kani::internal::mode].
+/// Keep the discriminant values in sync with [`kani::internal::mode`]. The value 1 (the removed
+/// `RECURSION_CHECK`) is unused: re-entries of the function under contract verification are
+/// dispatched by `kani::internal::contract_check_mode`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ContractMode {
     Original = 0,
-    RecursiveCheck = 1,
     SimpleCheck = 2,
     Replace = 3,
     Assert = 4,
+    /// Not a mode of the contract macros: the mode of a re-entry of the function under
+    /// contract verification that Kani did not detect at compile time, which fails
+    /// verification (see [`FunctionWithContractPass::set_check_mode`]).
+    UndetectedRecursion = 5,
+    /// Not a mode of the contract macros: the mode of a call to the function under contract
+    /// verification that would start a second contract check, after the first one ended. It
+    /// fails verification, and then checks the contract (see
+    /// [`FunctionWithContractPass::set_check_mode`]).
+    SecondCheck = 6,
+    /// Not a mode of the contract macros: the mode of a call to an instance of the function
+    /// under contract verification that starts the first check of the harness, but whose
+    /// `modifies` clause the instrumentation does not enforce. It fails verification, and then
+    /// checks the contract (see [`FunctionWithContractPass::set_check_mode`]).
+    UnenforcedCheck = 7,
 }
 
-fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> ClosureDef {
-    body.var_debug_info
+/// A value that a contract replacement havocs.
+#[derive(Clone, Copy)]
+enum Havocked {
+    ModifiesTarget,
+    ReturnValue,
+}
+
+/// Report that the contract of `fn_name`, a recursive function, cannot havoc a value of type
+/// `ty`, because `ty` does not implement `kani::Arbitrary`. `span` is the contract clause that
+/// havocs the value.
+fn report_recursive_missing_arbitrary(
+    tcx: TyCtxt,
+    fn_name: &str,
+    span: Span,
+    ty: Ty,
+    havocked: Havocked,
+) {
+    let (this, every) = match havocked {
+        Havocked::ModifiesTarget => ("this `modifies` target", "each `modifies` target"),
+        Havocked::ReturnValue => ("the return value", "the return value"),
+    };
+    tcx.dcx()
+        .struct_span_err(
+            rustc_internal::internal(tcx, span),
+            format!(
+                "`{ty}` doesn't implement `kani::Arbitrary`, which the contract of `{fn_name}` \
+                 needs to havoc {this}"
+            ),
+        )
+        .with_note(format!(
+            "`{fn_name}` is recursive: to check its contract by induction, Kani replaces the \
+             recursive calls with the contract, which havocs {every} with `kani::any()` and \
+             requires `kani::Arbitrary`"
+        ))
+        .emit();
+}
+
+/// The instance of the closure named `name` in `body`, if any.
+fn closure_instance(body: &Body, name: &str) -> Option<Instance> {
+    body.var_debug_info.iter().find_map(|var_info| {
+        if var_info.name.as_str() != name {
+            return None;
+        }
+        let ty = match &var_info.value {
+            VarDebugInfoContents::Place(place) => place.ty(body.locals()).ok()?,
+            VarDebugInfoContents::Const(const_op) => const_op.ty(),
+        };
+        let TyKind::RigidTy(RigidTy::Closure(def, args)) = ty.kind() else { return None };
+        Instance::resolve(FnDef(def.def_id()), &args).ok()
+    })
+}
+
+/// Find the call to `kani_contract_mode` in a function with contract. Returns the call, its
+/// destination, and its target.
+fn find_mode_call(tcx: TyCtxt, body: &MutableBody) -> (SourceInstruction, Place, usize) {
+    body.blocks()
         .iter()
-        .find_map(|var_info| {
-            if var_info.name.as_str() == name {
-                let ty = match &var_info.value {
-                    VarDebugInfoContents::Place(place) => place.ty(body.locals()).unwrap(),
-                    VarDebugInfoContents::Const(const_op) => const_op.ty(),
-                };
-                if let TyKind::RigidTy(RigidTy::Closure(def, _args)) = ty.kind() {
-                    return Some(def);
+        .enumerate()
+        .find_map(|(bb_idx, bb)| {
+            if let TerminatorKind::Call { func, target, destination, .. } = &bb.terminator.kind {
+                let (callee, _) = func.ty(body.locals()).unwrap().kind().fn_def()?;
+                let marker = KaniAttributes::for_def_id(tcx, callee.def_id()).fn_marker();
+                if marker.is_some_and(|s| s.as_str() == "kani_contract_mode") {
+                    return Some((
+                        SourceInstruction::Terminator { bb: bb_idx },
+                        destination.clone(),
+                        target.unwrap(),
+                    ));
                 }
             }
             None
         })
-        .unwrap_or_else(|| {
-            tcx.sess.dcx().err(format!(
-                "Failed to find contract closure `{name}` in function `{}`",
-                fn_def.name()
-            ));
-            tcx.sess.dcx().abort_if_errors();
-            unreachable!()
-        })
+        .unwrap()
+}
+
+/// The contract closures of a function with a contract, found once in its body.
+#[derive(Clone, Copy)]
+struct ContractClosures {
+    check: Instance,
+    replace: Instance,
+    assert: Instance,
+}
+
+impl ContractClosures {
+    fn find(tcx: TyCtxt, fn_def: FnDef, body: &Body) -> Self {
+        let contract =
+            KaniAttributes::for_def_id(tcx, fn_def.def_id()).contract_attributes().unwrap();
+        ContractClosures {
+            check: find_closure(tcx, fn_def, body, contract.checked_with.as_str()),
+            replace: find_closure(tcx, fn_def, body, contract.replaced_with.as_str()),
+            assert: find_closure(tcx, fn_def, body, contract.asserted_with.as_str()),
+        }
+    }
+}
+
+/// The instance of the closure named `name` in `body`, the body of an instance of `fn_def`.
+fn find_closure(tcx: TyCtxt, fn_def: FnDef, body: &Body, name: &str) -> Instance {
+    closure_instance(body, name).unwrap_or_else(|| {
+        tcx.sess.dcx().err(format!(
+            "Failed to find contract closure `{name}` in function `{}`",
+            fn_def.name()
+        ));
+        tcx.sess.dcx().abort_if_errors();
+        unreachable!()
+    })
 }
 
 /// Search the call graph rooted at `from` for a path reaching `target`.
@@ -755,13 +1360,24 @@ fn find_call_path(
     tcx: TyCtxt,
     from: &Instance,
     target: &Instance,
+    stubs: &Stubs,
     visited: &mut HashSet<Instance>,
 ) -> Option<Vec<String>> {
     if !visited.insert(*from) {
         return None;
     }
-    // Diagnostic-only: a body this check cannot load is reported, if reached, by codegen.
-    let body = crate::kani_middle::body_without_tail_calls(tcx, *from)?;
+    // Follow the body that FnStubPass will execute, including replacements
+    // of Arbitrary implementations used to break constructor cycles.
+    let effective = match from.ty().kind() {
+        TyKind::RigidTy(RigidTy::FnDef(def, args)) => match stubs.get(&def) {
+            Some(replacement) => Instance::resolve(*replacement, &args).ok()?,
+            None => *from,
+        },
+        _ => *from,
+    };
+    // Diagnostic-only: if the effective function has no body this check can load,
+    // stop searching this path; codegen reports it if it is actually reached.
+    let body = crate::kani_middle::body_without_tail_calls(tcx, effective)?;
 
     for bb in body.blocks.iter() {
         let TerminatorKind::Call { func, .. } = &bb.terminator.kind else { continue };
@@ -775,7 +1391,7 @@ fn find_call_path(
             return Some(vec![from.name()]);
         }
 
-        if let Some(mut path) = find_call_path(tcx, &callee, target, visited) {
+        if let Some(mut path) = find_call_path(tcx, &callee, target, stubs, visited) {
             path.insert(0, from.name());
             return Some(path);
         }
@@ -783,75 +1399,72 @@ fn find_call_path(
     None
 }
 
-/// Check if a function with `#[kani::recursion]` is involved in mutual recursion.
+/// Search the call graph for a path from `instance` back to `instance`, that is, whether
+/// `instance` may re-enter itself.
 ///
-/// Scans the function's MIR body for calls to other functions that also have
-/// `#[kani::recursion]`. For each such callee, checks if the callee's body calls
-/// back to the original function (one level of indirection). If so, emits a
-/// compilation error because the per-function REENTRY mechanism only handles
-/// direct recursion soundly.
+/// Returns the functions on the path, starting with `instance`, for debugging.
 ///
-/// We require both `has_contract()` and `has_recursion()` on the callee because
-/// if the callee has a contract but no `#[kani::recursion]`, Kani replaces the
-/// callee with its contract abstraction — no mutual recursion occurs.
+/// The search follows the edges of reachability analysis (see
+/// [`crate::kani_middle::reachability::collect_body_items`]): direct calls, including calls to
+/// closures; functions and closures that become function pointers; and the methods of the
+/// vtables that a body creates. A function pointer or a trait object is followed from where it
+/// is created, so a recursion through one that is created by the harness, or by any other code
+/// that `instance` does not reach, is not found. Such a recursion fails verification when it
+/// happens (see [`FunctionWithContractPass::check_modes`]). The search follows ordinary stubs and
+/// the stubs of extern functions, and the original bodies of functions with contracts, whatever
+/// their mode in the harness.
 ///
-/// Limitations:
-/// - Only detects one level of indirection (f→g→f), not deeper chains (f→g→h→f).
-///   TODO(#3316): Extend to detect deeper mutual recursion chains.
-fn check_mutual_recursion(tcx: TyCtxt, fn_def: FnDef, body: &Body) {
-    let fn_name = tcx.def_path_str(rustc_internal::internal(tcx, fn_def.def_id()));
-
-    for bb in body.blocks.iter() {
-        let TerminatorKind::Call { func, .. } = &bb.terminator.kind else { continue };
-        let Ok(func_ty) = func.ty(body.locals()) else { continue };
-        let TyKind::RigidTy(RigidTy::FnDef(callee_def, callee_args)) = func_ty.kind() else {
-            continue;
+/// Callees are compared with `instance` instance-precisely: a call to another
+/// monomorphization of the same generic function is not a re-entry (see #5017).
+fn find_reentry_path(tcx: TyCtxt, instance: Instance, stubs: &Stubs) -> Option<Vec<String>> {
+    let root = MonoItem::Fn(instance);
+    // Load each body as reachability analysis does. `FnStubPass` replaces the body of a function
+    // that has an ordinary stub by the body of the stub, once `FnStubValidator` checks that the
+    // stub is valid for this instantiation (otherwise it reports the error and keeps the body).
+    // `ExternFnStubPass` redirects the calls to stubbed extern functions.
+    let mut fn_stubs = FnStubPass::new(stubs);
+    let mut extern_stubs = ExternFnStubPass::new(stubs);
+    // Breadth-first, so that the path we report is a shortest one.
+    let mut parents: HashMap<MonoItem, MonoItem> = HashMap::new();
+    let mut queue = VecDeque::from([root.clone()]);
+    let mut visited = HashSet::from([root.clone()]);
+    while let Some(item) = queue.pop_front() {
+        let successors = match &item {
+            MonoItem::Fn(from) => {
+                let Some(body) = crate::kani_middle::body_without_tail_calls(tcx, *from) else {
+                    continue;
+                };
+                let (_, body) = fn_stubs.transform(tcx, body, *from);
+                let (_, body) = extern_stubs.transform(tcx, body, *from);
+                crate::kani_middle::reachability::collect_body_items(tcx, &body)
+            }
+            MonoItem::Static(def) => {
+                crate::kani_middle::reachability::collect_static_items(tcx, *def)
+            }
+            MonoItem::GlobalAsm(_) => continue,
         };
-
-        // Skip direct recursion (that's handled correctly by REENTRY).
-        if callee_def.def_id() == fn_def.def_id() {
-            continue;
-        }
-
-        // Only error when the callee also uses #[kani::recursion] with a contract.
-        // If the callee has a contract but no #[kani::recursion], Kani replaces
-        // the call with the contract abstraction, so no mutual recursion occurs.
-        let callee_attrs = KaniAttributes::for_def_id(tcx, callee_def.def_id());
-        if !callee_attrs.has_contract() || !callee_attrs.has_recursion() {
-            continue;
-        }
-
-        // Check if the callee calls back to us (one level deep).
-        let Ok(callee_instance) = Instance::resolve(callee_def, &callee_args) else { continue };
-        let Some(callee_body) = crate::kani_middle::checked_body(tcx, callee_instance) else {
-            continue;
-        };
-
-        for callee_bb in callee_body.blocks.iter() {
-            let TerminatorKind::Call { func: callee_func, .. } = &callee_bb.terminator.kind else {
-                continue;
-            };
-            let Ok(callee_func_ty) = callee_func.ty(callee_body.locals()) else { continue };
-            let TyKind::RigidTy(RigidTy::FnDef(transitive_def, _)) = callee_func_ty.kind() else {
-                continue;
-            };
-
-            if transitive_def.def_id() == fn_def.def_id() {
-                let callee_name =
-                    tcx.def_path_str(rustc_internal::internal(tcx, callee_def.def_id()));
-                let span = rustc_internal::internal(tcx, bb.terminator.source_info.span);
-                tcx.dcx().span_err(
-                    span,
-                    format!(
-                        "`#[kani::recursion]` is used on `{fn_name}`, which calls \
-                         `{callee_name}` that calls back to `{fn_name}`. \
-                         Mutual recursion is not supported by contract verification \
-                         and produces unsound results. Only direct recursion \
-                         (a function calling itself) is handled correctly."
-                    ),
+        for next in successors {
+            if next == root {
+                let mut path = vec![item.clone()];
+                while let Some(parent) = parents.get(path.last().unwrap()) {
+                    path.push(parent.clone());
+                }
+                path.reverse();
+                return Some(
+                    path.iter()
+                        .map(|item| match item {
+                            MonoItem::Fn(instance) => instance.name(),
+                            MonoItem::Static(def) => def.name(),
+                            MonoItem::GlobalAsm(_) => "<asm>".to_string(),
+                        })
+                        .collect(),
                 );
-                break; // One error per callee is enough; continue checking other callees.
+            }
+            if visited.insert(next.clone()) {
+                parents.insert(next.clone(), item.clone());
+                queue.push_back(next);
             }
         }
     }
+    None
 }

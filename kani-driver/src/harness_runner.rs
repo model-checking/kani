@@ -15,9 +15,13 @@ use crate::call_cbmc::{VerificationResult, VerificationStatus};
 use crate::progress_indicator::ProgressIndicator;
 use crate::project::Project;
 use crate::session::{BUG_REPORT_URL, KaniSession};
+use crate::util::alter_extension;
 
 use std::env::current_dir;
 use std::path::PathBuf;
+
+pub(crate) const NO_HARNESSES_FOUND: &str =
+    "No proof harnesses (functions with #[kani::proof]) were found to verify.";
 
 /// A HarnessRunner is responsible for checking all proof harnesses. The data in this structure represents
 /// "background information" that the controlling driver (e.g. cargo-kani or kani) computed.
@@ -95,6 +99,21 @@ fn run_until_abort<I: Sync, T: Send>(
 
     // Read after the parallel region has joined, which orders every store before this load.
     Ok((payloads, aborted.load(Ordering::Relaxed)))
+}
+
+/// What an automatic harness checks its function against, for the "Autoharness: Checking
+/// function ..." message. A harness with a caveat does not check *all* possible inputs, so
+/// qualify the message accordingly so it does not masquerade as exhaustive (c.f. the
+/// "(bounded)" and "(refcount)" markers in the summary).
+fn autoharness_inputs_description(harness: &HarnessMetadata) -> &'static str {
+    match (harness.is_bounded, harness.has_refcount_caveat) {
+        (false, false) => "all possible inputs",
+        (true, false) => "all possible inputs (bounded for some arguments)",
+        (false, true) => "all possible inputs (with finitely modeled Rc/Arc reference counts)",
+        (true, true) => {
+            "all possible inputs (bounded for some arguments, with finitely modeled Rc/Arc reference counts)"
+        }
+    }
 }
 
 /// Identify the worker on every line of a rendered verification result.
@@ -184,6 +203,32 @@ impl<'pr> HarnessRunner<'_, 'pr> {
         }
 
         Ok(())
+    }
+
+    /// For `--only-instrument`: write each harness's goto binary, instrumented as
+    /// [`Self::check_all_harnesses`] would before calling CBMC, to `<binary>.instrumented.out`.
+    /// Returns each harness with its file, in the order verification would report them.
+    pub(crate) fn instrument_all_harnesses<'h>(
+        &self,
+        harnesses: &[&'h HarnessMetadata],
+    ) -> Result<Vec<(&'h HarnessMetadata, PathBuf)>> {
+        let sorted_harnesses = crate::metadata::sort_harnesses_by_loc(harnesses);
+        let pool = self.sess.args.jobs().build_thread_pool()?;
+        let (instrumented, _) = pool.install(|| {
+            run_until_abort(&sorted_harnesses, |harness| {
+                let goto_file =
+                    self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
+                let output = alter_extension(goto_file, "instrumented.out");
+                // A partly instrumented binary must not pass for a finished one.
+                self.sess.instrument_model(goto_file, &output, self.project, harness).inspect_err(
+                    |_| {
+                        let _ = std::fs::remove_file(&output);
+                    },
+                )?;
+                Ok(Completed { payload: (*harness, output), aborts: false })
+            })
+        })?;
+        Ok(instrumented)
     }
 }
 
@@ -286,14 +331,7 @@ impl KaniSession {
         if !self.args.common_args.quiet {
             // If the harness is automatically generated, pretty_name refers to the function under verification.
             let mut msg = if harness.is_automatically_generated {
-                // A bounded harness only explores some arguments up to a bound, so it does not
-                // check *all* possible inputs; qualify the message accordingly so a bounded run
-                // does not masquerade as exhaustive (c.f. the "(bounded)" marker in the summary).
-                let inputs = if harness.is_bounded {
-                    "all possible inputs (bounded for some arguments)"
-                } else {
-                    "all possible inputs"
-                };
+                let inputs = autoharness_inputs_description(harness);
                 if matches!(harness.attributes.kind, HarnessKind::Proof) {
                     format!(
                         "Autoharness: Checking function {} against {inputs}...",
@@ -380,9 +418,7 @@ impl KaniSession {
                 // TODO: This could use a better message, possibly with links to Kani documentation.
                 // New users may encounter this and could use a pointer to how to write proof harnesses.
                 {
-                    println!(
-                        "No proof harnesses (functions with #[kani::proof]) were found to verify."
-                    )
+                    println!("{NO_HARNESSES_FOUND}")
                 }
                 // `determine_targets` fails a zero-match filter before codegen, so this arm
                 // only guards paths that skip harness filtering.
@@ -435,11 +471,36 @@ impl KaniSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{Completed, in_input_order, prefix_thread_lines, run_until_abort};
+    use super::{
+        Completed, autoharness_inputs_description, in_input_order, prefix_thread_lines,
+        run_until_abort,
+    };
+    use crate::metadata::tests::mock_proof_harness;
     use anyhow::{Result, anyhow};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
+
+    /// Only a harness without caveats may claim to check "all possible inputs" unqualified;
+    /// an `Rc`/`Arc` harness is qualified even though it is not `is_bounded` (#4752).
+    #[test]
+    fn autoharness_inputs_description_qualifies_every_caveat() {
+        let mut h = mock_proof_harness("f", None, None, None);
+        assert_eq!(autoharness_inputs_description(&h), "all possible inputs");
+        h.has_refcount_caveat = true;
+        assert_eq!(
+            autoharness_inputs_description(&h),
+            "all possible inputs (with finitely modeled Rc/Arc reference counts)"
+        );
+        h.is_bounded = true;
+        let both = autoharness_inputs_description(&h);
+        assert!(both.contains("bounded for some arguments") && both.contains("Rc/Arc"), "{both}");
+        h.has_refcount_caveat = false;
+        assert_eq!(
+            autoharness_inputs_description(&h),
+            "all possible inputs (bounded for some arguments)"
+        );
+    }
 
     #[test]
     fn thread_prefixes_preserve_trailing_newlines() {
