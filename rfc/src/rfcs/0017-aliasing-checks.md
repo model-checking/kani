@@ -701,7 +701,9 @@ on at such a call:
 The theorems about the proof's own harness, the call of the function and the harness's code after
 it back the verdicts of footprint proofs, within the limits listed below: a footprint proof of a
 function whose body has a loop with a contract can pass, but the theorems do not cover its verdict
-yet. Scripts that the tests run check, on Kani's source, where the verified functions are called
+yet, and a footprint proof's starting state in read-only memory, where the caller holds no
+reference, is argued but not yet among the Verus theorems. Scripts that the tests run check, on
+Kani's source, where the verified functions are called
 and where the gate's hypotheses are checked: the escape bit at every store of a pointer, the check
 of globals, the count of a call's pointers, the gate's condition, the walk of the stubs' clauses,
 kani-driver's record of the proofs, which types the valid-value predicate describes exactly, that
