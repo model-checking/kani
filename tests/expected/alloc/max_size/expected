@@ -1,11 +1,21 @@
 Checking harness alloc_too_large...
 Status: FAILURE\
-Description: "__rust_alloc must be called with a size of at most isize::MAX"
+Description: "__rust_alloc must be called with a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness alloc_rounded_up_too_large...
+Status: FAILURE\
+Description: "__rust_alloc must be called with a size at most isize::MAX when rounded up to the alignment"
 
 Checking harness alloc_zeroed_too_large...
 Status: FAILURE\
-Description: "__rust_alloc_zeroed must be called with a size of at most isize::MAX"
+Description: "__rust_alloc_zeroed must be called with a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness alloc_zeroed_rounded_up_too_large...
+Status: FAILURE\
+Description: "__rust_alloc_zeroed must be called with a size at most isize::MAX when rounded up to the alignment"
 
 Verification failed for - alloc_too_large
+Verification failed for - alloc_rounded_up_too_large
 Verification failed for - alloc_zeroed_too_large
-Complete - 1 successfully verified harnesses, 2 failures, 3 total.
+Verification failed for - alloc_zeroed_rounded_up_too_large
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.
