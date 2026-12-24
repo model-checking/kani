@@ -52,7 +52,6 @@ pub fn main()\
     storage_live(_0)\
     storage_live(_1)\
     storage_live(_2)\
-    _0 = ()\
     _1 = shl(const 1u32, const 3u32)\
     ↳⚡ undefined_behavior\
     storage_dead(_1)\

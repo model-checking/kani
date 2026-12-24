@@ -60,7 +60,6 @@ pub fn main()\
     storage_live(i)\
     storage_live(_5)\
     storage_live(_6)\
-    _0 = ()\
     _2 = const 1u32\
     a = Option::Some { _0: move _2 }\
     storage_dead(_2)\
