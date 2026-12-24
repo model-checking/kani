@@ -88,3 +88,9 @@ exclude = [
 
 [workspace.lints.clippy]
 too_long_first_doc_paragraph = "allow"
+
+# Charon (the LLBC backend) patches `serde_state_perfect_derive` with an unreleased version that has
+# `Result` impls. Cargo only applies the `[patch]` section of the root workspace, so Kani has to
+# repeat it. Keep the revision in sync with `charon/charon/Cargo.lock`.
+[patch.crates-io]
+serde_state_perfect_derive = { git = "https://github.com/Nadrieril/serde_state", rev = "beea3ede3b6c9784f7316d65d358cefff0801afb" }
