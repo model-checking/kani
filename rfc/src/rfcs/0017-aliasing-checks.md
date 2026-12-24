@@ -382,8 +382,8 @@ compiles the harnesses that expect or permit a panic into codegen units of their
 does not reach a harness that does neither. This walk of clause code, the walks of a footprint's
 clauses (see "Footprint contracts") and the scan of the functions a loop calls read the fallback
 body of each intrinsic that Kani does not model as a function's, since Kani runs it, and fail
-closed at a call they cannot resolve. Upstream main checks the effects of clauses at run time since
-[#5372](https://github.com/model-checking/kani/pull/5372), which this branch does not include yet.
+closed at a call they cannot resolve. Kani also checks each evaluation of these clauses for effects
+as it runs (see "Function contracts").
 
 Both iterations start from the slot choices made before the loop, and the head resets the exposure
 slots that the first iteration filled or exposed. So after the head of a loop with a contract, an
@@ -408,7 +408,15 @@ harness, and its `requires` and `ensures` clauses run in spec mode. A call that 
 replaces (`stub_verified`, and the inner calls of a recursive function under
 `proof_for_contract`) fails as unsupported, inside a contract clause too, unless the function has a
 footprint: a contract describes the values a function reads and writes, not its Tree Borrows events
-(see "Rationale").
+(see "Rationale"). As on upstream main ([#5372](https://github.com/model-checking/kani/pull/5372),
+[#5400](https://github.com/model-checking/kani/pull/5400)), each evaluation of a clause fails
+verification if it leaves memory that existed when it started changed, deallocates such memory,
+calls foreign code, assumes a condition or panics: a `requires`, `ensures`, `modifies`, `panics_if`
+or `panics_only_if` clause, an argument of `old`, a loop contract's clause, and here also a
+footprint's clauses. So a clause cannot cut the executions that the aliasing checks follow: not
+through a call of a `#[kani::stub]` replacement that has an effect, an effect in a `requires` clause
+([#3213](https://github.com/model-checking/kani/issues/3213)), or a panic where a panic is no
+failure.
 
 **CBMC dependency.** The feature needs two CBMC changes, both merged but not yet in a release
 (Kani pins CBMC 6.11.0, which predates them), so it should merge only once Kani's CBMC pin moves
@@ -446,14 +454,11 @@ to a release that contains both:
   that leaves a clause (`?`, `return`, and `break` or `continue` out of it) is a compile error,
   also where a macro expands to it, as in the open upstream fix
   [#5324](https://github.com/model-checking/kani/pull/5324).
-- Function contracts work as in upstream PR
-  [#5337](https://github.com/model-checking/kani/pull/5337), which main merged after this branch's
-  base: Kani detects recursion itself, so `#[kani::recursion]` is deprecated; a contract proof
-  fails as vacuous if no execution reaches the contract's check or no input satisfies its
-  precondition (SARIF and the JSON export's `failure_reasons` give the reason, which main's JSON
-  export does not give yet, [#5348](https://github.com/model-checking/kani/issues/5348)); and a
-  function outside the Kani library that carries the marker of a Kani hook is an ordinary
-  function.
+- A contract proof that fails as vacuous (no execution reaches the contract's check, or no input
+  satisfies its precondition, as upstream main reports since
+  [#5337](https://github.com/model-checking/kani/pull/5337)) gives the reason in SARIF and in the
+  JSON export's `failure_reasons`, which main's JSON export does not give yet
+  ([#5348](https://github.com/model-checking/kani/issues/5348)).
 - With the checks, a `kanitool` attribute that no expansion of Kani's macros wrote is a compile
   error, and a call of the contract-clause guard that the contract macros did not write fails as
   unsupported, so a harness cannot turn the checks off with Kani's own markers. Code that copies
@@ -583,7 +588,9 @@ The gate passes only where all of these hold:
   window voids it for pointers that share an allocation. The run must keep every check: an option
   that turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an
   unstable feature or a CBMC argument that Kani does not know to keep every check, and
-  `#[kani::stub]` in the harness keep it GATED, with a line that says why.
+  `#[kani::stub]` in the harness keep it GATED, with a line that says why. `--no-unwinding-checks`,
+  which drops the executions past an unwinding bound, does not keep it GATED yet; a fix is in
+  progress.
 - **Placement:** the placement check counts every pointer that the call's arguments carry, in any
   field (a null pointer, which points into no allocation, does not count), and a type that can hide
   one, such as a union, keeps the gate closed. The pointers into the tracked allocation have tags
@@ -733,7 +740,8 @@ with the global allocator fails as unsupported too.
 
 ### Current results
 
-The regression numbers are from the current branch, with CBMC 6.11.0 plus #9238 and #9392.
+The regression numbers are from the current branch, on the toolchain of upstream main (Rust 1.102,
+beta-2026-12-22), with CBMC 6.11.0 plus #9238 and #9392.
 
 **Regression suite** (365 programs). Each is a Rust program with a `main`, graded by Miri's
 verdict with Tree Borrows (`-Zmiri-tree-borrows`, nightly-2026-11-21): 229 have undefined
@@ -777,6 +785,9 @@ that ran out of memory, on the branch at `c156d5422`. CBMC also had the open sha
 `kani::Arbitrary` for `Duration`, `Saturating` and `Wrapping`, which verify-rust-std also does,
 so these runs remove its copies (its `Duration` one becomes a function its harnesses call).
 Challenge 26 (`Rc`, #582) is left out for now: its harnesses take about a day of CPU time.
+verify-rust-std `f94155ef298` does not compile with Rust 1.102, the toolchain that the branch uses
+since it merged upstream main, so these numbers stay those of `c156d5422`, measured on its own
+toolchain.
 
 | Challenge | Harnesses | Verified | Cannot check | Out of memory | Timeout |
 |---|---|---|---|---|---|
@@ -888,7 +899,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 206,000 lines: 45,300 of code, 50,900 of tests and 109,300 of Verus proof
+The branch adds about 201,000 lines: 43,500 of code, 48,100 of tests and 109,300 of Verus proof
 and its site checks. It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
