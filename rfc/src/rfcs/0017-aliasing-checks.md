@@ -588,9 +588,9 @@ The gate passes only where all of these hold:
   window voids it for pointers that share an allocation. The run must keep every check: an option
   that turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an
   unstable feature or a CBMC argument that Kani does not know to keep every check, and
-  `#[kani::stub]` in the harness keep it GATED, with a line that says why. `--no-unwinding-checks`,
-  which drops the executions past an unwinding bound, does not keep it GATED yet; a fix is in
-  progress.
+  `#[kani::stub]` in the harness keep it GATED, with a line that says why. So does
+  `--no-unwinding-checks`, under which Kani's results, those of contracts and loop contracts
+  included, hold only up to the unwinding bound.
 - **Placement:** the placement check counts every pointer that the call's arguments carry, in any
   field (a null pointer, which points into no allocation, does not count), and a type that can hide
   one, such as a union, keeps the gate closed. The pointers into the tracked allocation have tags
