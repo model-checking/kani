@@ -1,0 +1,22 @@
+Checking harness check_inhabited_variant_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness check_opaque_pointer_to_bool_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness check_opaque_pointer_ok...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness check_read_one_variant_enum...
+Failed Checks: Undefined Behavior: Invalid value of type `One`
+VERIFICATION:- FAILED
+
+Checking harness check_read_tuple...
+Failed Checks: Undefined Behavior: Invalid value of type `(u8, Void)`
+VERIFICATION:- FAILED
+
+Checking harness check_read_struct...
+Failed Checks: Undefined Behavior: Invalid value of type `S`
+VERIFICATION:- FAILED
+
+Complete - 3 successfully verified harnesses, 3 failures, 6 total.
