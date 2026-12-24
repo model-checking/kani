@@ -85,10 +85,10 @@ invalidated reference or pointer; a write through a pointer with only read permi
 shared reference, or from a mutable reference frozen by a later read); an access that breaks the
 protector of a reference argument of a running function, or of a place passed to it in place;
 deallocating memory such an argument points to; an access through a pointer created from an
-integer that no exposed pointer allows; and, whatever the pointer's tag, as in Miri, a write to
-read-only memory (the memory of a constant, a promoted value or a literal, or a static without
-interior mutability that is not a thread-local) and an atomic load of it that needs writable memory
-(an ordering other than `Relaxed`, or wider than a pointer).
+integer that no exposed pointer allows; and, whatever the pointer's tag, as in Miri, a write to or
+a deallocation of read-only memory (the memory of a constant, a promoted value or a literal, or a
+static without interior mutability that is not a thread-local), and an atomic load of it that needs
+writable memory (an ordering other than `Relaxed`, or wider than a pointer).
 
 When the check cannot decide an access, it fails with a message that starts with "Kani's aliasing
 checks" and says what it could not follow, most often:
@@ -221,10 +221,10 @@ The pointers in the initial value of a static, a constant or a promoted value ha
 the allocation they point to, as Miri places them, and a C call or a loop's havoc forgets them as
 it forgets stored tags. The root tag lets the program write, but that allocation may be read-only:
 the memory of a constant, a promoted value or a literal, or a static without interior mutability
-(not a thread-local, which each thread copies into writable memory).
-Miri rejects a write to it whatever the tag, and an atomic load of it that needs writable memory,
-and so do the checks: the compiler records the globals whose allocation is immutable, and the
-checks fail such a write or load as undefined behavior.
+(not a thread-local, which each thread copies into writable memory). Miri rejects a write to it and
+a deallocation of it whatever the tag, and an atomic load of it that needs writable memory, and so
+do the checks: the compiler records the globals whose allocation is immutable, and the checks fail
+such a write, deallocation or load as undefined behavior.
 
 **The monitor** (`library/kani_core`: `aliasing_watched.rs` and the
 `kani_aliasing_watched_monitor_m!` macro). Tree Borrows decides each tag on its own: how a tag
@@ -491,12 +491,16 @@ The items are:
 **The proof.** `proof_for_contract` checks the body against the footprint for every borrow state of
 the caller at once. At the call, every tag stored in memory is forgotten and the monitor's state
 becomes that of the most general caller: each pointer argument gets any tag consistent with it, and
-the entry retags run as assumptions. The proof assumes that the footprint's accesses are allowed
-from that state. The body then runs with every check, and where it returns, every reference that
-existed at the call must have at least the permissions that the footprint's accesses leave it, and
-every kept pointer the tag its keep declares. The harness's own code after the call is checked where
-the call left the tracked byte alone, and fails as unsupported elsewhere. The proof fails unless
-some execution of its harness runs this check, also in a harness that expects a panic.
+the entry retags run as assumptions. In read-only memory, where every write and every deallocation
+is undefined behavior whatever the pointer and every read is allowed, the references a caller holds
+make no difference, so there the most general caller holds none that the checks follow: the body may
+read a constant, a literal or an immutable static that no footprint item names. The proof assumes
+that the footprint's accesses are allowed from that state. The body then runs with every check, and
+where it returns, every reference that existed at the call must have at least the permissions that
+the footprint's accesses leave it, and every kept pointer the tag its keep declares. The harness's
+own code after the call is checked where the call left the tracked byte alone, and fails as
+unsupported elsewhere. The proof fails unless some execution of its harness runs this check, also in
+a harness that expects a panic.
 
 The proof evaluates the footprint's clauses, which the program never does: its conditions and
 ranges (those of `where` clauses too), the boxes of `frees` items and the `Deref` through which a
@@ -512,16 +516,17 @@ caller's state, between the function's own entry retags and protector ends, and 
 pointers their tags. So a caller's undefined behavior at the call, or later through its arguments or
 the kept pointers, is reported. A footprint may describe more accesses than its function makes, so
 these reports say that they may be false alarms: a report of the replay names the item and the
-function, and a later one the function of the last stub that began. A harness in which an
-execution reaches a stub's call and none returns from it fails too: the checks after the call
-would hold vacuously. For this failure, and for a proof that runs no check, no check fails: SARIF
-and the JSON export (`failure_reasons`) give the reason. Each range of the footprint must lie
-inside the allocation that its source points into, as the function's own access must, or the stub
-fails a check that says so. A call where the footprint writes memory that two unprotected pointer
-arguments reach fails as unsupported, unless the proof is a generated pointer harness
-(`#[kani::pointer_harness(N)]`) whose window covers the call: such a harness gives each raw
-pointer and reference argument of the proof's call either the harness's own pointer or any place
-in a window of `N` bytes, at the start or at the end of one buffer with arbitrary contents.
+function, and a later one the function of the last stub that began. For the same reason, the replay
+applies no rule of read-only memory: a footprint may declare a write that the function never makes.
+A harness in which an execution reaches a stub's call and none returns from it fails too: the checks
+after the call would hold vacuously. For this failure, and for a proof that runs no check, no check
+fails: SARIF and the JSON export (`failure_reasons`) give the reason. Each range of the footprint
+must lie inside the allocation that its source points into, as the function's own access must, or
+the stub fails a check that says so. A call where the footprint writes memory that two unprotected
+pointer arguments reach fails as unsupported, unless the proof is a generated pointer harness
+(`#[kani::pointer_harness(N)]`) whose window covers the call: such a harness gives each raw pointer
+and reference argument of the proof's call either the harness's own pointer or any place in a window
+of `N` bytes, at the start or at the end of one buffer with arbitrary contents.
 
 **The gate.** Each stub adds a check of its own class. By default it fails, since footprint stubs
 are not proved sound for every footprint. A harness whose only failed checks are these is reported
@@ -881,7 +886,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 204,000 lines: 45,200 of code, 50,200 of tests and 109,000 of Verus proof
+The branch adds about 206,000 lines: 45,300 of code, 50,900 of tests and 109,300 of Verus proof
 and its site checks. It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -889,7 +894,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (695 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (704 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -898,7 +903,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
 4. **Footprint contracts** (`-Z aliasing-footprints`), first without loops and recursion, then
    with them: the attribute and the generated pointer harness in the macros, the footprint
    actions of the MIR pass, the footprint model in `library/kani_core`, the GATED status and the
-   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (599
+   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (613
    in `tests/expected/aliasing-contracts`). They build on upstream PR #5337, which main has merged
    since.
 5. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
