@@ -4,10 +4,12 @@
 
 # This script is part of our CI nightly job to bump the Charon pin (the `charon` submodule, used by
 # the LLBC backend) to Charon's latest `nightly-*` tag. It updates the submodule and `Cargo.lock`,
-# runs the LLBC regression, and tells the workflow what to do next via `$GITHUB_ENV`:
+# checks that Kani repeats Charon's `[patch.crates-io]` entries (see `check_charon_patches`), runs
+# the LLBC regression, and tells the workflow what to do next via `$GITHUB_ENV`:
 #
 # - `next_step=create_pr`: the bump passed `kani-llbc-regression.sh`; open a PR;
-# - `next_step=create_issue`: it failed and no failure issue is open; file one;
+# - `next_step=create_issue`: it failed and no failure issue is open; file one. When the patch
+#   check failed, `failure_details` says which entries to add or update;
 # - `next_step=comment_issue`: it failed and the failure issue (`failure_issue`) is open; add a
 #   comment for the new tag instead of filing another issue;
 # - `next_step=none`: nothing to do (already at the latest tag, the PR branch exists, or the open
@@ -17,6 +19,37 @@
 # per tag.
 
 set -eu
+
+# The one-line `[patch.crates-io]` entries (`name = { git = "...", ... }`) of the manifest `$1`.
+patch_entries() {
+  awk '/^\[/ { in_patch = ($0 == "[patch.crates-io]") } in_patch && /^[A-Za-z0-9_-]+ *=/' "$1"
+}
+
+# Cargo only applies the `[patch]` section of the root workspace, so inside Kani's workspace a crate
+# that Charon patches comes from crates.io unless Kani's `Cargo.toml` repeats the patch. Print each
+# of Charon's patches that Kani lacks or has with another git URL or revision than the one Charon's
+# `Cargo.lock` pins, with the entry to use.
+check_charon_patches() {
+  local name entry url rev expected kani_entry
+  patch_entries charon/charon/Cargo.toml | while read -r name entry; do
+    # Patches of crates that Kani does not build (e.g. for Charon's optional features) don't matter.
+    grep -qxF "name = \"$name\"" Cargo.lock || continue
+    url=$(echo "$entry" | sed -nE 's/.*git *= *"([^"]+)".*/\1/p')
+    # The commit in the crate's `source = "git+<url>[?<ref>]#<commit>"` in Charon's lock file.
+    rev=$(awk -v name="name = \"$name\"" '$0 == "[[package]]" { found = 0 } $0 == name { found = 1 }
+      found && /^source = "git\+/ { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' \
+      charon/charon/Cargo.lock)
+    expected="$name = { git = \"$url\", rev = \"$rev\" }"
+    kani_entry=$(patch_entries Cargo.toml | grep "^$name *=" || true)
+    if [ -z "$url" ] || [ -z "$rev" ]; then
+      echo "- \`$name\`: not a git patch that \`charon/charon/Cargo.lock\` pins; check it by hand"
+    elif [ -z "$kani_entry" ]; then
+      echo "- \`$name\` is missing: add \`$expected\`"
+    elif [[ $kani_entry != *"git = \"$url\""* || $kani_entry != *"rev = \"$rev\""* ]]; then
+      echo "- \`$name\` is stale (\`$kani_entry\`): use \`$expected\`"
+    fi
+  done
+}
 
 failure_title="Automatic Charon upgrade failed"
 charon_url=$(git config -f .gitmodules submodule.charon.url)
@@ -90,7 +123,24 @@ git -C charon checkout --quiet "$next_commit"
 cargo update -p charon
 git diff --stat
 
-if ./scripts/kani-llbc-regression.sh; then
+patch_problems=$(check_charon_patches)
+if [ -n "$patch_problems" ]; then
+  echo "Kani's [patch.crates-io] does not match Charon's:"
+  echo "$patch_problems"
+  {
+    echo "failure_details<<$EOF"
+    echo "Kani's \`Cargo.toml\` must repeat Charon's \`[patch.crates-io]\` entries for the crates that"
+    echo "Kani builds (Cargo only applies the root workspace's patches), at the revision that"
+    echo "\`charon/charon/Cargo.lock\` pins. Fix these entries, and allow any new git source in"
+    echo "\`deny.toml\`:"
+    echo
+    echo "$patch_problems"
+    echo "$EOF"
+  } >> "$GITHUB_ENV"
+fi
+
+# With wrong patches, Charon would be built against the wrong crates: skip the regression.
+if [ -z "$patch_problems" ] && ./scripts/kani-llbc-regression.sh; then
   echo "next_step=create_pr" >> "$GITHUB_ENV"
 elif [ -n "$failure_issue" ]; then
   echo "next_step=comment_issue" >> "$GITHUB_ENV"

@@ -79,6 +79,8 @@ jobs:
             This issue stays open across Charon tags: later failing attempts add a comment here
             rather than filing a new issue. Close it once the pin is updated.
 
+            ${{ env.failure_details }}
+
             ${{ env.charon_log }}
 
       - name: Comment on the open failure issue
@@ -88,6 +90,8 @@ jobs:
           BODY: |
             Updating Charon from ${{ env.current_charon }} to ${{ env.next_charon }} failed as well:
             [automated run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+
+            ${{ env.failure_details }}
 
             ${{ env.charon_log }}
         run: gh issue comment "$failure_issue" --body "$BODY"
