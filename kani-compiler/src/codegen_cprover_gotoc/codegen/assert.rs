@@ -522,4 +522,48 @@ impl GotocCtx<'_, '_> {
         }
         None
     }
+
+    /// A projection through a raw pointer that moves the pointer, e.g. `&raw const (*ptr).field`,
+    /// must follow the rules of in-bounds pointer arithmetic, even if nothing is read. CBMC does
+    /// not check this, since an address-of does not access memory.
+    pub fn codegen_raw_ptr_projection_check(
+        &mut self,
+        place: &Place,
+        place_ref: Expr,
+        loc: Location,
+    ) -> Option<Stmt> {
+        let deref =
+            place.projection.iter().rposition(|elem| matches!(elem, ProjectionElem::Deref))?;
+        let ptr_place =
+            Place { local: place.local, projection: place.projection[..deref].to_vec() };
+        if deref + 1 == place.projection.len()
+            || !self.place_ty_stable(&ptr_place).kind().is_raw_ptr()
+        {
+            return None;
+        }
+        let ptr = self.codegen_place_stable(&ptr_place, loc).ok()?.goto_expr;
+        let [base, target] = [ptr, place_ref].map(|ptr| {
+            let data =
+                if ptr.typ().is_pointer() { ptr } else { ptr.member("data", &self.symbol_table) };
+            data.cast_to(Type::void_pointer())
+        });
+        // Every step of a projection moves the pointer forwards, so it is enough to check the
+        // whole distance. Kani places a `dyn` tail at its static offset, which can be smaller than
+        // the real one (https://github.com/model-checking/kani/issues/5074), but never larger.
+        let distance = target
+            .pointer_offset()
+            .cast_to(Type::size_t())
+            .sub(base.clone().pointer_offset().cast_to(Type::size_t()));
+        let in_bounds =
+            distance.clone().is_zero().or(Expr::read_ok(base, distance).cast_to(Type::Bool));
+        let in_bounds = (deref + 1..place.projection.len())
+            .filter_map(|step| self.codegen_slice_index_fits_isize(place, step, loc))
+            .fold(in_bounds, |in_bounds, index_fits| index_fits.and(in_bounds));
+        Some(self.codegen_assert(
+            in_bounds,
+            PropertyClass::SafetyCheck,
+            "place projection failure: pointer must stay in bounds of its allocation",
+            loc,
+        ))
+    }
 }
