@@ -1,0 +1,6 @@
+Checking harness realloc_too_large...
+Status: FAILURE\
+Description: "rust_realloc must be called with a size of at most isize::MAX"
+
+Verification failed for - realloc_too_large
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

@@ -1,0 +1,11 @@
+Checking harness alloc_too_large...
+Status: FAILURE\
+Description: "__rust_alloc must be called with a size of at most isize::MAX"
+
+Checking harness alloc_zeroed_too_large...
+Status: FAILURE\
+Description: "__rust_alloc_zeroed must be called with a size of at most isize::MAX"
+
+Verification failed for - alloc_too_large
+Verification failed for - alloc_zeroed_too_large
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
