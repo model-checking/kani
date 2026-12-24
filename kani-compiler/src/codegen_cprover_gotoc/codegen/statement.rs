@@ -1,8 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 use super::ty_stable::pointee_type_stable;
-use super::typ::FN_RETURN_VOID_VAR_NAME;
 use super::typ::TypeExt;
+use super::typ::{FN_RETURN_VOID_VAR_NAME, SIMD_LANES_FIELD};
 use super::{PropertyClass, bb_label};
 use crate::codegen_cprover_gotoc::codegen::function::rustc_public_bridge::region_from_coverage_opaque;
 use crate::codegen_cprover_gotoc::context::LoopDecreases;
@@ -1201,15 +1201,25 @@ impl GotocCtx<'_, '_> {
         expr: Expr,
         loc: Location,
     ) -> Stmt {
-        if self.place_ty_stable(place).kind().is_unit() {
+        let place_ty = self.place_ty_stable(place);
+        if place_ty.kind().is_unit() {
             expr.as_stmt(loc)
         } else {
-            unwrap_or_return_codegen_unimplemented_stmt!(
+            let place_expr = unwrap_or_return_codegen_unimplemented_stmt!(
                 self,
                 self.codegen_place_stable(place, loc)
             )
-            .goto_expr
-            .assign(expr, loc)
+            .goto_expr;
+            if place_ty.kind().is_simd()
+                && place_expr.typ().is_struct_tag()
+                && expr.typ().is_vector()
+            {
+                // The lanes that a SIMD intrinsic computed, for a vector whose layout is padded,
+                // see `codegen_vector`.
+                place_expr.member(SIMD_LANES_FIELD, &self.symbol_table).assign(expr, loc)
+            } else {
+                place_expr.assign(expr, loc)
+            }
         }
     }
 }
