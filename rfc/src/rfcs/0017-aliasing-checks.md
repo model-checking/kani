@@ -87,8 +87,8 @@ protector of a reference argument of a running function, or of a place passed to
 deallocating memory such an argument points to; an access through a pointer created from an
 integer that no exposed pointer allows; and, whatever the pointer's tag, as in Miri, a write to
 read-only memory (the memory of a constant, a promoted value or a literal, or a static without
-interior mutability) and an atomic load of it that needs writable memory (an ordering other than
-`Relaxed`, or wider than a pointer).
+interior mutability that is not a thread-local) and an atomic load of it that needs writable memory
+(an ordering other than `Relaxed`, or wider than a pointer).
 
 When the check cannot decide an access, it fails with a message that starts with "Kani's aliasing
 checks" and says what it could not follow, most often:
@@ -220,7 +220,8 @@ pointer loaded where no valid tag is stored gets the unknown tag.
 The pointers in the initial value of a static, a constant or a promoted value have the root tag of
 the allocation they point to, as Miri places them, and a C call or a loop's havoc forgets them as
 it forgets stored tags. The root tag lets the program write, but that allocation may be read-only:
-the memory of a constant, a promoted value or a literal, or a static without interior mutability.
+the memory of a constant, a promoted value or a literal, or a static without interior mutability
+(not a thread-local, which each thread copies into writable memory).
 Miri rejects a write to it whatever the tag, and an atomic load of it that needs writable memory,
 and so do the checks: the compiler records the globals whose allocation is immutable, and the
 checks fail such a write or load as undefined behavior.
@@ -373,9 +374,15 @@ Since the program never evaluates a loop contract's clauses, a function with a l
 has a clause that may write memory, assume, allocate, or call a function outside Rust or without a
 body (the invariant, or the code of a `loop_modifies`, `loop_decreases`, `on_entry` or `prev`
 clause) fails as unsupported where it starts, whether or not the loop runs. So does every function
-with a loop contract in a codegen unit with a harness that expects a panic, where a clause's panic
-would count as the expected one (Kani compiles the harnesses with the same stubs and contracts into
-one unit). Upstream main checks the effects of clauses at run time since
+with a loop contract where a panic ends an execution without a failure, so that a clause's panic
+would cut the executions that reach the loop: in a harness that expects a panic, where the panic
+would count as the expected one; in the check of a contract that permits a panic (`panics_if`,
+`panics_only_if`); and with `--prove-safety-only`, which turns a panic into an assumption. Kani
+compiles the harnesses that expect or permit a panic into codegen units of their own, so the rule
+does not reach a harness that does neither. This walk of clause code, the walks of a footprint's
+clauses (see "Footprint contracts") and the scan of the functions a loop calls read the fallback
+body of each intrinsic that Kani does not model as a function's, since Kani runs it, and fail
+closed at a call they cannot resolve. Upstream main checks the effects of clauses at run time since
 [#5372](https://github.com/model-checking/kani/pull/5372), which this branch does not include yet.
 
 Both iterations start from the slot choices made before the loop, and the head resets the exposure
@@ -491,6 +498,15 @@ every kept pointer the tag its keep declares. The harness's own code after the c
 the call left the tracked byte alone, and fails as unsupported elsewhere. The proof fails unless
 some execution of its harness runs this check, also in a harness that expects a panic.
 
+The proof evaluates the footprint's clauses, which the program never does: its conditions and
+ranges (those of `where` clauses too), the boxes of `frees` items and the `Deref` through which a
+source reaches its field, before the body, and the `Deref` through which a kept pointer's field is
+reached, after it. So it fails as unsupported where that code may write memory, assume, allocate,
+or call a function outside Rust or without a body, which could leave the body only some of the
+states it must check, and, in a harness that expects a panic or with `--prove-safety-only`, where
+it may panic. Otherwise a panic there is a failure, also in the check of a contract that permits a
+panic: Kani never permits a panic while a clause is evaluated.
+
 **The stub.** `stub_verified` replaces the body by a replay of the footprint's accesses against the
 caller's state, between the function's own entry retags and protector ends, and gives the kept
 pointers their tags. So a caller's undefined behavior at the call, or later through its arguments or
@@ -564,11 +580,11 @@ The gate passes only where all of these hold:
   unstable feature or a CBMC argument that Kani does not know to keep every check, and
   `#[kani::stub]` in the harness keep it GATED, with a line that says why.
 - **Placement:** the placement check counts every pointer that the call's arguments carry, in any
-  field, and a type that can hide one, such as a union, keeps the gate closed. The pointers into the
-  tracked allocation have tags that the checks know, are aligned for their pointees, and are placed
-  as the proof covered them: one pointer in each allocation, or, in at most one allocation, raw
-  pointers that fit in the generated harness's window. Every range of the footprint there goes
-  through one of them.
+  field (a null pointer, which points into no allocation, does not count), and a type that can hide
+  one, such as a union, keeps the gate closed. The pointers into the tracked allocation have tags
+  that the checks know, are aligned for their pointees, and are placed as the proof covered them:
+  one pointer in each allocation, or, in at most one allocation, raw pointers that fit in the
+  generated harness's window. Every range of the footprint there goes through one of them.
 - **What the body can observe:** no pointer into an allocation that exists at the call was stored
   in memory since the harness started, where the body could load it, and no pointer of the call
   points into a global (a static, a thread-local, a constant or a literal), which the body could
@@ -586,23 +602,35 @@ The gate passes only where all of these hold:
   With `-Z uninit-checks`, no stub passes.
 - **The theorem's fragment:** no pointer created from an integer, no exposure into the tracked
   allocation before the first stub, no head of a loop with a contract before the call, no call
-  inside the proof of another footprint, no harness that expects a panic in the codegen unit, and
-  contract clauses without effects (no assumption other than the stub's postcondition, no write
-  outside their own frames, no call through a pointer or of a function outside Rust or without a
-  body, and no loop with a contract). An `extern` static counts as pointing into every allocation.
+  inside the proof of another footprint, no way in which a panic ends an execution without a
+  failure (a harness of the codegen unit that expects a panic or checks a contract that permits
+  one, or `--prove-safety-only`; there the gate fails where the stub starts, as by default, since a
+  panic in the stub's clauses would stand for one of the program's), and contract clauses without
+  effects (no assumption other than the stub's postcondition, no write outside their own frames, no
+  call through a pointer or of a function outside Rust or without a body, and no loop with a
+  contract). An `extern` static counts as pointing into every allocation.
 
 Every other stub keeps its gate. In the ungated mode, a pointer created from an integer after a
-stub fails as unsupported. The mode also rests on two premises that Kani does not check:
+stub fails as unsupported. There the gate's check says that the conditions under which footprint
+stubs are proved sound do not hold at the call, and a harness whose only failed checks are gate
+checks is reported as:
+
+```
+** GATED: the only failed checks are footprint gate checks: the conditions under which the footprint stubs are proved sound did not hold at some of the harness's calls (the gate checks' messages say at which calls, and why).
+```
+
+The mode also rests on two premises that Kani does not check:
 - In the default mode, the stubs assume that the program's runs have no validity error that the
   gate cannot see: every reference and `Box` inside the values that the gate checks is aligned and
   points to memory it may access, which the valid-value predicate does not check. The default
   checks do not check it either.
 - The gate's check of values covers only the types whose values the valid-value predicate
-  describes exactly: `bool`, `char`, integers, floats, thin pointers, function pointers, `NonZero`,
-  `NonNull`, and arrays, tuples, closures, structs and enums of these whose tags the predicate
-  checks exactly (an enum with a gap between its discriminants, for example, is not one). Scripts
-  pin that list against Kani's source, case by case; it is not proved. A harness whose stubs
-  involve another type stays GATED.
+  describes exactly: `bool`, `char`, integers, floats, thin pointers (not references or `Box`es to
+  uninhabited types, which have no values), function pointers, `NonZero`, `NonNull`, and arrays,
+  tuples, closures, structs and enums of these whose tags the predicate checks exactly (an enum
+  with a gap between its discriminants, for example, is not one). Scripts pin that list against
+  Kani's source, case by case; it is not proved. A harness whose stubs involve another type stays
+  GATED.
 
 **Recursion.** Kani detects recursion itself, also through other functions and closures. The proof
 of a recursive function's footprint checks one call of the body, with the footprint's stub at the
@@ -853,7 +881,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 201,000 lines: 44,500 of code, 48,300 of tests and 108,000 of Verus proof
+The branch adds about 204,000 lines: 45,200 of code, 50,200 of tests and 109,000 of Verus proof
 and its site checks. It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -861,7 +889,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (687 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (695 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
@@ -870,7 +898,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
 4. **Footprint contracts** (`-Z aliasing-footprints`), first without loops and recursion, then
    with them: the attribute and the generated pointer harness in the macros, the footprint
    actions of the MIR pass, the footprint model in `library/kani_core`, the GATED status and the
-   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (567
+   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (599
    in `tests/expected/aliasing-contracts`). They build on upstream PR #5337, which main has merged
    since.
 5. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
