@@ -1777,7 +1777,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             let sig = instance.ty().kind().fn_sig().unwrap().value;
             return self.codegen_function_sig_stable(sig);
         }
-        let fn_abi = instance.fn_abi().unwrap();
+        let fn_abi = self.fn_abi_stable(instance);
         let params: Vec<Parameter> = self
             .codegen_args(instance, &fn_abi)
             .filter_map(|(i, arg_abi)| {

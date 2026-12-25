@@ -33,12 +33,13 @@ use cbmc::{InternedString, MachineModel};
 use rustc_abi::{HasDataLayout, TargetDataLayout};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_middle::ty::layout::{
-    FnAbiError, FnAbiOfHelpers, FnAbiRequest, HasTyCtxt, HasTypingEnv, LayoutError,
+    FnAbiError, FnAbiOf, FnAbiOfHelpers, FnAbiRequest, HasTyCtxt, HasTypingEnv, LayoutError,
     LayoutOfHelpers, TyAndLayout,
 };
 use rustc_middle::ty::{self, Ty, TyCtxt};
 use rustc_public::mir::Body;
 use rustc_public::mir::mono::Instance;
+use rustc_public::rustc_internal;
 use rustc_public::ty::{Allocation, FnDef, PolyFnSig};
 use rustc_span::Span;
 use rustc_span::respan;
@@ -1327,7 +1328,35 @@ impl HasDataLayout for GotocCtx<'_, '_> {
     }
 }
 
-impl GotocCtx<'_, '_> {
+impl<'tcx> GotocCtx<'tcx, '_> {
+    /// Report a compilation error at `span`, as rustc does, if values of type `ty` are too big
+    /// for the target architecture (https://github.com/model-checking/kani/issues/4840).
+    ///
+    /// Other layout errors are left to the code that needs the layout.
+    pub fn check_size_overflow(&self, ty: rustc_public::ty::Ty, span: rustc_public::ty::Span) {
+        let ty = rustc_internal::internal(self.tcx, ty);
+        if let Err(err @ LayoutError::SizeOverflow(_)) =
+            self.tcx.layout_of(self.typing_env().as_query_input(ty))
+        {
+            self.handle_layout_err(*err, rustc_internal::internal(self.tcx, span), ty)
+        }
+    }
+
+    /// The ABI of `instance`.
+    ///
+    /// If a type is too big for the target architecture, e.g. the state of an `async fn` with a
+    /// huge local, rustc cannot compute the ABI. Report a compilation error then, as rustc does
+    /// (https://github.com/model-checking/kani/issues/4842).
+    pub fn fn_abi_stable(&self, instance: Instance) -> rustc_public::abi::FnAbi {
+        instance.fn_abi().unwrap_or_else(|err| {
+            // `rustc_public` only gives the message of the error, so ask rustc again: this reports
+            // the error, at the definition of `instance`.
+            let internal = rustc_internal::internal(self.tcx, instance);
+            let _ = self.fn_abi_of_instance(internal, ty::List::empty());
+            unreachable!("rustc computes the ABI that `rustc_public` failed to compute: {err}")
+        })
+    }
+
     /// Whether `instance` is a variadic function Kani cannot model, c.f.
     /// [crate::kani_middle::is_unsupported_variadic].
     pub fn is_unsupported_variadic(&self, instance: Instance) -> bool {
