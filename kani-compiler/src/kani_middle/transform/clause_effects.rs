@@ -35,6 +35,7 @@
 use crate::intrinsics::Intrinsic;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniHook, KaniIntrinsic, KaniModel};
 use crate::kani_middle::reachability::CallGraph;
+use crate::kani_middle::rvalue_ty;
 use crate::kani_middle::transform::body::{
     InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -1494,7 +1495,7 @@ fn temp(
     position: InsertPosition,
     temps: &mut Vec<Local>,
 ) -> Local {
-    let ty = rvalue.ty(body.locals()).unwrap();
+    let ty = rvalue_ty(&rvalue, body.locals());
     let local = scoped_local(body, ty, source, position, temps);
     body.assign_to(local.into(), rvalue, source, position);
     local

@@ -4,10 +4,10 @@
 //! Module containing multiple transformation passes that instrument the code to detect possible UB
 //! due to the accesses to uninitialized memory.
 
-use crate::kani_middle::nonnull_pointee;
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
+use crate::kani_middle::{nonnull_pointee, rvalue_ty};
 use relevant_instruction::{InitRelevantInstruction, MemoryInitOp};
 use rustc_public::{
     mir::{
@@ -848,7 +848,7 @@ pub fn mk_layout_operand(
             })
             .collect(),
     );
-    let ret_ty = rvalue.ty(body.locals()).unwrap();
+    let ret_ty = rvalue_ty(&rvalue, body.locals());
     let result = body.new_local(ret_ty, span, Mutability::Not);
     let stmt = Statement {
         kind: StatementKind::Assign(Place::from(result), rvalue),
