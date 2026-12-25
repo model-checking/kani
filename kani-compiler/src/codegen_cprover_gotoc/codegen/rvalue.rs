@@ -1525,12 +1525,23 @@ impl GotocCtx<'_, '_> {
         dst_expr
     }
 
-    fn codegen_vtable_method_field(&mut self, instance: Instance, ty: Ty, idx: usize) -> Expr {
+    /// The vtable entry for method `instance` at index `idx` of the vtable for trait object `ty`.
+    ///
+    /// Returns `None` if the vtable type has no field for this method. The vtable type is built
+    /// from the vtable entries of the trait object type itself, and those mark a method vacant if
+    /// its where clauses do not hold for the trait object type, e.g. `where (): Tr<Assoc = Self>`
+    /// (https://github.com/model-checking/kani/issues/5431). Such a method cannot be called
+    /// through a trait object, so its slot is never read, and it is left out here as well.
+    fn codegen_vtable_method_field(
+        &mut self,
+        instance: Instance,
+        ty: Ty,
+        idx: usize,
+    ) -> Option<Expr> {
         debug!(?instance, typ=?ty, %idx, "codegen_vtable_method_field");
         let vtable_field_name = self.vtable_field_name(idx);
         let vtable_type = Type::struct_tag(self.vtable_name_stable(ty));
-        let field_type =
-            vtable_type.lookup_field_type(vtable_field_name, &self.symbol_table).unwrap();
+        let field_type = vtable_type.lookup_field_type(vtable_field_name, &self.symbol_table)?;
         debug!(?vtable_field_name, ?vtable_type, "codegen_vtable_method_field");
 
         // Lookup in the symbol table using the full symbol table name/key
@@ -1550,16 +1561,18 @@ impl GotocCtx<'_, '_> {
             // Note that the method takes a self* as the first argument, but the vtable field type has a void* as the first arg.
             // So we need to cast it at the end.
             debug!(?fn_symbol, fn_typ=?fn_symbol.typ, ?field_type, "codegen_vtable_method_field");
-            Expr::symbol_expression(fn_symbol.name, fn_symbol.typ.clone())
-                .address_of()
-                .cast_to(field_type)
+            Some(
+                Expr::symbol_expression(fn_symbol.name, fn_symbol.typ.clone())
+                    .address_of()
+                    .cast_to(field_type),
+            )
         } else {
             warn!(
                 "Unable to find vtable symbol for virtual function {}, attempted lookup for symbol name: {}",
                 instance.name(),
                 fn_name,
             );
-            field_type.null()
+            Some(field_type.null())
         }
     }
 
@@ -1723,11 +1736,11 @@ impl GotocCtx<'_, '_> {
                             let dyn_ref = ctx.trait_ref_to_dyn_trait(*trait_ref, projections);
                             Some(ctx.codegen_vtable(src_mir_type, dyn_ref, loc).address_of())
                         }
-                        VtblEntry::Method(instance) => Some(ctx.codegen_vtable_method_field(
+                        VtblEntry::Method(instance) => ctx.codegen_vtable_method_field(
                             rustc_internal::stable(instance),
                             trait_type,
                             idx,
-                        )),
+                        ),
                     })
                     .collect();
 
