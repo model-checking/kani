@@ -214,6 +214,11 @@ At present, `<solver>` can be one of:
  - `cvc5`: [cvc5](https://github.com/cvc5/cvc5).
  - `bin="<SAT_SOLVER_BINARY>"`: A custom solver binary, `"<SAT_SOLVER_BINARY>"`, that must be in path.
 
+MiniSat and CaDiCaL are built into CBMC. The other solvers are separate programs that CBMC runs
+(`kissat`, `z3`, `bitwuzla`, `cvc5`), and they must be in your path: Kani reports an error if the
+selected solver's program is not found. Kani's release bundle includes `kissat`, but not the SMT
+solvers.
+
 ### Example
 
 Kani will use the CaDiCaL solver in the following example:
@@ -249,7 +254,7 @@ There are numerous attributes for function and loop contracts. At present, these
 
 - Proof harness for contracts: `#[kani::proof_for_contract(name-of-function)]`
 - Verified stubbing: `#[kani::stub_verified]`
-- Function contract specification: `#[kani::requires]`, `#[kani::modifies]`, `#[kani::ensures]`, `#[kani::recursion]`
+- Function contract specification: `#[kani::requires]`, `#[kani::modifies]`, `#[kani::ensures]`, and the deprecated `#[kani::recursion]`, which has no effect
 - Loop contract specification: `#[kani::loop_invariant]`, `#[kani::loop_modifies]`, `#[kani::loop_decreases]`.
 
 See the documentation on [function contracts](./experimental/contracts.md) and [loop contracts](./experimental/loop-contracts.md) for details.

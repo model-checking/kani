@@ -37,6 +37,8 @@ uint8_t *__rust_alloc(size_t size, size_t align)
     // TODO: Ensure we are doing the right thing with align
     // https://github.com/model-checking/kani/issues/1168
     __KANI_assert(__KANI_is_nonzero_power_of_two(align), "Alignment is power of two");
+    __KANI_assert(size <= PTRDIFF_MAX - (align - 1),
+                  "__rust_alloc must be called with a size at most isize::MAX when rounded up to the alignment");
     return malloc(size);
 }
 
@@ -56,6 +58,8 @@ uint8_t *__rust_alloc_zeroed(size_t size, size_t align)
     // TODO: Ensure we are doing the right thing with align
     // https://github.com/model-checking/kani/issues/1168
     __KANI_assert(__KANI_is_nonzero_power_of_two(align), "Alignment is power of two");
+    __KANI_assert(size <= PTRDIFF_MAX - (align - 1),
+                  "__rust_alloc_zeroed must be called with a size at most isize::MAX when rounded up to the alignment");
     return calloc(1, size);
 }
 
@@ -99,6 +103,10 @@ uint8_t *__rust_realloc(uint8_t *ptr, size_t old_size, size_t align, size_t new_
     // TODO: Ensure we are doing the right thing with align
     // https://github.com/model-checking/kani/issues/1168
     __KANI_assert(__KANI_is_nonzero_power_of_two(align), "Alignment is power of two");
+
+    // Passing a new_size that exceeds isize::MAX when rounded up to align is undefined behavior
+    __KANI_assert(new_size <= PTRDIFF_MAX - (align - 1),
+                  "rust_realloc must be called with a size at most isize::MAX when rounded up to the alignment");
 
     // The layout passed to realloc must be the one the memory was allocated with.
     __KANI_assert(__CPROVER_OBJECT_SIZE(ptr) == old_size,

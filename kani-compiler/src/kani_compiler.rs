@@ -34,7 +34,7 @@ use rustc_parse::lexer::StripTokens;
 use rustc_parse::new_parser_from_source_str;
 use rustc_parse::parser::{AllowConstBlockItems, ForceCollect};
 use rustc_public::rustc_internal;
-use rustc_session::config::ErrorOutputType;
+use rustc_session::output::ErrorOutputType;
 use rustc_span::{FileName, sym};
 use tracing::debug;
 

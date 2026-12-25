@@ -1,0 +1,6 @@
+f::{closure#0}.assertion\
+- Status: FAILURE\
+- Description: "{ if x == 5 { check_ping(); } x > 0 }"
+
+Verification failed for - check_f
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

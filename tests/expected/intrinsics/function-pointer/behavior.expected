@@ -1,0 +1,21 @@
+Checking harness assert_true_through_function_pointer...
+Status: SUCCESS\
+Description: "kani::assert called through a function pointer"
+
+Checking harness assume_false_through_function_pointer...
+Status: UNREACHABLE\
+Description: ""unreachable if assume worked""
+
+Checking harness assume_true_through_function_pointer...
+Status: SATISFIED\
+Description: "code after indirect assume(true) is reachable"
+
+Checking harness direct_assert_does_not_regress...
+Status: SUCCESS\
+Description: "direct call must still pass"
+
+Checking harness direct_assume_does_not_regress...
+Status: UNREACHABLE\
+Description: ""unreachable if direct assume worked""
+
+Complete - 5 successfully verified harnesses, 0 failures, 5 total.

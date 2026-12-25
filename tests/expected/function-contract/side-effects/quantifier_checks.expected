@@ -1,0 +1,13 @@
+- Status: FAILURE\
+- Description: "contract clause panics: attempt to divide by zero"
+
+- Status: FAILURE\
+- Description: "contract clause panics: assertion failed: x > 0"
+
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"
+
+Verification failed for - divide_check
+Verification failed for - assert_check
+Verification failed for - assume_check
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

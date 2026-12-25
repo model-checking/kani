@@ -5,7 +5,9 @@
 
 use proc_macro::{Diagnostic, TokenStream};
 use proc_macro2::TokenStream as TokenStream2;
-use syn::ImplItemFn;
+use syn::{Expr, ImplItemFn};
+
+use crate::sysroot::early_exit::{EarlyExit, early_exit_error, early_exit_error_in_closure_body};
 
 use super::{
     ContractConditionsData, ContractConditionsHandler, ContractConditionsType,
@@ -80,7 +82,6 @@ impl<'a> ContractConditionsHandler<'a> {
         let assert_name = generate_name("assert");
         let check_name = generate_name("check");
         let replace_name = generate_name("replace");
-        let recursion_name = generate_name("recursion_check");
         let modifies_name = generate_name("modifies");
 
         Ok(Self {
@@ -90,13 +91,47 @@ impl<'a> ContractConditionsHandler<'a> {
             output,
             check_name,
             replace_name,
-            recursion_name,
             assert_name,
             modify_name: modifies_name,
         })
     }
 }
 impl ContractConditionsData {
+    /// The error for an expression of the clause that leaves it before it produces its value
+    /// (see [`crate::sysroot::early_exit`]). In a postcondition, the closure is the clause, but
+    /// the arguments of `old` are evaluated before the function, outside of it.
+    pub fn early_exit_error(&self, contract_typ: ContractConditionsType) -> Option<EarlyExit> {
+        let clause = contract_typ.to_string();
+        match self {
+            ContractConditionsData::Requires { attr }
+            | ContractConditionsData::PanicsOnlyIf { attr }
+            | ContractConditionsData::PanicsIf { attr } => early_exit_error(attr, &clause),
+            ContractConditionsData::Ensures { attr } => {
+                struct OldArgs<'a>(Vec<&'a Expr>);
+                impl<'a> syn::visit::Visit<'a> for OldArgs<'a> {
+                    fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
+                        if let Expr::Path(path) = call.func.as_ref()
+                            && path.path.is_ident("old")
+                        {
+                            self.0.extend(call.args.iter());
+                        }
+                        syn::visit::visit_expr_call(self, call);
+                    }
+                }
+                let mut old_args = OldArgs(vec![]);
+                syn::visit::Visit::visit_expr(&mut old_args, &attr.body);
+                old_args
+                    .0
+                    .into_iter()
+                    .find_map(|arg| early_exit_error(arg, "old"))
+                    .or_else(|| early_exit_error_in_closure_body(&attr.body, &clause))
+            }
+            ContractConditionsData::Modifies { attr } => {
+                attr.iter().find_map(|target| early_exit_error(target, &clause))
+            }
+        }
+    }
+
     /// Constructs a [`Self::Modifies`] from the contents of the decorating attribute.
     ///
     /// Responsible for parsing the attribute.

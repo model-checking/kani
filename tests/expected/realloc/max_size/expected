@@ -1,0 +1,11 @@
+Checking harness realloc_too_large...
+Status: FAILURE\
+Description: "rust_realloc must be called with a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness realloc_rounded_up_too_large...
+Status: FAILURE\
+Description: "rust_realloc must be called with a size at most isize::MAX when rounded up to the alignment"
+
+Verification failed for - realloc_too_large
+Verification failed for - realloc_rounded_up_too_large
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

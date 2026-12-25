@@ -5,8 +5,6 @@
 //! Regression test for https://github.com/model-checking/kani/issues/1997
 //! and https://github.com/model-checking/kani/issues/4084.
 
-const INVALID_INDEX: usize = 10;
-
 trait SliceIndex<T: ?Sized> {
     type Output: ?Sized;
     unsafe fn get_unchecked(self, slice: *const T) -> *const Self::Output;
@@ -27,8 +25,11 @@ fn test_generic_slice_contract() {
     let data = [1i32, 2, 3, 4, 5];
     let slice_ptr = &data as *const [i32];
 
+    // An arbitrary index: the check assumes the precondition, so it only checks the indices in
+    // bounds. A harness whose index always violates the precondition (as this one used to) checks
+    // nothing, and Kani fails it as vacuous.
+    let index: usize = kani::any();
     unsafe {
-        // This violates the contract precondition (index >= slice length)
-        let _ptr = INVALID_INDEX.get_unchecked(slice_ptr);
+        let _ptr = index.get_unchecked(slice_ptr);
     }
 }

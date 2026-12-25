@@ -1,0 +1,2 @@
+error[E0267]: `break` inside of a closure
+error[E0767]: use of unreachable label `'outer`

@@ -1,0 +1,14 @@
+warning: the harness `both` may check the contract of more than one instance of `f`: `f::<1>`, `f::<2>`
+fn both() {
+= note: Kani enforces the `modifies` clause (the frame) of only one instance of `f` in a harness: `f::<1>`, the nearest one on its call graph. A check of another instance fails verification, even if that instance respects its frame. See https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions
+= help: check each instance of `f` in a harness that does not mention any other instance of `f`
+
+f::<1>::{closure#1}::{closure#1}.assigns\
+- Status: FAILURE\
+- Description: "Check that *var_6 is assignable"
+
+f::<2>.safety_check\
+- Status: FAILURE\
+- Description: "The harness calls `f` again after the contract check of an earlier call ended, directly or through a function pointer or a trait object. Kani checks the contract of only one call to `f` per harness, and it may not check the `modifies` clause of another call"
+
+VERIFICATION:- FAILED

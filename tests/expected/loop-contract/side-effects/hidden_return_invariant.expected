@@ -1,0 +1,4 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+VERIFICATION:- FAILED

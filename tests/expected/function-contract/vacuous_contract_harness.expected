@@ -1,0 +1,12 @@
+Checking harness via_clause...
+Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.
+VERIFICATION:- FAILED
+
+Checking harness unreachable_call...
+Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.
+VERIFICATION:- FAILED
+
+Verification failed for - via_clause
+Verification failed for - unreachable_call
+Verification failed for - direct
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.

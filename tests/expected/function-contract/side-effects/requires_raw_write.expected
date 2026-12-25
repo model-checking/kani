@@ -1,0 +1,8 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+requires_raw_write.rs:11:1 in function read::
+
+Verification failed for - assert_mode
+Verification failed for - caller
+Verification failed for - check_read
+Complete - 0 successfully verified harnesses, 3 failures, 3 total.
