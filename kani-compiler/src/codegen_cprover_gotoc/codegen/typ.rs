@@ -21,7 +21,7 @@ use rustc_middle::ty::{
     TraitRef, Ty, TyCtxt, TyKind, UintTy, VariantDef, VtblEntry,
 };
 use rustc_middle::ty::{ExistentialTraitRef, GenericArgs};
-use rustc_middle::ty::{List, TypeFoldable};
+use rustc_middle::ty::{List, TypeFoldable, TypeFolder, TypeSuperFoldable};
 use rustc_public::abi::{ArgAbi, FnAbi, PassMode};
 use rustc_public::mir::Body;
 use rustc_public::mir::mono::Instance as InstanceStable;
@@ -461,6 +461,23 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Gives the name for a trait, i.e., `dyn T`. This does not work for `&dyn T`.
     pub fn normalized_trait_name(&self, t: Ty<'tcx>) -> String {
         assert!(t.is_trait(), "Type {t} must be a trait type (a dynamic type)");
+        self.ty_mangled_name(t).to_string()
+    }
+
+    /// The name of the trait object type `t` in vtable restrictions (`-Z restrict-vtable`).
+    ///
+    /// A pointer to a trait object can be used where a pointer to a supertype is expected, e.g.
+    /// a `&dyn for<'a> Fn(&'a ())` where a `&dyn Fn(&'static ())` is expected, with no new
+    /// vtable (c.f. [GotocCtx::codegen_subtype_coercion]). A call through the supertype then
+    /// reaches the methods of the vtable built for the subtype, so its restrictions must
+    /// include them. Here, trait object types that only differ in their regions, including the
+    /// higher-ranked ones, get the same name, so a call through any of them may reach the
+    /// methods of every vtable built for one of them. That is a superset of the targets, which
+    /// keeps the restrictions sound.
+    pub fn restriction_trait_name(&self, t: Ty<'tcx>) -> String {
+        assert!(t.is_trait(), "Type {t} must be a trait type (a dynamic type)");
+        let t = self.tcx.erase_and_anonymize_regions(t);
+        let t = t.fold_with(&mut EraseBoundRegions { tcx: self.tcx });
         self.ty_mangled_name(t).to_string()
     }
 
@@ -2111,5 +2128,28 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Check if the mir type already is a vtable fat pointer.
     pub fn is_vtable_fat_pointer(&self, mir_type: Ty<'tcx>) -> bool {
         pointee_type(mir_type).is_some_and(|pointee_ty| self.use_vtable_fat_pointer(pointee_ty))
+    }
+}
+
+/// Replace the bound regions of every binder in a type by erased regions, and drop the binder,
+/// so that types that only differ in their (higher-ranked) regions become equal.
+struct EraseBoundRegions<'tcx> {
+    tcx: TyCtxt<'tcx>,
+}
+
+impl<'tcx> TypeFolder<TyCtxt<'tcx>> for EraseBoundRegions<'tcx> {
+    fn cx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn fold_binder<T: TypeFoldable<TyCtxt<'tcx>>>(
+        &mut self,
+        t: ty::Binder<'tcx, T>,
+    ) -> ty::Binder<'tcx, T> {
+        // Only regions can be erased: keep a binder of types or constants as is.
+        if t.bound_vars().iter().any(|var| !matches!(var, ty::BoundVariableKind::Region(_))) {
+            return t.super_fold_with(self);
+        }
+        ty::Binder::dummy(self.tcx.instantiate_bound_regions_with_erased(t).fold_with(self))
     }
 }

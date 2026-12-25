@@ -1,0 +1,4 @@
+Failed Checks: assertion failed: A.method(&()) == 8
+
+Verification failed for - check_call_argument_wrong
+Complete - 4 successfully verified harnesses, 1 failures, 5 total.

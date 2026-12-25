@@ -121,7 +121,7 @@ impl GotocCtx<'_, '_> {
         // Retrieve the MIR for `&dyn T` and normalize the name.
         assert!(trait_ref.is_struct_tag());
         let trait_ref_mir_type = self.type_map.get(&trait_ref.tag().unwrap()).unwrap();
-        let trait_name = self.normalized_trait_name(pointee_type(*trait_ref_mir_type).unwrap());
+        let trait_name = self.restriction_trait_name(pointee_type(*trait_ref_mir_type).unwrap());
 
         // Label
         self.vtable_ctx.add_call_site(

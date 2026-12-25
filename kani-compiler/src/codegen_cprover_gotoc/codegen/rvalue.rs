@@ -1571,7 +1571,7 @@ impl GotocCtx<'_, '_> {
             if self.vtable_ctx.emit_vtable_restrictions {
                 // Add to the possible method names for this trait type
                 self.vtable_ctx.add_possible_method(
-                    self.normalized_trait_name(rustc_internal::internal(self.tcx, ty)).into(),
+                    self.restriction_trait_name(rustc_internal::internal(self.tcx, ty)).into(),
                     idx,
                     fn_name.into(),
                 );
@@ -1610,7 +1610,7 @@ impl GotocCtx<'_, '_> {
             if self.vtable_ctx.emit_vtable_restrictions {
                 // Add to the possible method names for this trait type
                 self.vtable_ctx.add_possible_method(
-                    self.normalized_trait_name(trait_ty).into(),
+                    self.restriction_trait_name(trait_ty).into(),
                     VtableCtx::drop_index(),
                     drop_sym_name,
                 );
