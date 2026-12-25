@@ -73,6 +73,9 @@ pub enum MemoryInitOp {
     /// Set the initialization state of the bytes of the place `operand` to `mask`, e.g. to those
     /// of a constant assigned to it, whose bytes are known.
     SetMasked { operand: Operand, mask: Vec<bool> },
+    /// Mark the bytes behind the pointer `operand` as uninitialized, except those that `keep`
+    /// marks, whose state is left unchanged.
+    ResetExcept { operand: Operand, keep: Vec<bool> },
 }
 
 impl MemoryInitOp {
@@ -89,7 +92,8 @@ impl MemoryInitOp {
             MemoryInitOp::Check { operand, .. }
             | MemoryInitOp::Set { operand, .. }
             | MemoryInitOp::CheckSliceChunk { operand, .. }
-            | MemoryInitOp::SetSliceChunk { operand, .. } => operand.clone(),
+            | MemoryInitOp::SetSliceChunk { operand, .. }
+            | MemoryInitOp::ResetExcept { operand, .. } => operand.clone(),
             MemoryInitOp::CheckAs { operand, pointee_ty } => {
                 // A pointer or reference is cast. Anything else, e.g. a union that holds a
                 // pointer, is reinterpreted as the pointer it holds.
@@ -164,7 +168,8 @@ impl MemoryInitOp {
             MemoryInitOp::Check { operand, .. }
             | MemoryInitOp::Set { operand, .. }
             | MemoryInitOp::CheckSliceChunk { operand, .. }
-            | MemoryInitOp::SetSliceChunk { operand, .. } => operand.ty(body.locals()).unwrap(),
+            | MemoryInitOp::SetSliceChunk { operand, .. }
+            | MemoryInitOp::ResetExcept { operand, .. } => operand.ty(body.locals()).unwrap(),
             MemoryInitOp::CheckAs { pointee_ty, .. } => Ty::new_ptr(*pointee_ty, Mutability::Not),
             MemoryInitOp::SetVtable { .. } => vtable_header_ptr_ty(),
             MemoryInitOp::SetAs { pointee_ty, .. } => Ty::new_ptr(*pointee_ty, Mutability::Not),
@@ -230,7 +235,8 @@ impl MemoryInitOp {
             | MemoryInitOp::StoreArgument { .. }
             | MemoryInitOp::LoadArgument { .. }
             | MemoryInitOp::LoadReturnValue { .. }
-            | MemoryInitOp::SetMasked { .. } => unreachable!(),
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::ResetExcept { .. } => unreachable!(),
         }
     }
 
@@ -242,7 +248,9 @@ impl MemoryInitOp {
             | MemoryInitOp::SetAs { value, .. } => *value,
             MemoryInitOp::CreateUnion { .. }
             | MemoryInitOp::SetVtable { .. }
-            | MemoryInitOp::SetMasked { .. } => true,
+            | MemoryInitOp::SetMasked { .. }
+            // `false` would ignore `keep`. The layout has no data bytes, so none is initialized.
+            | MemoryInitOp::ResetExcept { .. } => true,
             MemoryInitOp::Check { .. }
             | MemoryInitOp::CheckAs { .. }
             | MemoryInitOp::CheckMasked { .. }
@@ -278,7 +286,8 @@ impl MemoryInitOp {
             | MemoryInitOp::StoreArgument { .. }
             | MemoryInitOp::LoadArgument { .. }
             | MemoryInitOp::LoadReturnValue { .. }
-            | MemoryInitOp::SetMasked { .. } => None,
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::ResetExcept { .. } => None,
         }
     }
 
@@ -302,7 +311,8 @@ impl MemoryInitOp {
             | MemoryInitOp::CreateUnion { .. }
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::LoadReturnValue { .. }
-            | MemoryInitOp::SetMasked { .. } => InsertPosition::After,
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::ResetExcept { .. } => InsertPosition::After,
         }
     }
 

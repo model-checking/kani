@@ -1,0 +1,9 @@
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`\
+in swap_union_ub
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`\
+in swap_maybe_uninit_ub
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`\
+in swap_nested_union_ub
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*mut u8`\
+in swap_struct_ub
+Complete - 2 successfully verified harnesses, 4 failures, 6 total.

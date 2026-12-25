@@ -5,7 +5,9 @@
 
 use std::fmt::Display;
 
-use rustc_public::CrateDefType;
+use rustc_middle::ty::layout::{LayoutCx, LayoutOf};
+use rustc_middle::ty::{TyCtxt, TypingEnv};
+use rustc_public::{CrateDefType, rustc_internal};
 use rustc_public::{
     abi::{FieldsShape, Scalar, TagEncoding, ValueRepr, VariantsShape},
     target::{MachineInfo, MachineSize},
@@ -79,6 +81,8 @@ fn generate_union_mask(size_in_bytes: usize, data_chunks: &[DataBytes]) -> Union
 /// initialized, since a union may legitimately hold uninitialized bytes. When the enclosing
 /// value is marked initialized without being written (e.g. a pointer to it is created from a
 /// reference), their state is left unchanged; when it is written, their state is the source's.
+///
+/// After a typed swap, the mask marks all the bytes to leave unchanged (see [kept_bytes]).
 pub type UnionMask = Vec<bool>;
 
 // Depending on whether the type is statically or dynamically sized,
@@ -142,12 +146,10 @@ impl Display for LayoutComputationError {
 }
 
 impl PointeeInfo {
-    /// The bytes of a sized `pointee_ty` that `mask` marks, e.g. those a check must cover.
-    pub fn with_mask(pointee_ty: Ty, mask: Vec<bool>) -> Self {
-        PointeeInfo {
-            pointee_ty,
-            layout: PointeeLayout::Sized { layout: mask, union_mask: vec![] },
-        }
+    /// The bytes of a sized `pointee_ty` that `mask` marks, e.g. those a check must cover. Setting
+    /// them leaves the bytes that `union_mask` marks unchanged.
+    pub fn with_mask(pointee_ty: Ty, mask: Vec<bool>, union_mask: UnionMask) -> Self {
+        PointeeInfo { pointee_ty, layout: PointeeLayout::Sized { layout: mask, union_mask } }
     }
 
     pub fn from_ty(ty: Ty) -> Result<Self, LayoutComputationError> {
@@ -221,6 +223,35 @@ impl PointeeInfo {
     pub fn layout(&self) -> &PointeeLayout {
         &self.layout
     }
+}
+
+/// The bytes of a sized `ty` that a typed copy may preserve: all but the padding. In a union, only
+/// the bytes that are padding in every field count as padding, as in the interpreter
+/// (`union_data_range` in rustc). The padding of an enum depends on its variant, which is not known
+/// here, so the bytes that hold data in some variant are kept.
+pub fn kept_bytes(tcx: TyCtxt, ty: Ty) -> Vec<bool> {
+    use rustc_abi::{FieldsShape, Size, Variants};
+
+    let cx = LayoutCx::new(tcx, TypingEnv::fully_monomorphized());
+    let layout = cx.layout_of(rustc_internal::internal(tcx, ty)).unwrap();
+    let mut kept = vec![false; layout.size.bytes_usize()];
+    let mut parts = vec![(layout, Size::ZERO)];
+    while let Some((layout, offset)) = parts.pop() {
+        // Also skips huge arrays of zero-sized elements.
+        if layout.is_zst() {
+            continue;
+        }
+        if let FieldsShape::Primitive = layout.fields {
+            kept[offset.bytes_usize()..][..layout.size.bytes_usize()].fill(true);
+        }
+        for idx in 0..layout.fields.count() {
+            parts.push((layout.field(&cx, idx), offset + layout.fields.offset(idx)));
+        }
+        if let Variants::Multiple { variants, .. } = &layout.variants {
+            parts.extend(variants.indices().map(|idx| (layout.for_variant(&cx, idx), offset)));
+        }
+    }
+    kept
 }
 
 /// Retrieve a set of data bytes with offsets for a type.
