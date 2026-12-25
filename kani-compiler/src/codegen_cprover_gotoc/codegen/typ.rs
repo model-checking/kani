@@ -1,6 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 use crate::codegen_cprover_gotoc::GotocCtx;
+use crate::kani_middle::adt_names::{field_name, variant_name};
 use cbmc::goto_program::{DatatypeComponent, Expr, Location, Parameter, Symbol, SymbolTable, Type};
 use cbmc::utils::aggr_tag;
 use cbmc::{InternString, InternedString};
@@ -1234,9 +1235,10 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     ) -> Vec<DatatypeComponent> {
         let mut fields = Vec::with_capacity(variant.fields.len());
         let mut offset = Size::ZERO;
-        for field in &variant.fields {
+        for (idx, field) in variant.fields.iter_enumerated() {
             let fld_ty = field.ty(self.tcx, subst).skip_normalization();
-            fields.push(DatatypeComponent::field(field.name.to_string(), self.codegen_ty(fld_ty)));
+            fields
+                .push(DatatypeComponent::field(field_name(variant, idx), self.codegen_ty(fld_ty)));
             offset += self.layout_of(fld_ty).size;
         }
         fields.extend(self.codegen_alignment_padding(offset, align, fields.len()));
@@ -1262,8 +1264,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     ) -> Vec<DatatypeComponent> {
         let flds: Vec<_> = variant
             .fields
-            .iter()
-            .map(|f| (f.name.to_string(), f.ty(self.tcx, subst).skip_normalization()))
+            .iter_enumerated()
+            .map(|(idx, f)| (field_name(variant, idx), f.ty(self.tcx, subst).skip_normalization()))
             .collect();
         self.codegen_struct_fields(flds, fields_shape, align, initial_offset)
     }
@@ -1300,14 +1302,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         let union_name = self.ty_mangled_name(ty);
         let union_pretty_name = self.ty_pretty_name(ty);
         self.ensure_union(self.ty_mangled_name(ty), self.ty_pretty_name(ty), |ctx, _| {
-            let fields_info: Vec<(String, Type, u64)> = def.variants().raw[0]
+            let variant = &def.variants().raw[0];
+            let fields_info: Vec<(String, Type, u64)> = variant
                 .fields
-                .iter()
-                .map(|f| {
+                .iter_enumerated()
+                .map(|(idx, f)| {
                     let ty = rustc_internal::stable(f.ty(ctx.tcx, subst).skip_normalization());
                     let ty_size = ty.layout().unwrap().shape().size.bits();
                     let padding_size = union_size - ty_size;
-                    (f.name.to_string(), ctx.codegen_ty_stable(ty), padding_size as u64)
+                    (field_name(variant, idx), ctx.codegen_ty_stable(ty), padding_size as u64)
                 })
                 .collect();
             fields_info
@@ -1677,11 +1680,13 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     None
                 } else {
                     let variant_align = self.variant_align(case, subst, &enum_layout);
+                    let case_name = variant_name(def, i);
                     Some(DatatypeComponent::field(
-                        case.name.to_string(),
+                        &case_name,
                         self.codegen_enum_case_struct(
                             name,
                             pretty_name,
+                            &case_name,
                             case,
                             subst,
                             &self.variant_layout(ty, i).layout,
@@ -1701,14 +1706,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         &mut self,
         name: InternedString,
         pretty_name: InternedString,
+        case_name: &str,
         case: &VariantDef,
         subst: GenericArgs<'tcx>,
         variant: &LayoutData<FieldIdx, VariantIdx>,
         align: Size,
         initial_offset: Size,
     ) -> Type {
-        let case_name = format!("{name}::{}", case.name);
-        let pretty_name = format!("{pretty_name}::{}", case.name);
+        let pretty_name = format!("{pretty_name}::{case_name}");
+        let case_name = format!("{name}::{case_name}");
         debug!("handling variant {}: {:?}", case_name, case);
         self.ensure_struct(&case_name, &pretty_name, |tcx, _| {
             tcx.codegen_variant_struct_fields(case, subst, &variant.fields, align, initial_offset)
@@ -1842,14 +1848,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             let new_name = self.ty_mangled_name(*curr).to_string() + "::WithDataPtr";
             let new_pretty_name = format!("{}::WithDataPtr", self.ty_pretty_name(*curr));
             if let ty::Adt(adt_def, adt_args) = curr.kind() {
-                let fields = &adt_def.variants().get(VariantIdx::from_u32(0)).unwrap().fields;
+                let variant = adt_def.variants().get(VariantIdx::from_u32(0)).unwrap();
+                let fields = &variant.fields;
                 self.ensure_struct(new_name, new_pretty_name, |ctx, s_name| {
                     let fields_shape = ctx.layout_of(*curr).layout.fields();
                     let components = fields_shape
                         .index_by_increasing_offset()
                         .map(|idx| {
                             let fidx = FieldIdx::from(idx);
-                            let name = fields[fidx].name.to_string().intern();
+                            let name = field_name(variant, fidx).intern();
                             let field_ty = fields[fidx].ty(ctx.tcx, adt_args).skip_normalization();
                             let typ = if !ctx.is_zst(field_ty) {
                                 last_type.clone()
@@ -1942,15 +1949,16 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                         self.curr
                     );
                     let ctx = self.ctx;
-                    let fields = &adt_def.variants().get(VariantIdx::from_u32(0)).unwrap().fields;
-                    let mut non_zsts = fields
-                        .iter()
-                        .filter(|field| {
+                    let variant = adt_def.variants().get(VariantIdx::from_u32(0)).unwrap();
+                    let mut non_zsts = variant
+                        .fields
+                        .iter_enumerated()
+                        .filter(|(_, field)| {
                             !ctx.is_zst(field.ty(ctx.tcx, adt_args).skip_normalization())
                         })
-                        .map(|non_zst| {
+                        .map(|(idx, non_zst)| {
                             (
-                                non_zst.name.to_string(),
+                                field_name(variant, idx),
                                 non_zst.ty(ctx.tcx, adt_args).skip_normalization(),
                             )
                         });

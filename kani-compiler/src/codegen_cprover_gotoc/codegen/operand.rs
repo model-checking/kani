@@ -3,6 +3,7 @@
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::PropertyClass;
 use crate::codegen_cprover_gotoc::utils::slice_fat_ptr;
+use crate::kani_middle::adt_names::field_name_stable;
 use crate::kani_middle::is_anon_static;
 use crate::unwrap_or_return_codegen_unimplemented;
 use cbmc::goto_program::{DatatypeComponent, Expr, ExprValue, Location, Symbol, Type};
@@ -263,12 +264,12 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     // LAYOUT order, which may differ from declaration order (e.g. layout
                     // optimization reordering a (T, u16) pair), so the positional
                     // struct_expr_from_values would mismatch.
+                    let fields = variant.fields();
                     let field_values: std::collections::BTreeMap<cbmc::InternedString, Expr> =
-                        variant
-                            .fields()
+                        field_types
                             .iter()
-                            .zip(field_types.iter())
-                            .map(|(field, t)| {
+                            .enumerate()
+                            .map(|(idx, t)| {
                                 let value = if self.is_zst_stable(*t) {
                                     Some(Expr::init_unit(
                                         self.codegen_ty_stable(*t),
@@ -277,7 +278,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                                 } else {
                                     self.try_codegen_constant(alloc, *t, loc)
                                 };
-                                value.map(|v| (field.name.clone().into(), v))
+                                value.map(|v| (field_name_stable(&fields, idx).into(), v))
                             })
                             .collect::<Option<_>>()?;
                     Some(Expr::struct_expr(overall_type, field_values, &self.symbol_table))
