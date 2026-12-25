@@ -525,7 +525,7 @@ impl GotocCtx<'_, '_> {
                     if idx == (*discriminant_field).as_usize() {
                         Expr::int_constant(0, self.codegen_ty(field_ty))
                     } else {
-                        self.codegen_operand_stable(&operands[idx])
+                        self.codegen_field_operand(&operands[idx], rustc_internal::stable(field_ty))
                     }
                 })
                 .collect(),
@@ -588,11 +588,16 @@ impl GotocCtx<'_, '_> {
             };
 
             trace!(?variant_expr, ?fields, ?operands, "codegen_aggregate enum");
+            let variant_fields =
+                layout.for_variant(self, rustc_internal::internal(self.tcx, variant_index));
             let init_struct = Expr::struct_expr_from_values(
                 variant_expr.typ().clone(),
                 fields
                     .index_by_increasing_offset()
-                    .map(|idx| self.codegen_operand_stable(&operands[idx]))
+                    .map(|idx| {
+                        let field_ty = rustc_internal::stable(variant_fields.field(self, idx).ty);
+                        self.codegen_field_operand(&operands[idx], field_ty)
+                    })
                     .collect(),
                 &self.symbol_table,
             );
@@ -608,6 +613,15 @@ impl GotocCtx<'_, '_> {
         Expr::statement_expression(stmts, typ, loc)
     }
 
+    /// Codegen `operand`, the value of a field of an aggregate, as a value of the field's type
+    /// `field_ty`, which can be a supertype of the operand's type, c.f.
+    /// [GotocCtx::codegen_subtype_coercion].
+    fn codegen_field_operand(&mut self, operand: &Operand, field_ty: Ty) -> Expr {
+        let value = self.codegen_operand_stable(operand);
+        let operand_ty = self.operand_ty_stable(operand);
+        self.codegen_subtype_coercion(value, operand_ty, field_ty)
+    }
+
     fn codegen_rvalue_aggregate(
         &mut self,
         aggregate: &AggregateKind,
@@ -616,11 +630,11 @@ impl GotocCtx<'_, '_> {
         loc: Location,
     ) -> Expr {
         match *aggregate {
-            AggregateKind::Array(_et) => {
+            AggregateKind::Array(elem_ty) => {
                 let typ = self.codegen_ty_stable(res_ty);
                 Expr::array_expr(
                     typ,
-                    operands.iter().map(|o| self.codegen_operand_stable(o)).collect(),
+                    operands.iter().map(|o| self.codegen_field_operand(o, elem_ty)).collect(),
                 )
             }
             AggregateKind::Adt(_, _, _, _, Some(active_field_index)) => {
@@ -628,10 +642,13 @@ impl GotocCtx<'_, '_> {
                 assert_eq!(operands.len(), 1);
                 let typ = self.codegen_ty_stable(res_ty);
                 let components = typ.lookup_components(&self.symbol_table).unwrap();
+                let field_ty = rustc_internal::stable(
+                    self.layout_of_stable(res_ty).field(self, active_field_index).ty,
+                );
                 Expr::union_expr(
                     typ,
                     components[active_field_index].name(),
-                    self.codegen_operand_stable(&operands[0usize]),
+                    self.codegen_field_operand(&operands[0usize], field_ty),
                     &self.symbol_table,
                 )
             }
@@ -689,7 +706,10 @@ impl GotocCtx<'_, '_> {
                     layout
                         .fields
                         .index_by_increasing_offset()
-                        .map(|idx| self.codegen_operand_stable(&operands[idx]))
+                        .map(|idx| {
+                            let field_ty = rustc_internal::stable(layout.field(self, idx).ty);
+                            self.codegen_field_operand(&operands[idx], field_ty)
+                        })
                         .collect()
                 };
                 Expr::struct_expr_from_values(typ, values, &self.symbol_table)

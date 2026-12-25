@@ -1,0 +1,5 @@
+| call_result | main              | #[kani::proof]            | Success             |
+Complete - 1 successfully verified functions, 0 failures, 1 total.
+| call_argument | <A as std::ops::Deref>::deref | #[kani::proof]            | Failure             |
+| call_argument | main                          | #[kani::proof]            | Failure             |
+Complete - 0 successfully verified functions, 2 failures, 2 total.
