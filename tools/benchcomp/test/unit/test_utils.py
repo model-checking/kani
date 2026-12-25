@@ -11,6 +11,7 @@ import yaml
 
 import benchcomp
 import benchcomp.cmd_args
+import benchcomp.visualizers.utils
 
 
 class TestConfigFile(unittest.TestCase):
@@ -44,3 +45,15 @@ class TestConfigFile(unittest.TestCase):
                 parser:
                   module: test
         """)))
+
+
+class TestSingleRegressionCheck(unittest.TestCase):
+    def test_invalid_test_program(self):
+        """Test that a syntax error is reported and terminates benchcomp"""
+
+        with self.assertLogs(level="ERROR") as logs:
+            with self.assertRaises(SystemExit) as error:
+                benchcomp.visualizers.utils.SingleRegressionCheck(
+                    "runtime", "lambda old, new: old <")
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("lambda old, new: old <", logs.output[0])

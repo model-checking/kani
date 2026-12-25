@@ -4,6 +4,7 @@
 
 import dataclasses
 import logging
+import sys
 import typing
 
 import benchcomp.visualizers

@@ -64,3 +64,14 @@ class TestEnvironmentUpdater(unittest.TestCase):
         })
         self.assertIn("key1", environment)
         self.assertEqual(environment["key1"], expected_update)
+
+
+    def test_unset_variable(self):
+        """Test that an unset variable is reported and terminates benchcomp"""
+
+        update_environment = benchcomp.entry.run._EnvironmentUpdater({})
+        with self.assertLogs(level="ERROR") as logs:
+            with self.assertRaises(SystemExit) as error:
+                update_environment({"key1": "${key2}"})
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("${key2}", logs.output[0])
