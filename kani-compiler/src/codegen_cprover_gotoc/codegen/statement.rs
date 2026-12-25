@@ -909,11 +909,19 @@ impl GotocCtx<'_, '_> {
     /// regions, so they have the same layout, but they are different types, and Kani gives them
     /// different goto types, which CBMC does not let one assign or pass for the other. Subtyping
     /// does not change the value, so reinterpret its bytes.
+    ///
+    /// An unsized value, such as an argument passed by value under `unsized_fn_params`, is
+    /// represented by a fat pointer to it, as in [GotocCtx::fn_typ], so it is reinterpreted as the
+    /// fat pointer to `dst`.
     pub(crate) fn codegen_subtype_coercion(&mut self, expr: Expr, src: Ty, dst: Ty) -> Expr {
         if src == dst {
             return expr;
         }
-        let dst_typ = self.codegen_ty_stable(dst);
+        let dst_typ = if self.is_unsized(rustc_internal::internal(self.tcx, dst)) {
+            self.codegen_ty_ref_stable(dst)
+        } else {
+            self.codegen_ty_stable(dst)
+        };
         if *expr.typ() == dst_typ
             || !rustc_const_eval::util::sub_types(
                 self.tcx,
