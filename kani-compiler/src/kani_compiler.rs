@@ -112,10 +112,6 @@ const KANI_REQUIRED_RUSTC_ARGS: &[&str] = &[
     "-Zalways-encode-mir",
     "-Zpanic_abort_tests=yes",
     "-Zmir-enable-passes=-RemoveStorageMarkers",
-    // Kani checks the alignment of the accesses through raw pointers itself, in every crate
-    // (`AlignmentPass`); rustc's check, which only crates with debug assertions get, would
-    // duplicate it.
-    "-Zmir-enable-passes=-CheckAlignment",
     "--cfg=kani",
     "--check-cfg=cfg(kani)",
     "--check-cfg=cfg(kani_print_formatting)",

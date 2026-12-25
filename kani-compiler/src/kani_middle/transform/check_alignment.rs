@@ -14,8 +14,13 @@
 //! `CheckAlignment` pass), so they were unchecked in the standard library, where `ptr::read` and
 //! `ptr::write` are a plain read and write of `*src` and `*dst`, and in crates built without debug
 //! assertions, which `--prove-safety-only` also turns off. This pass checks them in every function
-//! that Kani verifies, and Kani turns rustc's pass off (see `KANI_REQUIRED_RUSTC_ARGS`), so a crate
-//! gets the same checks with or without debug assertions.
+//! that Kani verifies.
+//!
+//! rustc's pass stays on. It runs before rustc's MIR optimizations, which delete a read whose value
+//! is unused and a read or write of a zero-sized value, while this pass sees the MIR after them. In
+//! a crate built with debug assertions, rustc's check still covers those accesses, and an access
+//! that both passes see gets both checks. Without debug assertions, the deleted accesses are not
+//! checked.
 //!
 //! It checks what rustc's pass checks, with rustc's rule and message, and also:
 //! - the instructions that rustc's pass does not visit: terminators (call arguments and
