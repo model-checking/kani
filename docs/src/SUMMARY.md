@@ -36,10 +36,11 @@
 
 - [Developer documentation](dev-documentation.md)
   - [Coding conventions](./conventions.md)
+  - [Command cheat sheets](./cheat-sheets.md)
   - [Working with CBMC](./cbmc-hacks.md)
   - [Working with `rustc`](./rustc-hacks.md)
   - [Migrating to StableMIR](./stable-mir.md)
-  - [Command cheat sheets](./cheat-sheets.md)
+  - [Demonic non-determinism](./demonic-nondet.md)
   - [Testing](./testing.md)
     - [Regression testing](./regression-testing.md)
   - [Performance comparisons](./performance-comparisons.md)
@@ -47,6 +48,7 @@
     - [`benchcomp` configuration file](./benchcomp-conf.md)
     - [Custom parsers](./benchcomp-parse.md)
   - [Profiling Kani](./profiling.md)
+  - [The contract clause effect check](./contract-clause-effects.md)
 
 - [Limitations](./limitations.md)
   - [Soundness](./soundness.md)

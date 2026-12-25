@@ -1,0 +1,10 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+- Status: FAILURE\
+- Description: "contract clause assumes a condition that does not always hold"
+
+Verification failed for - requires_write
+Verification failed for - ensures_write
+Verification failed for - requires_assume
+Complete - 0 successfully verified harnesses, 3 failures, 3 total.

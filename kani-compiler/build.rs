@@ -16,8 +16,11 @@ macro_rules! path_str {
     };
 }
 
-/// Configure the compiler to build kani-compiler binary. We currently support building
-/// kani-compiler with nightly only. We also link to the rustup rustc_driver library for now.
+/// Configure the compiler to build kani-compiler binary. kani-compiler uses rustc's internal
+/// crates, so it builds with the exact toolchain in `rust-toolchain.toml` and its `rustc-dev`
+/// component. That toolchain is either a nightly or an exact stable release (`1.N.P`). A stable
+/// release needs `RUSTC_BOOTSTRAP=1`, which `.cargo/config.toml` sets. We also link to the rustup
+/// rustc_driver library for now.
 pub fn main() {
     // Add rustup to the rpath in order to properly link with the correct rustc version.
 

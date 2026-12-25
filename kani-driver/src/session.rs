@@ -528,6 +528,12 @@ pub fn setup_cargo_command_inner(profiling_out_path: Option<String>) -> Result<C
 
     drop_rustc_wrappers(&mut cmd);
 
+    // Kani passes `-Z` options to cargo (e.g. `-Z build-std` for `verify-std`, `list --std` and
+    // `autoharness --std`) and builds crates with unstable features, which a stable toolchain only
+    // accepts with `RUSTC_BOOTSTRAP=1`. This is a no-op on nightly toolchains. Set it here, so
+    // that every cargo command Kani runs gets it, whatever the user's environment has.
+    cmd.env("RUSTC_BOOTSTRAP", "1");
+
     Ok(cmd)
 }
 

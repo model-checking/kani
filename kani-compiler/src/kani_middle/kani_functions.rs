@@ -21,9 +21,11 @@
 //! they fit in.
 
 use crate::kani_middle::attributes;
+use rustc_public::Crate;
 use rustc_public::mir::mono::Instance;
 use rustc_public::ty::FnDef;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::str::FromStr;
 use strum::IntoEnumIterator;
 use strum_macros::{EnumIter, EnumString, IntoStaticStr};
@@ -141,6 +143,12 @@ pub enum KaniModel {
     CheckUpperExpFmt,
     #[strum(serialize = "CheckUpperHexFmtModel")]
     CheckUpperHexFmt,
+    #[strum(serialize = "ClauseMarkOwnedModel")]
+    ClauseMarkOwned,
+    #[strum(serialize = "ClauseWriteModel")]
+    ClauseWrite,
+    #[strum(serialize = "ContractCheckModeModel")]
+    ContractCheckMode,
     #[strum(serialize = "CopyInitStateModel")]
     CopyInitState,
     #[strum(serialize = "CopyInitStateSingleModel")]
@@ -153,6 +161,8 @@ pub enum KaniModel {
     InitializeMemoryInitializationState,
     #[strum(serialize = "InitializeUntypedWriteStateModel")]
     InitializeUntypedWriteState,
+    #[strum(serialize = "EndContractCheckModel")]
+    EndContractCheck,
     #[strum(serialize = "EnterContractClauseModel")]
     EnterContractClause,
     #[strum(serialize = "ExitContractClauseModel")]
@@ -175,8 +185,6 @@ pub enum KaniModel {
     PtrOffsetFrom,
     #[strum(serialize = "PtrOffsetFromUnsignedModel")]
     PtrOffsetFromUnsigned,
-    #[strum(serialize = "ResetContractClauseDepthModel")]
-    ResetContractClauseDepth,
     #[strum(serialize = "SetPanicsOnlyIfModel")]
     SetPanicsOnlyIf,
     #[strum(serialize = "SetPanicsIfModel")]
@@ -185,6 +193,8 @@ pub enum KaniModel {
     RestorePanicPermission,
     #[strum(serialize = "RunContractModel")]
     RunContract,
+    #[strum(serialize = "RunContractCheckModel")]
+    RunContractCheck,
     #[strum(serialize = "RunLoopContractModel")]
     RunLoopContract,
     #[strum(serialize = "SetPtrInitializedModel")]
@@ -237,6 +247,22 @@ pub enum KaniHook {
     Assume,
     #[strum(serialize = "CheckHook")]
     Check,
+    #[strum(serialize = "ClauseDeallocHook")]
+    ClauseDealloc,
+    #[strum(serialize = "ClauseEffectsCheckHook")]
+    ClauseEffectsCheck,
+    #[strum(serialize = "ClauseEffectsEnterHook")]
+    ClauseEffectsEnter,
+    #[strum(serialize = "ClauseEffectsExitHook")]
+    ClauseEffectsExit,
+    #[strum(serialize = "ClauseForbidHook")]
+    ClauseForbid,
+    #[strum(serialize = "ClauseMarkOwnedHook")]
+    ClauseMarkOwned,
+    #[strum(serialize = "ClauseWriteHook")]
+    ClauseWrite,
+    #[strum(serialize = "ContractAssumeHook")]
+    ContractAssume,
     #[strum(serialize = "CoverHook")]
     Cover,
     #[strum(serialize = "ExistsHook")]
@@ -248,8 +274,12 @@ pub enum KaniHook {
     FloatToIntInRange,
     #[strum(serialize = "InitContractsHook")]
     InitContracts,
+    #[strum(serialize = "InternalCoverHook")]
+    InternalCover,
     #[strum(serialize = "IsAllocatedHook")]
     IsAllocated,
+    #[strum(serialize = "IsEnforcedContractInstanceHook")]
+    IsEnforcedContractInstance,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]
@@ -371,40 +401,91 @@ impl TryFrom<Instance> for KaniFunction {
     }
 }
 
-/// Find all Kani functions.
+/// The functions of the Kani library, with the [`KaniFunction`] that the marker of each one names,
+/// in the order of the crate's definitions.
 ///
 /// First try to find `kani` crate. If that exists, look for the items there.
 /// If there's no Kani crate, look for the items in `core` since we could be using `kani_core`.
-/// Note that users could have other `kani` crates, so we look in all the ones we find.
-pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
+/// Note that users could have other `kani` crates, so we look in all the ones we find, and use
+/// the first one that has Kani functions.
+fn kani_function_definitions() -> Vec<(KaniFunction, FnDef)> {
+    kani_crate_definitions(kani_crate_candidates()).map(|(_, defs)| defs).unwrap_or_default()
+}
+
+/// The crates that may hold the Kani library: the `kani` crates, or `core` if there is none.
+fn kani_crate_candidates() -> Vec<Crate> {
     let mut kani = rustc_public::find_crates("kani");
     if kani.is_empty() {
         // In case we are using `kani_core`.
         kani.extend(rustc_public::find_crates("core"));
     }
     debug!(?kani, "find_kani_functions");
-    let fns = kani
-        .into_iter()
-        .find_map(|krate| {
-            let kani_funcs: HashMap<_, _> = krate
-                .fn_defs()
-                .into_iter()
-                .filter_map(|fn_def| {
-                    KaniFunction::try_from(fn_def).ok().map(|kani_function| {
-                        debug!(?kani_function, ?fn_def, "Found kani function");
-                        (kani_function, fn_def)
-                    })
+    kani
+}
+
+/// The first of `candidates` that has Kani functions, with its Kani functions.
+fn kani_crate_definitions(candidates: Vec<Crate>) -> Option<(Crate, Vec<(KaniFunction, FnDef)>)> {
+    candidates.into_iter().find_map(|krate| {
+        let kani_funcs: Vec<_> = krate
+            .fn_defs()
+            .into_iter()
+            .filter_map(|fn_def| {
+                KaniFunction::try_from(fn_def).ok().map(|kani_function| {
+                    debug!(?kani_function, ?fn_def, "Found kani function");
+                    (kani_function, fn_def)
                 })
-                .collect();
-            // All definitions should live in the same crate, so we can return the first one.
-            // If there are no definitions, return `None` to indicate that.
-            (!kani_funcs.is_empty()).then_some(kani_funcs)
-        })
-        .unwrap_or_default();
+            })
+            .collect();
+        (!kani_funcs.is_empty()).then_some((krate, kani_funcs))
+    })
+}
+
+/// Find all Kani functions.
+///
+/// Each marker names one function. If two functions have the same marker, which
+/// [`duplicate_kani_functions`] reports as a compile error, this keeps the first one.
+pub fn find_kani_functions() -> HashMap<KaniFunction, FnDef> {
+    let mut fns = HashMap::new();
+    for (kani_function, fn_def) in kani_function_definitions() {
+        fns.entry(kani_function).or_insert(fn_def);
+    }
     if cfg!(debug_assertions) {
         validate_kani_functions(&fns);
     }
     fns
+}
+
+/// The functions of the Kani library that have the same `kanitool::fn_marker` as an earlier
+/// one, each with that earlier function.
+///
+/// Kani applies a hook, model or intrinsic to one function per marker, so a second function with
+/// the marker would take it from the function of the Kani library, or lose it. In a normal build
+/// the Kani library is its own crate, but when Kani verifies the standard library, `core` holds
+/// both the Kani library (`kani_core::kani_lib!(core)`) and the code under verification.
+///
+/// Only the crate being compiled is checked: the Kani library was checked when Kani compiled it,
+/// so a dependency needs no scan. That crate is the Kani library itself, or `core` when Kani
+/// verifies the standard library.
+pub fn duplicate_kani_functions() -> Vec<(FnDef, FnDef)> {
+    let candidates = kani_crate_candidates();
+    if !candidates.iter().any(|krate| krate.is_local) {
+        return vec![];
+    }
+    let Some((krate, definitions)) = kani_crate_definitions(candidates) else { return vec![] };
+    if !krate.is_local {
+        return vec![];
+    }
+    let mut first: HashMap<KaniFunction, FnDef> = HashMap::new();
+    definitions
+        .into_iter()
+        .filter_map(|(kani_function, fn_def)| match first.entry(kani_function) {
+            Entry::Occupied(earlier) => Some((*earlier.get(), fn_def)),
+            Entry::Vacant(entry) => {
+                entry.insert(fn_def);
+                None
+            }
+        })
+        .collect()
 }
 
 /// Ensure we have the valid definitions.

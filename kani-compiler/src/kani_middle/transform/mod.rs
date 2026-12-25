@@ -21,12 +21,15 @@ use crate::kani_middle::reachability::CallGraph;
 use crate::kani_middle::transform::body::CheckType;
 use crate::kani_middle::transform::check_uninit::{DelayedUbPass, UninitPass};
 use crate::kani_middle::transform::check_values::ValidValuePass;
+pub use crate::kani_middle::transform::clause_effects::ClauseCode;
+use crate::kani_middle::transform::clause_effects::ClauseEffectPass;
 use crate::kani_middle::transform::clone::{ClonableGlobalPass, ClonableTransformPass};
 use crate::kani_middle::transform::contracts::{AnyModifiesPass, FunctionWithContractPass};
 use crate::kani_middle::transform::kani_intrinsics::IntrinsicGeneratorPass;
 use crate::kani_middle::transform::loop_contracts::LoopContractPass;
 use crate::kani_middle::transform::stubs::{ExternFnStubPass, FnStubPass};
 use crate::kani_queries::QueryDb;
+pub use automatic::UnboundedModels;
 use automatic::{AutomaticArbitraryPass, AutomaticHarnessPass};
 use dump_mir_pass::DumpMirPass;
 use rustc_hir::def::DefKind;
@@ -85,6 +88,7 @@ mod automatic;
 pub(crate) mod body;
 mod check_uninit;
 mod check_values;
+mod clause_effects;
 mod contracts;
 mod dump_mir_pass;
 mod internal_mir;
@@ -115,6 +119,11 @@ pub struct BodyTransformation {
     /// `kani_loop_modifies` binding is, by the instance of the body and the binding local, as
     /// recorded by the passes (see [TransformPass::take_loop_modifies_bindings]).
     loop_modifies_bindings: HashMap<(Instance, Local), Instance>,
+    /// The code that runs while a contract clause is evaluated (see [ClauseEffectPass]).
+    clause_code: ClauseCode,
+    /// What [ClauseEffectPass] keeps for the harnesses of the codegen unit, which share this
+    /// body cache.
+    clause_state: clause_effects::ClauseState,
 }
 
 impl BodyTransformation {
@@ -125,6 +134,8 @@ impl BodyTransformation {
             cache: Default::default(),
             generated_loop_modifies: Default::default(),
             loop_modifies_bindings: Default::default(),
+            clause_code: Default::default(),
+            clause_state: Default::default(),
         };
         let safety_check_type = CheckType::new_safety_check_assert_assume(queries);
         let unsupported_check_type = CheckType::new_unsupported_check_assert_assume_false(queries);
@@ -215,6 +226,11 @@ impl BodyTransformation {
     /// binding belongs to a loop with a loop contract.
     pub fn loop_of_modifies_binding(&self, instance: Instance, binding: Local) -> Option<Instance> {
         self.loop_modifies_bindings.get(&(instance, binding)).copied()
+    }
+
+    /// The code that runs while a contract clause is evaluated, once the global passes ran.
+    pub fn clause_code(&self) -> &ClauseCode {
+        &self.clause_code
     }
 
     /// Retrieve the body of an instance. This does not apply global passes, but will retrieve the
@@ -333,6 +349,8 @@ impl GlobalPasses {
                 queries,
             ),
         );
+        // After the passes that add instrumentation, so that it checks their code too.
+        global_passes.add_global_pass(queries, ClauseEffectPass::new(queries));
         global_passes.add_global_pass(queries, DumpMirPass::new(tcx));
         global_passes
     }

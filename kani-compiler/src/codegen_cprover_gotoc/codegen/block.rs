@@ -20,6 +20,11 @@ impl GotocCtx<'_, '_> {
     /// `self.current_fn_mut().push_onto_block(...)`
     pub fn codegen_block(&mut self, bb: BasicBlockIdx, bbd: &BasicBlock) {
         debug!(?bb, "codegen_block");
+        let instance = self.current_fn().instance_stable();
+        let clause_code = self.transformer.clause_code();
+        let in_clause_code = clause_code.contains(instance, bb);
+        let always_in_clause = clause_code.always_contains(instance, bb);
+        self.current_fn_mut().set_in_clause_code(in_clause_code, always_in_clause);
         let clauses = self.current_fn_mut().loop_decreases_mut();
         if clauses.loop_heads.contains(&bb)
             && let Some(decreases) = clauses.pending.take()

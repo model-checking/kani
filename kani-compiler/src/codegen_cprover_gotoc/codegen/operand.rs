@@ -451,7 +451,11 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         let base_addr = match GlobalAlloc::from(alloc_id) {
             GlobalAlloc::Function(instance) => {
                 // We want to return the function pointer (not to be confused with function item)
-                self.codegen_func_expr(instance, loc).address_of()
+                if instance.is_foreign_item() && !instance.has_body() {
+                    self.codegen_foreign_fn_pointer(instance, loc)
+                } else {
+                    self.codegen_func_expr(instance, loc).address_of()
+                }
             }
             GlobalAlloc::Static(def) => {
                 if is_anon_static(self.tcx, def.def_id()) {

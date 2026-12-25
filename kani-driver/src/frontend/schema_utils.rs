@@ -5,7 +5,8 @@
 
 use crate::args::VerificationArgs;
 use crate::call_cbmc::{
-    ExitStatus, FailedProperties, VerificationStatus, Warning, resolve_unwind_value, solver_flags,
+    ExitStatus, FailedProperties, VerificationStatus, Warning, effective_solver,
+    resolve_unwind_value,
 };
 use crate::cbmc_output_parser::{CheckStatus, Property};
 use crate::harness_runner::HarnessResult;
@@ -13,9 +14,7 @@ use crate::sarif::relativize_path;
 use crate::session::KaniSession;
 use crate::version::{KANI_RUSTC_RELEASE, KANI_VERSION, cbmc_version_on_path};
 use anyhow::{Context, Result};
-use kani_metadata::{
-    AssignsContract, CbmcSolver, HarnessAttributes, HarnessMetadata, find_proof_harnesses,
-};
+use kani_metadata::{AssignsContract, HarnessAttributes, HarnessMetadata, find_proof_harnesses};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -78,7 +77,7 @@ impl KaniSession {
             |harness| {
                 let base = self.resolved_solver(&harness.attributes.solver);
                 (
-                    effective_solver(&self.args.cbmc_args, base),
+                    effective_solver(&self.args.cbmc_args, base).map(|solver| solver.name),
                     resolve_effective_unwind(
                         &self.args,
                         harness,
@@ -237,54 +236,6 @@ fn export_parent_dir(path: &Path) -> &Path {
 /// The rustc release `kani-compiler` was built with, e.g. `1.98.0-nightly (14210df0e 2026-05-31)`.
 fn build_rustc_release() -> Option<String> {
     (!KANI_RUSTC_RELEASE.is_empty()).then(|| KANI_RUSTC_RELEASE.to_string())
-}
-
-/// CBMC's SMT backends, highest priority first. CBMC picks the first one present, whatever the
-/// argument order: `--cvc5 --z3` and `--z3 --cvc5` both run CVC 5.
-const SMT_SOLVER_PRIORITY: [(&str, &str); 7] = [
-    ("--bitwuzla", "bitwuzla"),
-    ("--boolector", "boolector"),
-    ("--cprover-smt2", "cprover-smt2"),
-    ("--mathsat", "mathsat"),
-    ("--cvc5", "cvc5"),
-    ("--yices", "yices"),
-    ("--z3", "z3"),
-];
-
-/// The solver CBMC runs for Kani's own solver flags followed by `--cbmc-args`, or `None` when
-/// CBMC chooses for itself (bare `--smt2`). CBMC uses the first occurrence of a repeated
-/// `--sat-solver`, `--external-sat-solver`, `--external-smt2-solver` or `--unwind`, so a
-/// `--cbmc-args --sat-solver` does not replace the one Kani passes. A named SMT solver flag keeps
-/// its dialect while `--external-smt2-solver` swaps in another executable, which is what runs.
-/// CBMC rejects an SMT flag together with `--external-sat-solver`, or a named one with
-/// `--incremental-smt2-solver`; the harness then does not complete, so the result is best effort.
-fn effective_solver(cbmc_args: &[OsString], base: &CbmcSolver) -> Option<String> {
-    let argv: Vec<OsString> =
-        solver_flags(base).into_iter().chain(cbmc_args.iter().cloned()).collect();
-    let argv: Vec<Option<&str>> = argv.iter().map(|arg| arg.to_str()).collect();
-    let has = |flag: &str| argv.contains(&Some(flag));
-    let value = |flag: &str| {
-        let position = argv.iter().position(|arg| *arg == Some(flag))?;
-        argv.get(position + 1).copied().flatten().map(str::to_string)
-    };
-
-    if let Some((_, name)) = SMT_SOLVER_PRIORITY.iter().find(|(flag, _)| has(flag)) {
-        return Some(value("--external-smt2-solver").unwrap_or_else(|| name.to_string()));
-    }
-    if let Some(executable) =
-        value("--incremental-smt2-solver").or_else(|| value("--external-smt2-solver"))
-    {
-        return Some(executable);
-    }
-    if has("--smt2") {
-        return None;
-    }
-    // No solver flag at all is CBMC's own default.
-    Some(
-        value("--external-sat-solver")
-            .or_else(|| value("--sat-solver"))
-            .unwrap_or_else(|| "minisat".to_string()),
-    )
 }
 
 /// `--unwind`'s effective bound. Kani's own bound (CLI, harness attribute or `--default-unwind`)
@@ -853,6 +804,7 @@ mod tests {
     use super::*;
     use crate::call_cbmc::VerificationResult;
     use crate::cbmc_output_parser::{PropertyId, SourceLocation};
+    use kani_metadata::CbmcSolver;
     use kani_metadata::{HarnessKind, HarnessMetadata, Stub};
 
     fn harness(pretty: &str) -> HarnessMetadata {
@@ -2262,7 +2214,7 @@ mod tests {
         }
 
         fn solver(flags: &[&str], base: CbmcSolver) -> Option<String> {
-            effective_solver(&args(flags), &base)
+            effective_solver(&args(flags), &base).map(|solver| solver.name)
         }
 
         fn some(name: &str) -> Option<String> {

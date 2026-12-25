@@ -1,0 +1,4 @@
+Failed Checks: Check that y is assignable
+
+Verification failed for - unlisted_write
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

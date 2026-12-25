@@ -438,7 +438,7 @@ The narrower `INCOMPLETE` marker follows its presence matrix below.
 | `harnesses[].line` | integer | — | 1-based harness-function start line; end line is not exported. |
 | `harnesses[].contract` | object | nullable | `null` when the harness carries no CBMC-level `assigns` contract. |
 | `harnesses[].contract.contracted_function_name` | string | — (when `contract` present) | Internal mangled symbol of the generated closure that carries the CBMC `assigns` contract. For the target function of a contract proof, read `harnesses[].attributes.kind.ProofForContract.target_fn`. |
-| `harnesses[].contract.recursion_tracker` | string | nullable | Non-null only for a `#[kani::recursive]` function. |
+| `harnesses[].contract.recursion_tracker` | string | nullable | Always `null`: Kani no longer uses a recursion tracker. Kept for compatibility. |
 | `harnesses[].is_automatically_generated` | bool | — | True for an autoharness-generated harness; not selectable with `--harness`/`--exact`. |
 | `harnesses[].has_loop_contracts` | bool | — | Whether the harness uses loop contracts. |
 | `harnesses[].is_bounded` | bool | — | Mandatory; see Bounded results under Reading the results. |

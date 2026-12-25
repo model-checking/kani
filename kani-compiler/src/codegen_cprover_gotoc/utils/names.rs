@@ -6,7 +6,6 @@
 use crate::codegen_cprover_gotoc::GotocCtx;
 use cbmc::InternedString;
 use rustc_hir::def_id::LOCAL_CRATE;
-use rustc_middle::mono::CodegenUnitNameBuilder;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::Local;
 
@@ -66,17 +65,13 @@ impl GotocCtx<'_, '_> {
     }
 }
 
-/// The full crate name should use the Codegen Unit builder to include full name resolution,
+/// The full crate name should use the codegen unit name to include full name resolution,
 /// for example, the versioning information if a build requires two different versions
 /// of the same crate.
 pub fn full_crate_name(tcx: TyCtxt) -> String {
     format!(
         "{}::{}",
-        CodegenUnitNameBuilder::new(tcx).build_cgu_name(
-            LOCAL_CRATE,
-            &[] as &[String; 0],
-            None as Option<String>
-        ),
+        tcx.build_cgu_name(LOCAL_CRATE, &[] as &[String; 0], None as Option<String>),
         tcx.crate_name(LOCAL_CRATE)
     )
 }

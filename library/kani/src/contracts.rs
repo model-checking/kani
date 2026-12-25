@@ -187,9 +187,21 @@
 //! The checking harness is expected to set up the arguments that `foo` should
 //! be called with and initialized any `static mut` globals that are reachable.
 //! All of these should be initialized to as general value as possible, usually
-//! achieved using `kani::any`. The harness must call e.g. `foo` at least once
-//! and if `foo` has type parameters, only one instantiation of those parameters
-//! is admissible. Violating either results in a compile error.
+//! achieved using `kani::any`. The harness must call e.g. `foo` at least once,
+//! or Kani reports a compile error. If `foo` has type parameters, a harness
+//! checks only one instantiation of those parameters, whose `modifies` clause
+//! Kani enforces. Kani picks it when it compiles the harness, and a harness
+//! that checks another instance fails, so check each instance in a harness
+//! that does not mention the others (see "Generic functions" in the
+//! [contracts reference](https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions)).
+//! A call from the checked instance to another instance is allowed: Kani
+//! asserts the contract of that instance and checks its writes against the
+//! `modifies` clause of the checked instance. The harness checks the contract
+//! of one call, to the enforced instance. A call outside a contract clause that
+//! would start a second check fails verification, whatever its instance, for
+//! example a call through a function pointer that the first call returned. So
+//! does a first check of another instance, for example one that the call graph
+//! missed, such as a call through an `extern` declaration of a Rust function.
 //!
 //! If any inputs have special invariants you *can* use `kani::assume` to
 //! enforce them but this may introduce unsoundness. In general all restrictions
@@ -205,6 +217,13 @@
 //!
 //! Unlike `proof_for_contract` multiple `stub_verified` attributes are allowed
 //! on the same proof harness though they must target different functions.
+//!
+//! When Kani replaces a function by its contract, it does not drop the by-value
+//! arguments that the body consumes (moves): the contract describes what
+//! happens to them. It still drops the other by-value arguments when the
+//! replacement returns, as the function does. The memory that a consumed
+//! argument owns is not freed by the replacement, so CBMC's memory-leak check,
+//! which Kani does not enable, may report it.
 //!
 //! ## Panic Conditions
 //!
@@ -253,22 +272,44 @@
 //!
 //! ## Inductive Verification
 //!
-//! Function contracts by default use inductive verification to efficiently
-//! verify recursive functions. In inductive verification a recursive function
-//! is executed once and every recursive call instead uses the contract
-//! replacement. In this way many recursive calls can be checked with a
-//! single verification pass.
+//! Function contracts use inductive verification to efficiently verify
+//! recursive functions. In inductive verification a recursive function is
+//! executed once and every recursive call instead uses the contract
+//! replacement. In this way many recursive calls can be checked with a single
+//! verification pass.
 //!
-//! The downside of inductive verification is that the return value of a
-//! contracted function must implement `kani::Arbitrary`. Due to restrictions to
-//! code generation in proc macros, the contract macros cannot determine reliably
-//! in all cases whether a given function with a contract is recursive. As a
-//! result it conservatively sets up inductive verification for every function
-//! and requires the `kani::Arbitrary` constraint for contract checks.
+//! Kani detects the recursion when it checks a contract: a call path from the
+//! function back to itself, through direct calls, closures, function pointers
+//! or trait objects. A call to another instance of a generic function is not a
+//! recursive call. A recursion that Kani does not detect at compile time (for
+//! example through a function pointer created by the harness) is not
+//! supported: verification fails when the function re-enters itself. The
+//! `#[kani::recursion]` attribute that Kani used to require on recursive
+//! functions is deprecated and has no effect.
 //!
-//! If you feel strongly about this issue you can join the discussion on issue
-//! [#2823](https://github.com/model-checking/kani/issues/2823) to enable
-//! opt-out of inductive verification.
+//! Inductive verification proves partial correctness: the contract holds when
+//! the function returns, but the termination of the recursion is not checked.
+//! The contract must also be strong enough to be proved by induction. Since the
+//! recursive calls are replaced by the contract, a panic or a `kani::cover!`
+//! that only a recursive call reaches is not reached: only what the contract
+//! says about panics applies to that call. Conversely, a satisfied
+//! `kani::cover!` or a panic that a `#[kani::should_panic]` harness observes
+//! may come from the replacement of a recursive call, not from a real
+//! execution: the replacement returns any value that the contract allows,
+//! including values that the function never returns.
+//!
+//! The harness must cover every input that the recursive calls can reach. Kani
+//! assumes the contract for every recursive call, but it checks the body only
+//! for the inputs that the harness gives, so a harness that restricts its
+//! inputs can make a false contract verify. State the restrictions in the
+//! [`requires`](macro@requires) clause instead.
+//!
+//! The replacement needs the return value and the `modifies` targets of a
+//! recursive function to implement `kani::Arbitrary`, otherwise Kani reports a
+//! compile-time error. Contracts of functions that are not recursive do not
+//! need it to be checked. Kani trusts these implementations: they must produce
+//! every value that the function can produce, otherwise a false contract can
+//! verify. The same holds for verified stubs.
 //!
 //! ## Write Sets
 //!

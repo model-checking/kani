@@ -28,8 +28,29 @@ pub fn total(v: Vec<u8>) -> u64 {
 // TEST NOTE: should PASS for ALL lengths: mutable slices are also unbounded (fresh
 // exclusive allocations), and writes through them verify.
 pub fn set_first(s: &mut [u8]) {
+    kani::cover!(s.len() > 100_000, "large mut slice reachable");
     if !s.is_empty() {
         s[0] = 42;
         assert_eq!(s[0], 42);
     }
+}
+
+// TEST NOTE: should PASS, and all cover checks must be SATISFIED: shared slices must use
+// the unbounded model rather than falling back to bounded `any_slice_ref` due to region mismatch.
+pub fn shared_slice_coverage(s: &[u8]) {
+    kani::cover!(s.len() > 100_000, "large shared slice reachable");
+    kani::cover!(!s.is_empty() && s[0] == u8::MAX, "extreme byte reachable");
+    kani::cover!(s.is_empty(), "empty shared slice reachable");
+}
+
+// TEST NOTE: should PASS, and cover check must be SATISFIED: `'static` slice references
+// also erase regions in MIR and must resolve the unbounded model.
+pub fn static_slice_coverage(s: &'static [u8]) {
+    kani::cover!(s.len() > 100_000, "large static slice reachable");
+}
+
+// TEST NOTE: should FAIL with an unwinding assertion: shared slices are unbounded, so the
+// default loop bound cannot cover them.
+pub fn total_slice(s: &[u8]) -> u64 {
+    s.iter().map(|&b| b as u64).sum()
 }

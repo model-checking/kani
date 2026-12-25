@@ -1,0 +1,2 @@
+error: a quantifier predicate in a contract clause must not change memory, deallocate memory or run foreign code
+quantifier_effect.rs:12:14

@@ -90,15 +90,6 @@ pub fn find_contract_closure<'a>(
     })
 }
 
-/// Find a closure defined in one of the provided statements.
-///
-/// Panic if no closure was found.
-pub fn expect_closure<'a>(stmts: &'a mut [Stmt], name: &'static str) -> &'a mut Stmt {
-    find_contract_closure(stmts, name).unwrap_or_else(|| {
-        panic!("Internal Failure: Expected to find `{name}` closure, but found none")
-    })
-}
-
 /// Find a closure inside a match block.
 ///
 /// Panic if no closure was found.
@@ -210,6 +201,12 @@ macro_rules! assert_spanned_err {
 /// kani_core clause-depth counter is incremented around it and its value is
 /// returned.
 ///
+/// The bracket ends with `kani::internal::clause_effects_check(value)`, which checks that the
+/// evaluation left the memory of the program unchanged (see `clause_effects_enter` in
+/// `kani_core`) and returns the value. It comes after the clause's temporaries are dropped, so
+/// that a write that their destructor undoes (e.g. the borrow flag of a `RefCell`) is not an
+/// effect.
+///
 /// While a clause is being evaluated, calls to the function whose contract is
 /// currently under verification are dispatched to its *original body* instead
 /// of its contract *check* (see `FunctionWithContractPass::set_mode` in the
@@ -231,11 +228,23 @@ macro_rules! assert_spanned_err {
 /// use [`bracket_clause_stmt`], which keeps the clause expression as a direct
 /// argument to `assume`/`assert`.
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_local("__kani_clause_guard");
+    let value = clause_local("__kani_clause_value");
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
-        let __kani_clause_value = #expr;
-        __kani_clause_value
+        let mut #guard = kani::internal::enter_contract_clause_guard();
+        let #value = #expr;
+        let #value = kani::internal::clause_effects_check(#value);
+        #guard.done = true;
+        #value
     })
+}
+
+/// The identifier of a local that the brackets of the contract macros declare around the tokens
+/// of a clause, such as the clause guard. It has mixed-site hygiene, so that the tokens of the
+/// clause, and the macros that they call, cannot name the local: a clause that marks the guard
+/// as done and then returns early would skip its evaluation without a failure.
+pub fn clause_local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
 }
 
 /// Wrap a contract clause *statement* (e.g. `kani::assume(#cond);` or
@@ -250,8 +259,11 @@ pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::Token
 /// https://github.com/model-checking/kani/issues/3009). The guard is still
 /// dropped on all exits from the scope, including unwinding.
 pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    let guard = clause_local("__kani_clause_guard");
     quote::quote!({
-        let __kani_clause_guard = kani::internal::enter_contract_clause_guard();
+        let mut #guard = kani::internal::enter_contract_clause_guard();
         #stmt
+        kani::internal::clause_effects_check(());
+        #guard.done = true;
     })
 }

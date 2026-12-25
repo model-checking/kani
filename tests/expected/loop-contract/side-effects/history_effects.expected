@@ -1,0 +1,7 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"
+
+Verification failed for - on_entry_write
+Verification failed for - prev_write
+Verification failed for - prev_first_exit_write
+Complete - 0 successfully verified harnesses, 3 failures, 3 total.

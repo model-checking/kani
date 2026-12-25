@@ -89,10 +89,18 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     let mut all_stub_verified_targets = FxHashMap::default();
     let mut all_contract_targets = HashSet::new();
 
+    let crate_items = tcx.hir_crate_items(());
+    let methods = crate_items.impl_items().map(|item| item.owner_id.def_id.to_def_id());
+    let trait_methods = crate_items.trait_items().map(|item| item.owner_id.def_id.to_def_id());
+    for def_id in methods.chain(trait_methods) {
+        KaniAttributes::for_item(tcx, def_id).check_deprecated_attributes();
+    }
+
     for item in tcx.hir_free_items() {
         let def_id = item.owner_id.def_id.to_def_id();
-        let (stub_verified_targets, contract_targets) =
-            KaniAttributes::for_item(tcx, def_id).check_attributes();
+        let attributes = KaniAttributes::for_item(tcx, def_id);
+        attributes.check_deprecated_attributes();
+        let (stub_verified_targets, contract_targets) = attributes.check_attributes();
         all_stub_verified_targets.extend(stub_verified_targets);
         all_contract_targets.extend(contract_targets);
 
@@ -112,6 +120,8 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
         }
     }
 
+    report_duplicate_kani_functions(tcx);
+
     // Validate that all stub_verified targets have corresponding proof_for_contract harnesses
     for (stub_verified_target, span) in all_stub_verified_targets {
         if !all_contract_targets.contains(&stub_verified_target) {
@@ -127,6 +137,36 @@ pub fn check_crate_items(tcx: TyCtxt, ignore_asm: bool) {
     }
 
     tcx.dcx().abort_if_errors();
+}
+
+/// Report the functions of the Kani library that have the same `kanitool::fn_marker` as another
+/// one (see [`kani_functions::duplicate_kani_functions`]). It runs for every crate that Kani
+/// compiles, and checks the crate when it holds the Kani library: the Kani library itself, or
+/// `core` when Kani verifies the standard library.
+fn report_duplicate_kani_functions(tcx: TyCtxt) {
+    for (first, other) in kani_functions::duplicate_kani_functions() {
+        let marker = attributes::fn_marker(other).unwrap_or_default();
+        tcx.dcx()
+            .struct_span_err(
+                rustc_internal::internal(tcx, other.span()),
+                format!(
+                    "`{}` and `{}` both have the Kani marker `kanitool::fn_marker = \"{marker}\"`",
+                    first.name(),
+                    other.name()
+                ),
+            )
+            .with_span_note(
+                rustc_internal::internal(tcx, first.span()),
+                format!("`{}` is defined here", first.name()),
+            )
+            .with_note(
+                "Kani applies each of its hooks, models and intrinsics to one function, so a second \
+                 function with the same marker would take it from the function of the Kani \
+                 library",
+            )
+            .with_help("remove the `kanitool::fn_marker` attribute, which is internal to Kani")
+            .emit();
+    }
 }
 
 /// The body of `instance`, or `None` if it has none; aborts with a diagnostic if it contains an
@@ -201,7 +241,7 @@ fn tail_call_spans<'tcx>(
     tcx.instance_mir(def)
         .basic_blocks
         .iter()
-        .filter_map(|bb| match &bb.terminator().kind {
+        .filter_map(|bb| match &bb.terminator.kind {
             rustc_middle::mir::TerminatorKind::TailCall { fn_span, .. } => Some(*fn_span),
             _ => None,
         })
@@ -914,6 +954,8 @@ pub fn scalar_niche(tcx: TyCtxt, ty: Ty) -> Option<ScalarNiche> {
     let Scalar::Initialized { value, valid_range } = scalar else { return None };
     let bits = match value {
         Primitive::Int(int, _) => int.size().bits(),
+        // A `bool` occupies one byte. It was `Int(I8, false)` before rust-lang/rust#165481.
+        Primitive::Bool => 8,
         Primitive::Pointer(_) => tcx.data_layout.pointer_size().bits(),
         Primitive::Float(_) => return None,
     };

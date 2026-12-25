@@ -3,9 +3,23 @@
 //! This module contains code for handling type abi information.
 
 use rustc_public::CrateDefType;
-use rustc_public::abi::{FieldsShape, LayoutShape};
+use rustc_public::abi::{FieldsShape, LayoutShape, Primitive};
+use rustc_public::target::{MachineInfo, MachineSize};
 use rustc_public::ty::{RigidTy, Ty, TyKind, UintTy};
 use tracing::debug;
+
+/// The size in memory of a scalar primitive.
+///
+/// Use this instead of `Primitive::size`. Since rust-lang/rust#165481, `bool` scalars are
+/// `Primitive::Bool` instead of `Int(I8, false)`, and `rustc_public` reports their size as 1 bit,
+/// so `bytes()` returns 0. A `bool` occupies one byte in memory, which is what layout, validity
+/// and initialization checks need.
+pub fn primitive_size(value: Primitive, machine_info: &MachineInfo) -> MachineSize {
+    match value {
+        Primitive::Bool => MachineSize::from_bits(8),
+        _ => value.size(machine_info),
+    }
+}
 
 /// A struct to encapsulate the layout information for a given type
 #[derive(Clone, Debug, PartialEq, Eq)]
