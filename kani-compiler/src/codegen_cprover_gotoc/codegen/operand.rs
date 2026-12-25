@@ -448,7 +448,43 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         loc: Location,
     ) -> Expr {
         debug!(?res_t, ?alloc_id, "codegen_alloc_pointer");
-        let base_addr = match GlobalAlloc::from(alloc_id) {
+        let u8_ptr = Type::unsigned_int(8).to_pointer();
+        let offset_addr = match GlobalAlloc::from(alloc_id) {
+            // A `TypeId` stores its hash in pointer-sized chunks. During const evaluation each
+            // chunk points into this allocation, at an offset that is that chunk of the hash.
+            // At run time the allocation does not exist and the chunk is just the integer
+            // `offset`, as in rustc's LLVM backend, which uses the base address 0 for it.
+            GlobalAlloc::TypeId { ty: _ } => {
+                Expr::int_constant(offset, Type::size_t()).cast_to(u8_ptr)
+            }
+            alloc => self
+                .codegen_alloc_base_addr(alloc, alloc_id, loc)
+                .cast_to(u8_ptr)
+                .plus(Expr::int_constant(offset, Type::unsigned_int(64))),
+        };
+        assert!(res_t.is_pointer() || res_t.is_transparent_type(&self.symbol_table));
+
+        // In some cases, Rust uses a transparent type here. Convert the pointer to an rvalue
+        // of the type expected. https://github.com/model-checking/kani/issues/822
+        if let Some(wrapped_type) = res_t.unwrap_transparent_type(&self.symbol_table) {
+            assert!(wrapped_type.is_pointer());
+            offset_addr
+                .cast_to(wrapped_type)
+                .transmute_to_structurally_equivalent_type(res_t, &self.symbol_table)
+        } else {
+            assert!(res_t.is_pointer());
+            offset_addr.cast_to(res_t)
+        }
+    }
+
+    /// The address of the start of the global allocation `alloc`, which must not be a `TypeId`.
+    fn codegen_alloc_base_addr(
+        &mut self,
+        alloc: GlobalAlloc,
+        alloc_id: AllocId,
+        loc: Location,
+    ) -> Expr {
+        match alloc {
             GlobalAlloc::Function(instance) => {
                 // We want to return the function pointer (not to be confused with function item)
                 if instance.is_foreign_item() && !instance.has_body() {
@@ -483,23 +519,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 let name = format!("{}::{alloc_id:?}", self.full_crate_name());
                 self.codegen_const_allocation(&alloc, Some(name), loc, false)
             }
-            GlobalAlloc::TypeId { ty: _ } => todo!(),
-        };
-        assert!(res_t.is_pointer() || res_t.is_transparent_type(&self.symbol_table));
-        let offset_addr = base_addr
-            .cast_to(Type::unsigned_int(8).to_pointer())
-            .plus(Expr::int_constant(offset, Type::unsigned_int(64)));
-
-        // In some cases, Rust uses a transparent type here. Convert the pointer to an rvalue
-        // of the type expected. https://github.com/model-checking/kani/issues/822
-        if let Some(wrapped_type) = res_t.unwrap_transparent_type(&self.symbol_table) {
-            assert!(wrapped_type.is_pointer());
-            offset_addr
-                .cast_to(wrapped_type)
-                .transmute_to_structurally_equivalent_type(res_t, &self.symbol_table)
-        } else {
-            assert!(res_t.is_pointer());
-            offset_addr.cast_to(res_t)
+            GlobalAlloc::TypeId { ty: _ } => unreachable!("a `TypeId` has no base address"),
         }
     }
 
