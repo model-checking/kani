@@ -45,6 +45,8 @@ use crate::kani_middle::transform::check_values::is_instrumentation_model;
 use crate::kani_middle::transform::{TransformPass, TransformationType};
 use crate::kani_queries::QueryDb;
 use rustc_middle::ty::TyCtxt;
+use rustc_public::CrateDef;
+use rustc_public::CrateNum;
 use rustc_public::abi::{TagEncoding, VariantsShape};
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
@@ -61,7 +63,17 @@ const MSG: &str =
 /// Insert an alignment check before each access to a place behind a raw pointer.
 #[derive(Debug, Clone)]
 pub struct AlignmentPass {
-    pub check_type: CheckType,
+    check_type: CheckType,
+    /// The crate of the Kani library: `kani`, or `core` when Kani verifies the standard library.
+    /// Only its functions can be instrumentation models.
+    kani_crate: Option<CrateNum>,
+}
+
+impl AlignmentPass {
+    pub fn new(queries: &QueryDb, check_type: CheckType) -> Self {
+        let kani_crate = queries.kani_functions().values().next().map(|def| def.krate().id);
+        AlignmentPass { check_type, kani_crate }
+    }
 }
 
 impl TransformPass for AlignmentPass {
@@ -82,8 +94,12 @@ impl TransformPass for AlignmentPass {
     fn transform(&mut self, _tcx: TyCtxt, body: Body, instance: Instance) -> (bool, Body) {
         trace!(function=?instance.name(), "transform");
         // Kani's own functions and the instrumentation models access memory as Kani designed them
-        // to, and their accesses are not the program's.
-        if KaniFunction::try_from(instance).is_ok() || is_instrumentation_model(instance) {
+        // to, and their accesses are not the program's. The models are recognized by their path,
+        // so only those of the Kani library count: user code whose path looks the same is checked.
+        if KaniFunction::try_from(instance).is_ok()
+            || (Some(instance.def.krate().id) == self.kani_crate
+                && is_instrumentation_model(instance))
+        {
             return (false, body);
         }
         let mut body = MutableBody::from(body);

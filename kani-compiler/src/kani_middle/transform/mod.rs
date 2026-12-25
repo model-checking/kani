@@ -151,7 +151,7 @@ impl BodyTransformation {
         transformer.add_pass(queries, AnyModifiesPass::new(tcx, queries, unit));
         // This has to come before the other instrumentation passes, so that it checks the accesses
         // of the program and not the instrumentation's, and so that its checks come first.
-        transformer.add_pass(queries, AlignmentPass { check_type: safety_check_type.clone() });
+        transformer.add_pass(queries, AlignmentPass::new(queries, safety_check_type.clone()));
         transformer.add_pass(
             queries,
             ValidValuePass {
