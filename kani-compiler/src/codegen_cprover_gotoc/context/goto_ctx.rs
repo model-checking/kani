@@ -1329,19 +1329,6 @@ impl HasDataLayout for GotocCtx<'_, '_> {
 }
 
 impl<'tcx> GotocCtx<'tcx, '_> {
-    /// Report a compilation error at `span`, as rustc does, if values of type `ty` are too big
-    /// for the target architecture (https://github.com/model-checking/kani/issues/4840).
-    ///
-    /// Other layout errors are left to the code that needs the layout.
-    pub fn check_size_overflow(&self, ty: rustc_public::ty::Ty, span: rustc_public::ty::Span) {
-        let ty = rustc_internal::internal(self.tcx, ty);
-        if let Err(err @ LayoutError::SizeOverflow(_)) =
-            self.tcx.layout_of(self.typing_env().as_query_input(ty))
-        {
-            self.handle_layout_err(*err, rustc_internal::internal(self.tcx, span), ty)
-        }
-    }
-
     /// The ABI of `instance`.
     ///
     /// If a type is too big for the target architecture, e.g. the state of an `async fn` with a

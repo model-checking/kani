@@ -53,9 +53,6 @@ impl GotocCtx<'_, '_> {
                 // skip adding it again here.
                 continue;
             }
-            // As rustc does, report a local too big for the target before anything asks for its
-            // layout and fails (https://github.com/model-checking/kani/issues/4840).
-            self.check_size_overflow(ldata.ty, ldata.span);
             let base_name = self.codegen_var_base_name(&lc);
             let name = self.codegen_var_name(&lc);
             // Unsized-by-value arguments (`unsized_fn_params`) are represented as fat pointers,
