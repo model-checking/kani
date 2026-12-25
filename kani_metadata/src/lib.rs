@@ -114,6 +114,10 @@ pub enum AutoHarnessSkipReason {
     /// (The Vec<(String, String)> contains the list of (name, type) tuples for each argument that does not implement it
     #[strum(serialize = "Missing Arbitrary implementation for argument(s)")]
     MissingArbitraryImpl(Vec<(String, String)>),
+    /// The function's where clauses (or those of its impl) can never hold, e.g. `str: Sized`
+    /// under `#![feature(trivial_bounds)]`. Such a function can never be called.
+    #[strum(serialize = "The function's trait bounds can never be satisfied")]
+    ImpossibleBounds,
     /// The function does not have a body.
     #[strum(serialize = "The function does not have a body")]
     NoBody,

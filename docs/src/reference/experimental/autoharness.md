@@ -217,6 +217,7 @@ Autoharness records one skip reason per skipped function: the first failed check
 | `Can only be called at compile time` | The function is marked for compile-time execution and cannot be selected for an automatic harness. |
 | `Generic Function: <detail>` | Kani could not find a supported instantiation satisfying the function's constraints. The detail provides the specific cause; see [Generic Functions](#generic-functions). |
 | `The function does not have a body` | There is no function body available to verify, as with a trait method without a default implementation. |
+| `The function's trait bounds can never be satisfied` | The where clauses of the function or of its `impl` can never hold, such as `str: Sized` under `#![feature(trivial_bounds)]`, so the function can never be called. |
 | `Did not match provided filters` | The function was excluded by the include/exclude patterns. |
 | `Explicit tail calls are not supported` | The function's body contains an explicit tail call (`become`), which Kani does not support. |
 | `Unsupported variadic calling convention` | The function is a C-variadic function whose calling convention Kani cannot model (for example, `extern "sysv64"`). |
