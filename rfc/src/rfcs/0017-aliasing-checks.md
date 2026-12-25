@@ -431,8 +431,10 @@ to a release that contains both:
 **Small changes elsewhere:**
 - `kani-driver` passes the flag through, compiles the user's crates at `-Zmir-opt-level=0` (MIR
   optimizations remove reborrows and copies that retag, on the strength of the rules the checks
-  verify), and keeps CBMC's shadow-memory field declarations out of the bodies it generates for
-  missing functions.
+  verify), has the compiler of every crate reject the settings that change which MIR passes run
+  (`-Z mir-enable-passes` entries that Kani does not add, `-Z inline-mir=yes`,
+  `-Z mir-opt-bisect-limit`), and keeps CBMC's shadow-memory field declarations out of the bodies
+  it generates for missing functions.
 - `kani_metadata` gets the new unstable feature and, for each harness, the statics that hold the
   checks' state. Harnesses with contracts or loop contracts keep them out of CBMC's havoc of
   statics, and every `modifies` check lets the instrumentation write them.
@@ -585,12 +587,27 @@ The gate passes only where all of these hold:
   the call's pointers share an allocation, they must fit in the window of a generated proof that
   returned at every placement of its pointers in the window. A memory predicate of the proof that
   asks about memory outside an allocation voids the proof, and one that asks about memory past the
-  window voids it for pointers that share an allocation. The run must keep every check: an option
-  that turns checks off, assumes panics away (`--prove-safety-only`) or drops executions, an
-  unstable feature or a CBMC argument that Kani does not know to keep every check, and
-  `#[kani::stub]` in the harness keep it GATED, with a line that says why. So does
-  `--no-unwinding-checks`, under which Kani's results, those of contracts and loop contracts
-  included, hold only up to the unwinding bound.
+  window voids it for pointers that share an allocation.
+- **The run and its builds:** the run must keep every check. An option that turns checks off,
+  assumes panics away (`--prove-safety-only`) or drops executions, an unstable feature or a CBMC
+  argument that Kani does not know to keep every check, and `#[kani::stub]` in the harness keep it
+  GATED, with a line that names the option. So does `--no-unwinding-checks`, under which Kani's
+  results, those of contracts and loop contracts included, hold only up to the unwinding bound, and
+  a crate whose compiler ran with Kani options other than those kani-driver passed it (from
+  `RUSTFLAGS` or cargo's configuration) or read an environment variable that can change the code it
+  builds (the variables that only change its logs excepted): the compiler records both, and a build
+  that cargo reuses keeps the settings of the run that made it until `--force-build`. Kani rejects
+  some rustc settings in the build of every crate, dependencies included, with an error that names
+  the setting: in this mode, unless `--prove-safety-only` (which keeps every stub GATED anyway),
+  rustc's UB checks turned off (`-C debug-assertions=off`, `-Z ub-checks=no`, an optimization level
+  above 0, or a cargo profile's `debug-assertions = false`), and every function that the harnesses
+  reach and that contains custom MIR, on which rustc runs none of its checks, written or inlined
+  into it by `#[rustc_force_inline]`; in any run with the aliasing checks,
+  `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that Kani does not add, and
+  `-Z inline-mir=yes`. Kani does not check other rustc options, such as `--cfg`. Nor does it check
+  alignment or enum validity inside the standard library's own code, in this mode as in any other:
+  rustc inserts those checks only in crates whose dependencies have a `#[panic_handler]`, which core
+  and alloc do not, and Kani's library builds std with debug assertions off.
 - **Placement:** the placement check counts every pointer that the call's arguments carry, in any
   field (a null pointer, which points into no allocation, does not count), and a type that can hide
   one, such as a union, keeps the gate closed. The pointers into the tracked allocation have tags
@@ -899,7 +916,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 201,000 lines: 43,500 of code, 48,100 of tests and 109,300 of Verus proof
+The branch adds about 204,000 lines: 44,100 of code, 50,300 of tests and 109,800 of Verus proof
 and its site checks. It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -916,7 +933,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
 4. **Footprint contracts** (`-Z aliasing-footprints`), first without loops and recursion, then
    with them: the attribute and the generated pointer harness in the macros, the footprint
    actions of the MIR pass, the footprint model in `library/kani_core`, the GATED status and the
-   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (613
+   ungated mode in `kani-driver`, the stub soundness proof and its site checks, and the tests (621
    in `tests/expected/aliasing-contracts`). They build on upstream PR #5337, which main has merged
    since.
 5. **Follow-ups**, each with an issue: the gaps listed in "Current results", and `UNDETERMINED`.
