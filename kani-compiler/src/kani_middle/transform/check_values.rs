@@ -50,6 +50,9 @@ use tracing::{debug, trace};
 #[derive(Debug, Clone)]
 pub struct ValidValuePass {
     pub safety_check_type: CheckType,
+    /// The check that a reference is not dangling. It is not assumed: for a pointer that is not
+    /// valid, the model may return either value.
+    pub dangling_check_type: CheckType,
     pub unsupported_check_type: CheckType,
     /// Kani's functions, for the model of untyped writes (`kani_core::kani_valid_value!`).
     pub kani_functions: HashMap<KaniFunction, FnDef>,
@@ -198,6 +201,36 @@ impl ValidValuePass {
                     source = SourceInstruction::Terminator { bb: source.bb() };
                     self.check_untyped_value(body, &mut source, dest_ptr, untyped, ty, ranges);
                 }
+                SourceOp::Dereferenceable { reference, ref_ty } => {
+                    let value =
+                        body.insert_assignment(reference, &mut source, InsertPosition::Before);
+                    let ptr = if body.locals()[value].ty.kind().is_raw_ptr() {
+                        value
+                    } else {
+                        let pointee =
+                            Place { local: value, projection: vec![ProjectionElem::Deref] };
+                        body.insert_assignment(
+                            Rvalue::AddressOf(RawPtrKind::Const, pointee),
+                            &mut source,
+                            InsertPosition::Before,
+                        )
+                    };
+                    self.check_dereferenceable(body, &mut source, ptr, ref_ty);
+                }
+                SourceOp::DereferenceableResult { dest, ref_ty } => {
+                    let mut projection = dest.projection.clone();
+                    projection.push(ProjectionElem::Deref);
+                    let pointee = Place { local: dest.local, projection };
+                    // Continue after the call, where `dest` holds the returned reference.
+                    let ptr = body.insert_assignment(
+                        Rvalue::AddressOf(RawPtrKind::Const, pointee),
+                        &mut source,
+                        InsertPosition::After,
+                    );
+                    // Insert the check after that assignment, before the new block's `goto`.
+                    source = SourceInstruction::Terminator { bb: source.bb() };
+                    self.check_dereferenceable(body, &mut source, ptr, ref_ty);
+                }
                 SourceOp::UntypedRead { place, ty, ranges } => {
                     let span = source.span(body.blocks());
                     let ptr = body.insert_assignment(
@@ -219,6 +252,33 @@ impl ValidValuePass {
                 }
             }
         }
+    }
+
+    /// Check that a reference of type `ref_ty` with the address and metadata of `ptr` is not
+    /// dangling.
+    fn check_dereferenceable(
+        &self,
+        body: &mut MutableBody,
+        source: &mut SourceInstruction,
+        ptr: Local,
+        ref_ty: Ty,
+    ) {
+        let ok = self.call_model(
+            body,
+            source,
+            KaniModel::IsDereferenceable,
+            pointee_ty(ref_ty),
+            vec![Operand::Copy(Place::from(ptr))],
+            Ty::bool_ty(),
+        );
+        let msg = format!("Undefined Behavior: Dangling reference of type `{ref_ty}`");
+        body.insert_check(
+            &self.dangling_check_type,
+            source,
+            InsertPosition::Before,
+            Some(ok),
+            &msg,
+        );
     }
 
     /// Check that the `ty` at `ptr` is valid if `untyped` holds, or report `ty` as unsupported if
@@ -554,6 +614,12 @@ enum SourceOp {
     /// validity of `ty`, which is then reported as unsupported, but only if the read covers bytes
     /// written untyped.
     UntypedRead { place: Place, ty: Ty, ranges: Result<Vec<ValidValueReq>, String> },
+    /// Check that the reference that `reference` evaluates to, of type `ref_ty`, is not dangling.
+    /// `reference` evaluates to the reference, or to a raw pointer with its address and metadata.
+    Dereferenceable { reference: Rvalue, ref_ty: Ty },
+    /// Check, after the call this instruction is, that the reference it returned into `dest`, of
+    /// type `ref_ty`, is not dangling. It must be the last operation of its instruction.
+    DereferenceableResult { dest: Place, ref_ty: Ty },
     /// The call this instruction is, an unaligned load of a `ty` at the pointer `ptr` into
     /// `dest`: check the value it loads, after the call, if one of the bytes at `ptr` was written
     /// untyped. The bytes at `ptr` can't be read as `ty` in place, as they may be misaligned.
@@ -691,6 +757,69 @@ impl<'a, 'b> CheckValueVisitor<'a, 'b> {
                     .ty(self.locals)
                     .is_ok_and(|ty| ty.kind().is_raw_ptr())
         })
+    }
+
+    /// An assignment to `place` that produces a reference the compiler does not know to point to
+    /// allocated memory: a borrow of a place behind a raw pointer, a transmute, or a copy of a
+    /// reference stored in memory. Check that it is not dangling.
+    fn check_assigned_reference(&mut self, place: &Place, rvalue: &Rvalue) {
+        let Ok(ty) = place.ty(self.locals) else { return };
+        if !may_dangle(ty) {
+            return;
+        }
+        let reference = match rvalue {
+            Rvalue::Ref(_, _, borrowed) if self.derefs_raw_pointer(borrowed) => {
+                Rvalue::AddressOf(RawPtrKind::Const, borrowed.clone())
+            }
+            Rvalue::Cast(CastKind::Transmute, _, _) => rvalue.clone(),
+            // Not a closure's captured reference: the closure was created from it, and
+            // quantifier predicates, which can't contain checks, read their captures this way.
+            Rvalue::Use(Operand::Copy(src) | Operand::Move(src), _)
+                if src.projection.iter().any(|elem| matches!(elem, ProjectionElem::Deref))
+                    && !self.is_closure_capture(src) =>
+            {
+                Rvalue::Use(Operand::Copy(src.clone()), WithRetag::No)
+            }
+            _ => return,
+        };
+        self.push_target(SourceOp::Dereferenceable { reference, ref_ty: ty });
+    }
+
+    /// A call produces its reference arguments and the reference it returns: check that they
+    /// are not dangling. Calls to Kani's own functions are not checked.
+    fn check_call_references(
+        &mut self,
+        func: &Operand,
+        args: &[Operand],
+        destination: &Place,
+        returns: bool,
+    ) {
+        if let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = func.ty(self.locals).unwrap().kind()
+            && Instance::resolve(def, &fn_args)
+                .is_ok_and(|instance| KaniFunction::try_from(instance).is_ok())
+        {
+            return;
+        }
+        for arg in args {
+            let (Operand::Copy(place) | Operand::Move(place)) = arg else { continue };
+            let ty = arg.ty(self.locals).unwrap();
+            if may_dangle(ty) {
+                self.push_target(SourceOp::Dereferenceable {
+                    reference: Rvalue::Use(Operand::Copy(place.clone()), WithRetag::No),
+                    ref_ty: ty,
+                });
+            }
+        }
+        // Last: it is checked after the call.
+        if let Ok(ty) = destination.ty(self.locals)
+            && returns
+            && may_dangle(ty)
+        {
+            self.push_target(SourceOp::DereferenceableResult {
+                dest: destination.clone(),
+                ref_ty: ty,
+            });
+        }
     }
 
     /// A typed read of `place`: check it if it reads bytes written untyped.
@@ -866,6 +995,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                             ranges,
                         });
                     }
+                    self.check_assigned_reference(place, rvalue);
                     self.record_store(place);
                 }
                 StatementKind::FakeRead(_, _)
@@ -890,7 +1020,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
             self.current = SourceInstruction::Terminator { bb: self.bb };
             // Leave it as an exhaustive match to be notified when a new kind is added.
             match &term.kind {
-                TerminatorKind::Call { func, args, destination, .. } => {
+                TerminatorKind::Call { func, args, destination, target, .. } => {
                     // Note: For transmute, both Src and Dst must be valid type.
                     // In this case, we need to save the Dst, and invoke super_terminator.
                     // The return destination is a store; argument operands are reads.
@@ -957,6 +1087,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                         }
                         _ => {}
                     }
+                    self.check_call_references(func, args, destination, target.is_some());
                 }
                 TerminatorKind::Drop { .. } => {
                     self.with_access(PlaceAccessKind::Drop, |visitor| {
@@ -1736,6 +1867,42 @@ fn is_array_element(tcx: TyCtxt, ty: Ty, elem_ty: Ty) -> bool {
         ty = inner;
     }
     false
+}
+
+/// Whether `ty` is a reference type whose values the checks can find dangling: one whose pointee
+/// is not zero-sized. They skip pointees whose size they can't compare with the allocation's:
+/// types with a foreign tail, whose size is not known, and SIMD vectors (and arrays and slices of
+/// them), which Kani represents without the padding of their Rust layout.
+fn may_dangle(ty: Ty) -> bool {
+    let TyKind::RigidTy(RigidTy::Ref(_, pointee, _)) = ty.kind() else { return false };
+    let mut tail = pointee;
+    loop {
+        match tail.kind() {
+            TyKind::RigidTy(RigidTy::Foreign(_)) => return false,
+            TyKind::RigidTy(RigidTy::Array(elem, _) | RigidTy::Slice(elem))
+                if elem.kind().is_simd() =>
+            {
+                return false;
+            }
+            kind if kind.is_simd() => return false,
+            TyKind::RigidTy(RigidTy::Adt(def, args)) if def.kind() == AdtKind::Struct => {
+                let Some(last) = def.variants().first().and_then(|v| v.fields().last().cloned())
+                else {
+                    break;
+                };
+                tail = last.ty_with_args(&args);
+            }
+            TyKind::RigidTy(RigidTy::Tuple(fields)) => {
+                let Some(last) = fields.last() else { break };
+                tail = *last;
+            }
+            _ => break,
+        }
+    }
+    pointee
+        .layout()
+        .map(|layout| !layout.shape().is_sized() || layout.shape().size.bytes() != 0)
+        .unwrap_or(true)
 }
 
 /// The pointee of the raw pointer or reference type `ty`.

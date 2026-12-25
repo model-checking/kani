@@ -173,6 +173,8 @@ pub enum KaniModel {
     IsPtrInitialized,
     #[strum(serialize = "IsStrPtrInitializedModel")]
     IsStrPtrInitialized,
+    #[strum(serialize = "IsDereferenceableModel")]
+    IsDereferenceable,
     #[strum(serialize = "IsUntypedWriteModel")]
     IsUntypedWrite,
     #[strum(serialize = "IsSliceChunkPtrInitializedModel")]

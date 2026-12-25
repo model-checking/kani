@@ -1,0 +1,16 @@
+Checking harness slice_past_allocation...
+Failed Checks: Undefined Behavior: Dangling reference of type `&[u8]`
+
+Checking harness ref_transmuted_from_int...
+Failed Checks: Undefined Behavior: Dangling reference of type `&u32`
+
+Checking harness ref_from_freed_raw_pointer...
+Failed Checks: Undefined Behavior: Dangling reference of type `&u64`
+
+Checking harness local_ref_returned...
+Failed Checks: Undefined Behavior: Dangling reference of type `&mut [u8; 64]`
+
+Checking harness freed_box_ref_passed...
+Failed Checks: Undefined Behavior: Dangling reference of type `&u32`
+
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.
