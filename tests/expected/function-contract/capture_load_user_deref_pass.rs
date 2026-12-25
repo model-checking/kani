@@ -12,7 +12,8 @@
 //!
 //! The total is plumbing-sensitive: nightly-2026-06-01 makes two checks in `read_answer`'s own body
 //! unreachable, so the count drops by two. The pinned closure check -- the actual subject here --
-//! is unaffected.
+//! is unaffected. Removing the recursion closure from the contract instrumentation removed one
+//! more check and renumbered the clause closure.
 
 #[kani::requires(unsafe { *ptr } == 42)]
 unsafe fn read_answer(ptr: *const i32) -> i32 {

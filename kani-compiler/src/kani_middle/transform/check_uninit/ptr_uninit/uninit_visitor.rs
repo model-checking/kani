@@ -622,6 +622,7 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             | StatementKind::SetDiscriminant { .. }
             | StatementKind::StorageLive(_)
             | StatementKind::StorageDead(_)
+            | StatementKind::StorageAlloc(_)
             | StatementKind::PlaceMention(_)
             | StatementKind::AscribeUserType { .. }
             | StatementKind::Coverage(_)
@@ -1303,11 +1304,11 @@ fn shim_type_may_carry_shadow(tcx: TyCtxt<'_>, ty: Ty) -> bool {
             TyKind::Adt(def, args) => {
                 def.is_union()
                     || def.all_fields().any(|field| {
-                        inspect(tcx, field.ty(tcx, *args).skip_normalization(), visited)
+                        inspect(tcx, field.ty(tcx, args).skip_normalization(), visited)
                     })
             }
             TyKind::Tuple(fields) => fields.iter().any(|field| inspect(tcx, field, visited)),
-            TyKind::Array(element, _) | TyKind::Pat(element, _) => inspect(tcx, *element, visited),
+            TyKind::Array(element, _) | TyKind::Pat(element, _) => inspect(tcx, element, visited),
             TyKind::Closure(_, args) => inspect(tcx, args.as_closure().tupled_upvars_ty(), visited),
             TyKind::Bool
             | TyKind::Char

@@ -63,15 +63,18 @@ pub mod verify {
     }
 
     /// Function with a more elaborated contract that uses `old` and `modifies`.
+    /// The postcondition checks an arbitrary element of the slice. It picks the index with
+    /// `kani::any()` and only states the property for an index in bounds: a clause must not
+    /// assume, and `kani::any_where` with a predicate on the index would assume it.
     #[kani::modifies(inout)]
     #[kani::requires(kani::mem::can_dereference(inout)
     && unsafe { inout.as_ref_unchecked().iter().all(| i | * i < u32::MAX) })]
     #[kani::requires(kani::mem::can_write(inout))]
     #[kani::ensures(| result | {
     let (orig, i) = old({
-    let i = kani::any_where(| i: & usize | * i < unsafe { inout.len() });
-    (unsafe { inout.as_ref_unchecked()[i] }, i)});
-    unsafe { inout.as_ref_unchecked()[i] > orig }
+    let i: usize = kani::any();
+    (if i < unsafe { inout.len() } { unsafe { inout.as_ref_unchecked()[i] } } else { 0 }, i)});
+    i >= unsafe { inout.len() } || unsafe { inout.as_ref_unchecked()[i] > orig }
     })]
     unsafe fn add_one(inout: *mut [u32]) {
         inout.as_mut_unchecked().iter_mut().for_each(|e| *e += 1)

@@ -160,9 +160,12 @@ jobs:
       - name: Get toolchain version used to setup kani
         run: |
           tar zxvf ${{ matrix.prev_job.bundle }}
-          DATE=$(cat ./kani-${{ matrix.prev_job.version }}/rust-toolchain-version | cut -d'-' -f2,3,4)
-          echo "Nightly date: $DATE"
-          echo "DATE=$DATE" >> $GITHUB_ENV
+          # `rust-toolchain-version` holds the rustup toolchain name, e.g.
+          # `nightly-2026-11-23-x86_64-unknown-linux-gnu` or `1.102.0-x86_64-unknown-linux-gnu`.
+          TOOLCHAIN=$(cat ./kani-${{ matrix.prev_job.version }}/rust-toolchain-version)
+          CHANNEL=${TOOLCHAIN%-${{ matrix.rust_target }}}
+          echo "Toolchain channel: $CHANNEL"
+          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
 
       - name: Install Kani from path
         run: |
@@ -172,12 +175,33 @@ jobs:
       - name: Create a custom toolchain directory
         run: mkdir -p ${{ github.workspace }}/../custom_toolchain
 
-      - name: Fetch the nightly tarball
+      - name: Fetch the toolchain tarball
         run: |
-          echo "Downloading Rust toolchain from rust server."
-          curl --proto '=https' --tlsv1.2 -O https://static.rust-lang.org/dist/$DATE/rust-nightly-${{ matrix.rust_target }}.tar.gz
-          tar -xzf rust-nightly-${{ matrix.rust_target }}.tar.gz
-          ./rust-nightly-${{ matrix.rust_target }}/install.sh --prefix=${{ github.workspace }}/../custom_toolchain
+          # The channel manifest lists the `rust` installer tarball for each target: for a nightly it
+          # is `rust-nightly-<target>.tar.gz`, for a stable release `rust-1.N.P-<target>.tar.gz`.
+          case "$CHANNEL" in
+            nightly-*) MANIFEST="${CHANNEL#nightly-}/channel-rust-nightly.toml" ;;
+            beta-*) MANIFEST="${CHANNEL#beta-}/channel-rust-beta.toml" ;;
+            *) MANIFEST="channel-rust-$CHANNEL.toml" ;;
+          esac
+          echo "Reading https://static.rust-lang.org/dist/$MANIFEST"
+          curl --proto '=https' --tlsv1.2 -sSf -o manifest.toml "https://static.rust-lang.org/dist/$MANIFEST"
+          read -r URL HASH < <(awk -v section="[pkg.rust.target.${{ matrix.rust_target }}]" '
+            $0 == section { found = 1; next }
+            found && /^\[/ { exit }
+            found && $1 == "url" { gsub(/"/, "", $3); url = $3 }
+            found && $1 == "hash" { gsub(/"/, "", $3); hash = $3 }
+            END { print url, hash }' manifest.toml)
+          if [ -z "$URL" ] || [ -z "$HASH" ]; then
+            echo "::error::No rust tarball for ${{ matrix.rust_target }} in $MANIFEST"
+            exit 1
+          fi
+          TARBALL=$(basename "$URL")
+          echo "Downloading $URL"
+          curl --proto '=https' --tlsv1.2 -sSf -O "$URL"
+          echo "$HASH  $TARBALL" | shasum -a 256 -c
+          tar -xzf "$TARBALL"
+          "./${TARBALL%.tar.gz}/install.sh" --prefix=${{ github.workspace }}/../custom_toolchain
 
       - name: Ensure installation is correct
         run: |
@@ -328,6 +352,16 @@ jobs:
         with:
           name: ${{ needs.build_bundle_linux_aarch64.outputs.bundle }}
 
+      # The release notes are the version's section of CHANGELOG.md, written by the release PR.
+      - name: Get the release notes
+        run: |
+          awk -v section="## [${{ env.TAG_VERSION }}]" \
+            '$0 == section { found = 1; next } found && /^## \[/ { exit } found' \
+            CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "Kani Rust verifier release bundle version ${{ env.TAG_VERSION }}." > release-notes.md
+          fi
+
       - name: Create release
         id: create_release
         uses: ncipollo/release-action@v1.21.0
@@ -337,8 +371,7 @@ jobs:
           name: kani-${{ env.TAG_VERSION }}
           tag: kani-${{ env.TAG_VERSION }}
           artifacts: "${{ needs.build_bundle_linux_x86_64.outputs.bundle }},${{ needs.build_bundle_linux_aarch64.outputs.bundle }},${{ needs.build_bundle_macos_x86_64.outputs.bundle }},${{ needs.build_bundle_macos_aarch64.outputs.bundle }}"
-          body: |
-            Kani Rust verifier release bundle version ${{ env.TAG_VERSION }}.
+          bodyFile: release-notes.md
           draft: true
 
   package_docker:

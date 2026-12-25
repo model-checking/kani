@@ -191,10 +191,30 @@ fn verify_project(project: Project, session: KaniSession) -> Result<()> {
 
     let harnesses = session.determine_targets(project.get_all_harnesses())?;
     debug!(n = harnesses.len(), ?harnesses, "verify_project");
+    let runner = harness_runner::HarnessRunner { sess: &session, project: &project };
+
+    if session.args.only_instrument {
+        // The checks that `print_final_summary` and `conclude` make after a verification run.
+        if !session.args.harnesses.is_empty()
+            && harnesses.iter().all(|h| h.is_automatically_generated)
+        {
+            return Err(metadata::no_harness_match_error(&session.args.harnesses));
+        }
+        let instrumented = runner.instrument_all_harnesses(&harnesses)?;
+        if !session.args.common_args.quiet {
+            if instrumented.is_empty() {
+                println!("{}", harness_runner::NO_HARNESSES_FOUND);
+            }
+            for (harness, file) in instrumented {
+                println!("Instrumented {}: {}", harness.pretty_name, file.display());
+            }
+        }
+        return Ok(());
+    }
+
     let export_context = session.begin_export_json(&harnesses, started_at)?;
 
     // Verification
-    let runner = harness_runner::HarnessRunner { sess: &session, project: &project };
     let results = runner.check_all_harnesses(&harnesses)?;
 
     if session.args.coverage {

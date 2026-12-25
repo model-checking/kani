@@ -1,0 +1,59 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Publish the `kani-verifier` crate when a maintainer publishes a Kani release on GitHub.
+#
+# `cargo kani setup` downloads the release bundle from the GitHub release, so the crate must only be
+# published after the release. See RELEASE.md.
+#
+# This uses crates.io trusted publishing: crates.io trusts this workflow, so no long-lived token is
+# stored. A crates.io owner of `kani-verifier` has to add the trusted publisher once
+# (repository `model-checking/kani`, workflow `publish-crate.yml`, environment `crates-io`).
+
+name: Publish crate
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'model-checking/kani' && startsWith(github.event.release.tag_name, 'kani-')
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # For crates.io trusted publishing.
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Setup Kani Dependencies
+        uses: ./.github/actions/setup
+        with:
+          os: ubuntu-24.04
+
+      - name: Check the version
+        run: |
+          crate_version=$(cargo pkgid -p kani-verifier | cut -d@ -f2)
+          tag_version=${TAG#kani-}
+          if [ "$crate_version" != "$tag_version" ]; then
+            echo "::error::Tag $TAG does not match the crate version $crate_version"
+            exit 1
+          fi
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+
+      - name: Get a crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish kani-verifier
+        run: cargo publish -p kani-verifier --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

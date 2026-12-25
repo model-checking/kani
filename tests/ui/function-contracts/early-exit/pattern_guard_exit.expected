@@ -1,0 +1,2 @@
+error: the `?` operator cannot be used in a `requires` clause
+pattern_guard_exit.rs:11:56

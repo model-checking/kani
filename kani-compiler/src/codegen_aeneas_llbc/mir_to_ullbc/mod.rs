@@ -528,7 +528,9 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                         index: gendef.index,
                         name: rustc_span::Symbol::intern(&name.clone()),
                     };
-                    let paramenv = TypingEnv::post_analysis(self.tcx, def_id_internal).param_env;
+                    let paramenv =
+                        TypingEnv::post_analysis_no_rigid_aliases(self.tcx, def_id_internal)
+                            .param_env;
                     let ty_internal = pc_internal.find_const_ty_from_env(paramenv);
                     let ty_stable = rustc_internal::stable(ty_internal);
                     let trans_ty = self.translate_ty(ty_stable);
@@ -675,7 +677,8 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     TyConstKind::Param(paramtc) => {
                         let def_id_internal = rustc_internal::internal(self.tcx, adtdef.def_id());
                         let paramenv =
-                            TypingEnv::post_analysis(self.tcx, def_id_internal).param_env;
+                            TypingEnv::post_analysis_no_rigid_aliases(self.tcx, def_id_internal)
+                                .param_env;
                         let pc_internal = rustc_middle::ty::ParamConst {
                             index: paramtc.index,
                             name: rustc_span::Symbol::intern(&paramtc.name),
@@ -1722,7 +1725,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     CharonVariantId::from_usize(variant_index.to_index()),
                 ))
             }
-            StatementKind::StorageLive(_) => None,
+            StatementKind::StorageLive(_) | StatementKind::StorageAlloc(_) => None,
             StatementKind::StorageDead(local) => {
                 Some(CharonRawStatement::StorageDead(CharonVarId::from_usize(*local)))
             }

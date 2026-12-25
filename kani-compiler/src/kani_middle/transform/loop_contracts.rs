@@ -340,9 +340,12 @@ impl LoopContractPass {
         let first_nth_list = self.get_first_pats_and_nth_pats(body);
         let modifies_bindings = self.get_loop_modifies_bindings(body);
         let decreases_bindings = self.get_loop_decreases_bindings(body);
+        let clause_locals = Self::get_clause_bracket_locals(body);
         let mut moving_vars = self.get_user_defined_variables(body);
         moving_vars.retain(|local| {
-            !modifies_bindings.contains(local) && !decreases_bindings.contains(local)
+            !modifies_bindings.contains(local)
+                && !decreases_bindings.contains(local)
+                && !clause_locals.contains(local)
         });
         for (firstvar, _, _, _) in first_nth_list {
             if !moving_vars.contains(&firstvar) {
@@ -350,6 +353,17 @@ impl LoopContractPass {
             }
         }
         moving_vars
+    }
+
+    /// The locals of the code that evaluates a loop contract expression as a clause (see
+    /// `bracket_clause` in `kani_macros`). Their initialization must not be moved to the loop
+    /// head: it is computed in the clause evaluation.
+    fn get_clause_bracket_locals(body: &MutableBody) -> HashSet<usize> {
+        body.var_debug_info()
+            .iter()
+            .filter(|info| info.name.starts_with("__kani_clause_"))
+            .filter_map(|info| info.local())
+            .collect()
     }
 
     // Return the same Terminator with new destination
@@ -805,9 +819,12 @@ impl LoopContractPass {
         let mut found_local_list: Vec<usize> = Vec::new();
         let modifies_bindings = self.get_loop_modifies_bindings(body);
         let decreases_bindings = self.get_loop_decreases_bindings(body);
+        let clause_locals = Self::get_clause_bracket_locals(body);
         let mut localvars = self.get_user_defined_variables(body);
         localvars.retain(|local| {
-            !modifies_bindings.contains(local) && !decreases_bindings.contains(local)
+            !modifies_bindings.contains(local)
+                && !decreases_bindings.contains(local)
+                && !clause_locals.contains(local)
         });
         let mut blocks_stmts: Vec<(usize, Vec<Statement>)> = Vec::new();
         for (block_idx, block) in body.blocks().iter().enumerate() {

@@ -21,6 +21,8 @@ jobs:
   regression:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Run every OS to the end: one OS failing against CBMC develop says nothing about the others.
+      fail-fast: false
       matrix:
         os: [macos-15-intel, ubuntu-22.04, ubuntu-24.04]
     steps:

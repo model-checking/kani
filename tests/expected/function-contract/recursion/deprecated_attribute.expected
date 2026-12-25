@@ -1,0 +1,13 @@
+warning: the `kani::recursion` attribute is deprecated and has no effect: Kani now detects recursion when it checks a function contract\
+deprecated_attribute.rs:9:1\
+|\
+9 | #[kani::recursion]
+
+warning: the `kani::recursion` attribute is deprecated and has no effect: Kani now detects recursion when it checks a function contract\
+deprecated_attribute.rs:24:5\
+|\
+24 |     #[kani::recursion]
+
+= help: remove the attribute; see https://model-checking.github.io/kani/reference/experimental/contracts.html#recursive-functions
+
+Complete - 2 successfully verified harnesses, 0 failures, 2 total.

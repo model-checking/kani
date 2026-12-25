@@ -1,0 +1,9 @@
+Checking harness reaches...
+VERIFICATION:- SUCCESSFUL
+
+Vacuous harness: no execution reaches the contract check of the function under verification. A call made while Kani evaluates a contract clause does not check the contract.\
+\
+VERIFICATION:- FAILED
+
+Verification failed for - never_reaches
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

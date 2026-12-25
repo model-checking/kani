@@ -23,7 +23,7 @@ use crate::analysis::OverallStats;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::CompilerError;
 use rustc_public::run_with_tcx;
-use rustc_session::config::OutputType;
+use rustc_session::output::OutputType;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

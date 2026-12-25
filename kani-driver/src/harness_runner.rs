@@ -15,9 +15,13 @@ use crate::call_cbmc::{VerificationResult, VerificationStatus};
 use crate::progress_indicator::ProgressIndicator;
 use crate::project::Project;
 use crate::session::{BUG_REPORT_URL, KaniSession};
+use crate::util::alter_extension;
 
 use std::env::current_dir;
 use std::path::PathBuf;
+
+pub(crate) const NO_HARNESSES_FOUND: &str =
+    "No proof harnesses (functions with #[kani::proof]) were found to verify.";
 
 /// A HarnessRunner is responsible for checking all proof harnesses. The data in this structure represents
 /// "background information" that the controlling driver (e.g. cargo-kani or kani) computed.
@@ -187,6 +191,32 @@ impl<'pr> HarnessRunner<'_, 'pr> {
 
         Ok(results)
     }
+
+    /// For `--only-instrument`: write each harness's goto binary, instrumented as
+    /// [`Self::check_all_harnesses`] would before calling CBMC, to `<binary>.instrumented.out`.
+    /// Returns each harness with its file, in the order verification would report them.
+    pub(crate) fn instrument_all_harnesses<'h>(
+        &self,
+        harnesses: &[&'h HarnessMetadata],
+    ) -> Result<Vec<(&'h HarnessMetadata, PathBuf)>> {
+        let sorted_harnesses = crate::metadata::sort_harnesses_by_loc(harnesses);
+        let pool = self.sess.args.jobs().build_thread_pool()?;
+        let (instrumented, _) = pool.install(|| {
+            run_until_abort(&sorted_harnesses, |harness| {
+                let goto_file =
+                    self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
+                let output = alter_extension(goto_file, "instrumented.out");
+                // A partly instrumented binary must not pass for a finished one.
+                self.sess.instrument_model(goto_file, &output, self.project, harness).inspect_err(
+                    |_| {
+                        let _ = std::fs::remove_file(&output);
+                    },
+                )?;
+                Ok(Completed { payload: (*harness, output), aborts: false })
+            })
+        })?;
+        Ok(instrumented)
+    }
 }
 
 impl KaniSession {
@@ -352,9 +382,7 @@ impl KaniSession {
                 // TODO: This could use a better message, possibly with links to Kani documentation.
                 // New users may encounter this and could use a pointer to how to write proof harnesses.
                 {
-                    println!(
-                        "No proof harnesses (functions with #[kani::proof]) were found to verify."
-                    )
+                    println!("{NO_HARNESSES_FOUND}")
                 }
                 // `determine_targets` fails a zero-match filter before codegen, so this arm
                 // only guards paths that skip harness filtering.

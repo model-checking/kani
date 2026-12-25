@@ -305,7 +305,9 @@ fn remap_block(bb: &mut BasicBlock, local_map: &[Local], block_offset: usize) ->
                     Rvalue::ThreadLocalRef(_) => return false,
                 }
             }
-            StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            StatementKind::StorageLive(l)
+            | StatementKind::StorageDead(l)
+            | StatementKind::StorageAlloc(l) => {
                 *l = local_map[*l];
             }
             StatementKind::SetDiscriminant { place, .. }
@@ -1134,7 +1136,7 @@ impl UnboundedModels {
     }
 
     /// The model instance generating `ty` unbounded, if `ty` qualifies.
-    fn instance_for(&self, tcx: TyCtxt, ty: Ty) -> Option<Instance> {
+    pub fn instance_for(&self, tcx: TyCtxt, ty: Ty) -> Option<Instance> {
         let (def, elem) = match ty.kind() {
             TyKind::RigidTy(RigidTy::Ref(_, inner, mutability)) => match inner.kind() {
                 TyKind::RigidTy(RigidTy::Slice(elem))
@@ -1156,12 +1158,20 @@ impl UnboundedModels {
         };
         let instance =
             Instance::resolve(def, &GenericArgs(vec![GenericArgKind::Type(elem)])).ok()?;
-        // Only use the model if its return type matches `ty` exactly (mirrors
-        // `smart_pointer_model_instance`): guards against generating an ill-typed value if the
-        // model's signature ever skews from the argument type (e.g. a `Vec<T, A>` with a
-        // non-`Global` allocator that slipped past `vec_elem_ty`).
+        // Guard against generating an ill-typed value if the model's signature ever skews from
+        // the argument type (e.g. a `Vec<T, A>` with a non-`Global` allocator that slipped past
+        // `vec_elem_ty`). For slice references, the models return `&'static [T]` / `&'static mut [T]`,
+        // whereas `ty` in MIR has erased regions, so compare pointee type and mutability rather
+        // than exact regions.
         let ret_ty = instance.ty().kind().fn_sig()?.skip_binder().output();
-        (ret_ty == ty).then_some(instance)
+        let matches = match (ret_ty.kind(), ty.kind()) {
+            (
+                TyKind::RigidTy(RigidTy::Ref(_, ret_inner, ret_mut)),
+                TyKind::RigidTy(RigidTy::Ref(_, ty_inner, ty_mut)),
+            ) => ret_inner == ty_inner && ret_mut == ty_mut,
+            _ => ret_ty == ty,
+        };
+        matches.then_some(instance)
     }
 }
 
@@ -2294,9 +2304,8 @@ pub struct AutomaticHarnessPass {
     /// The `check_*_fmt` model for each formatting trait, c.f. `FmtTrait::model`.
     check_fmt_models: FxHashMap<FmtTrait, FnDef>,
     init_contracts_hook: Instance,
-    reset_clause_depth: Instance,
     kani_autoharness_intrinsic: FnDef,
-    /// The FnDef of KaniHook::Cover, c.f. `cover_function_reached`.
+    /// The `FnDef` of `KaniHook::InternalCover`, c.f. `cover_function_reached`.
     kani_cover: FnDef,
     /// Whether --check-invariants is enabled: check values returned by verified functions
     /// against the type's mined invariant conjuncts.
@@ -2314,17 +2323,12 @@ impl AutomaticHarnessPass {
         let init_contracts_hook = *kani_fns.get(&KaniHook::InitContracts.into()).unwrap();
         let init_contracts_hook =
             Instance::resolve(init_contracts_hook, &GenericArgs(vec![])).unwrap();
-        let reset_clause_depth =
-            *kani_fns.get(&KaniModel::ResetContractClauseDepth.into()).unwrap();
-        let reset_clause_depth =
-            Instance::resolve(reset_clause_depth, &GenericArgs(vec![])).unwrap();
-        let kani_cover = *kani_fns.get(&KaniHook::Cover.into()).unwrap();
+        let kani_cover = *kani_fns.get(&KaniHook::InternalCover.into()).unwrap();
         let check_invariants = query_db.args().autoharness_check_invariants;
         Self {
             models: AnyModels::new(query_db),
             check_fmt_models,
             init_contracts_hook,
-            reset_clause_depth,
             kani_autoharness_intrinsic,
             kani_cover,
             check_invariants,
@@ -2354,7 +2358,8 @@ impl AutomaticHarnessPass {
             user_ty: None,
             const_: MirConst::from_bool(true),
         });
-        // kani-driver recognizes this cover by the start of its description.
+        // kani-driver recognizes this cover by the start of its description, and by the
+        // location without a file of an internal cover (see `KaniHook::InternalCover`).
         let msg =
             format!("{}`{}`", kani_metadata::AUTOHARNESS_VACUITY_COVER_PREFIX, function.name());
         let msg_op = body.new_str_operand(&msg, span);
@@ -2446,31 +2451,10 @@ impl TransformPass for AutomaticHarnessPass {
         }
 
         // Contract harnesses need a free(NULL) statement, c.f. kani_core::init_contracts().
-        //
-        // Order matters: `reset_contract_clause_depth` must execute BEFORE
-        // `init_contracts` (which triggers the first contract dispatch that
-        // reads the counter). Because `insert_call(..., Before, ...)`
-        // splits the block so that the newly-inserted call runs FIRST (and
-        // then advances `source` past it), we insert `reset` first (so it
-        // becomes the current first call) and `init_contracts` second (so
-        // it runs after `reset`). The manual `proof_for_contract` path in
-        // `library/kani_macros/src/sysroot/contracts/mod.rs` produces the
-        // same final order (two `stmts.insert(0, ...)` calls with reset
-        // inserted last so it ends up first).
+        // As in the manual `proof_for_contract` path, the contract state of `kani_core` is not
+        // reset here: it is zero-initialized once, before the harness runs.
         let attrs = KaniAttributes::for_def_id(tcx, def.def_id());
         if attrs.has_contract() {
-            let reset_ret = harness_body.new_local(
-                Ty::new_tuple(&[]),
-                source.span(harness_body.blocks()),
-                Mutability::Not,
-            );
-            harness_body.insert_call(
-                &self.reset_clause_depth,
-                &mut source,
-                InsertPosition::Before,
-                vec![],
-                Place::from(reset_ret),
-            );
             let ret_local = harness_body.new_local(
                 Ty::from_rigid_kind(RigidTy::Tuple(vec![])),
                 source.span(harness_body.blocks()),

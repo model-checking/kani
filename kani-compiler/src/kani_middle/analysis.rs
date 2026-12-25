@@ -133,7 +133,8 @@ impl From<&Statement> for Key {
             | StatementKind::Nop
             | StatementKind::PlaceMention(_)
             | StatementKind::StorageLive(_)
-            | StatementKind::StorageDead(_) => Key("Ignored"),
+            | StatementKind::StorageDead(_)
+            | StatementKind::StorageAlloc(_) => Key("Ignored"),
         }
     }
 }
