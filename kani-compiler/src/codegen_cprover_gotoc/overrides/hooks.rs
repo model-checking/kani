@@ -1226,6 +1226,46 @@ impl GotocHook for RustAlloc {
     }
 }
 
+/// Report spawning a thread as unsupported, at the call of the function that every spawn in `std`
+/// goes through (`thread::spawn`, `thread::Builder::spawn`, `thread::Scope::spawn`, ...).
+///
+/// Kani does not model threads. Spawning one runs `std`'s own implementation, which reaches
+/// unsupported foreign functions such as `pthread_create`, so verification could only fail. But
+/// before that, CBMC has to explore spawn hooks, thread-local destructors and drops through trait
+/// objects for every function they could call, which did not terminate in minutes even for
+/// `thread::spawn(|| {}).join()` (https://github.com/model-checking/kani/issues/2684). Failing
+/// at the call reports the actual limitation, and stops the path before all of that.
+struct ThreadSpawn;
+
+impl GotocHook for ThreadSpawn {
+    fn hook_applies(
+        &self,
+        _tcx: TyCtxt,
+        instance: Instance,
+        _instance_name: &str,
+        _kani_tool_attr: Option<&String>,
+    ) -> bool {
+        instance.def.name() == "std::thread::lifecycle::spawn_unchecked"
+    }
+
+    fn handle(
+        &self,
+        gcx: &mut GotocCtx,
+        _instance: Instance,
+        _fargs: Vec<Expr>,
+        _assign_to: &Place,
+        _target: Option<BasicBlockIdx>,
+        span: Span,
+    ) -> Stmt {
+        let loc = gcx.codegen_span_stable(span);
+        gcx.codegen_unimplemented_stmt(
+            "Spawning a thread",
+            loc,
+            "https://github.com/model-checking/kani/issues/new/choose",
+        )
+    }
+}
+
 /// This hook intercepts calls to `memcmp` and skips CBMC's pointer checks if the number of bytes to be compared is zero.
 /// See issue <https://github.com/model-checking/kani/issues/1489>
 ///
@@ -2304,6 +2344,7 @@ pub fn fn_hooks(kani_functions: &HashMap<KaniFunction, FnDef>) -> GotocHooks {
             Rc::new(RustAlloc),
             Rc::new(MemCmp),
             Rc::new(LoopInvariantRegister),
+            Rc::new(ThreadSpawn),
         ],
     }
 }

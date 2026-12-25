@@ -141,6 +141,8 @@ verification of concurrent programs continues to be an open research problem
 where most tools that analyze concurrent code lack support for other features.
 Because of this, Kani emits a warning whenever it encounters concurrent code and
 compiles as if it was sequential code.
+Spawning a thread, e.g., with `std::thread::spawn`, is reported as an
+unsupported construct: verification fails if a spawn is reachable.
 
 ### Standard library functions
 
