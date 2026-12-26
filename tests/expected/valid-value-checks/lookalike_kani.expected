@@ -1,0 +1,17 @@
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in mem_init::to_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in proofs_kani::mem_init::to_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `valid_value::Flag`\
+in std::ptr::read::<valid_value::Flag>
+
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in helpers::to_bool
+
+Verification failed for - crate_mem_init_invalid_bool
+Verification failed for - module_mem_init_invalid_bool
+Verification failed for - std_read_of_module_type
+Verification failed for - helpers_invalid_bool
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.
