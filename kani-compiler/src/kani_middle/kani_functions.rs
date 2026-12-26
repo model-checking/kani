@@ -131,6 +131,8 @@ pub enum KaniModel {
     CheckDebugFmt,
     #[strum(serialize = "CheckDisplayFmtModel")]
     CheckDisplayFmt,
+    #[strum(serialize = "CheckLayoutModel")]
+    CheckLayout,
     #[strum(serialize = "CheckLowerExpFmtModel")]
     CheckLowerExpFmt,
     #[strum(serialize = "CheckLowerHexFmtModel")]

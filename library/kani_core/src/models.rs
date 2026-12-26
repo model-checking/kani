@@ -185,6 +185,17 @@ macro_rules! generate_models {
                 offset as usize
             }
 
+            /// The safety precondition of `Layout::from_size_align_unchecked` and
+            /// `Layout::from_size_alignment_unchecked`. `RustcIntrinsicsPass` adds a call to this
+            /// function to both, since Kani turns off the standard library's own check.
+            #[kanitool::fn_marker = "CheckLayoutModel"]
+            pub fn check_layout(size: usize, align: usize) {
+                kani::safety_check(
+                    align.is_power_of_two() && size <= (isize::MAX as usize + 1) - align,
+                    "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment",
+                );
+            }
+
             /// An offset model that checks UB.
             #[kanitool::fn_marker = "OffsetModel"]
             pub fn offset<T, P: Ptr<T>, O: ToISize>(ptr: P, offset: O) -> P {

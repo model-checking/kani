@@ -19,8 +19,8 @@ use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::ty::TyCtxt;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{
-    BasicBlockIdx, BinOp, Body, ConstOperand, LocalDecl, Operand, Rvalue, StatementKind,
-    Terminator, TerminatorKind,
+    BasicBlockIdx, BinOp, Body, CastKind, ConstOperand, LocalDecl, Mutability, Operand, Place,
+    Rvalue, StatementKind, Terminator, TerminatorKind,
 };
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
@@ -61,6 +61,7 @@ impl TransformPass for RustcIntrinsicsPass {
         debug!(function=?instance.name(), "transform");
 
         let mut new_body = MutableBody::from(body);
+        let checks_layout = self.check_new_layout(tcx, &mut new_body, instance);
         let mut visitor = ReplaceIntrinsicCallVisitor {
             models: &self.models,
             stubs: &self.stubs,
@@ -71,7 +72,7 @@ impl TransformPass for RustcIntrinsicsPass {
         };
         visitor.visit_body(&mut new_body);
         let changed = self.replace_lowered_intrinsics(tcx, &mut new_body);
-        (visitor.changed || changed, new_body.into())
+        (visitor.changed || changed || checks_layout, new_body.into())
     }
 }
 
@@ -114,6 +115,20 @@ fn fmt_derive_helper_model(tcx: &TyCtxt, def_id: rustc_public::DefId) -> Option<
     }
 }
 
+/// Whether `def_id` is `Layout::from_size_align_unchecked` or
+/// `Layout::from_size_alignment_unchecked`.
+fn creates_unchecked_layout(tcx: TyCtxt, def_id: rustc_public::DefId) -> bool {
+    let def_id = rustc_internal::internal(tcx, def_id);
+    let Some(impl_id) = tcx.impl_of_assoc(def_id) else { return false };
+    let self_ty = tcx.type_of(impl_id).instantiate_identity().skip_normalization();
+    let rustc_middle::ty::Adt(adt, _) = self_ty.kind() else { return false };
+    tcx.is_lang_item(adt.did(), LangItem::AllocLayout)
+        && matches!(
+            tcx.item_name(def_id).as_str(),
+            "from_size_align_unchecked" | "from_size_alignment_unchecked"
+        )
+}
+
 impl RustcIntrinsicsPass {
     pub fn new(queries: &QueryDb, tcx: TyCtxt, stubs: &Stubs) -> Self {
         let models = queries
@@ -130,6 +145,42 @@ impl RustcIntrinsicsPass {
         let lower_assert_failures = args.backend == BackendOption::CProver
             && !stubs.keys().any(|def| core_assert_failure_message(tcx, def.0).is_some());
         RustcIntrinsicsPass { models, stubs, lower_assert_failures }
+    }
+
+    /// Check the arguments of the functions that create a `Layout` without checking them. An invalid
+    /// layout is undefined behavior even if it never reaches an allocator.
+    ///
+    /// The check is lost when rustc inlines the constructor into its caller, for example with
+    /// `opt-level = 3`. See <https://github.com/model-checking/kani/issues/5453>.
+    fn check_new_layout(&self, tcx: TyCtxt, body: &mut MutableBody, instance: Instance) -> bool {
+        let TyKind::RigidTy(RigidTy::FnDef(def, _)) = instance.ty().kind() else { return false };
+        // With a stub, this is the body of the stub's replacement.
+        let body_of = self.stubs.get(&def).copied().unwrap_or(def);
+        if !creates_unchecked_layout(tcx, body_of.0) {
+            return false;
+        }
+        let mut source = if body.blocks()[0].statements.is_empty() {
+            SourceInstruction::Terminator { bb: 0 }
+        } else {
+            SourceInstruction::Statement { idx: 0, bb: 0 }
+        };
+        let span = source.span(body.blocks());
+        // The arguments are the size and the alignment, which is a `usize` or an `Alignment`.
+        let align = body.insert_assignment(
+            Rvalue::Cast(CastKind::Transmute, Operand::Copy(Place::from(2)), Ty::usize_ty()),
+            &mut source,
+            InsertPosition::Before,
+        );
+        let model = Instance::resolve(self.models[&KaniModel::CheckLayout], &GenericArgs(vec![]));
+        let unit = body.new_local(Ty::new_tuple(&[]), span, Mutability::Not);
+        body.insert_call(
+            &model.unwrap(),
+            &mut source,
+            InsertPosition::Before,
+            vec![Operand::Copy(Place::from(1)), Operand::Copy(Place::from(align))],
+            Place::from(unit),
+        );
+        true
     }
 
     /// This function checks if we need to replace intrinsics that have been lowered.
