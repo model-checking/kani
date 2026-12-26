@@ -133,7 +133,7 @@ macro_rules! generate_iter {
         }
 
         impl<'a, T> KaniMutIter<'a, T> {
-            pub fn new(ptr: *mut T, len: usize) -> Self {
+            fn new(ptr: *mut T, len: usize) -> Self {
                 KaniMutIter { ptr, len, _marker: PhantomData }
             }
         }
