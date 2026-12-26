@@ -25,3 +25,15 @@ fn check_increment_and_reset() {
     let mut y = kani::any();
     increment_and_reset(&mut x, &mut y);
 }
+
+#[kani::proof]
+#[kani::unwind(3)]
+fn check_loop() {
+    let n: u8 = kani::any();
+    kani::assume(n <= 2);
+    let mut i = 0;
+    while i < n {
+        i += 1;
+    }
+    assert!(i == n);
+}
