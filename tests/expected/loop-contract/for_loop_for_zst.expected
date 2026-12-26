@@ -1,0 +1,8 @@
+Checking harness zst_count...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness zst_body_is_reached...
+Failed Checks: "reached the loop body"
+VERIFICATION:- FAILED
+
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.
