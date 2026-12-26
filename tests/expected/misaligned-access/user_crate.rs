@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Accesses through misaligned raw pointers in the crate under verification. rustc checks most of
-//! these when the crate has debug assertions. Kani's own check, which runs in every crate, also
-//! covers elements of slices and drops. Miri reports each harness as undefined behavior.
+//! these when UB checks are on, as the debug assertions of this test turn them on. Kani's own
+//! check, which runs in every crate, also covers elements of slices and drops. Miri reports each
+//! harness as undefined behavior.
 
 use std::hint::black_box;
 use std::ptr::{self, addr_of};

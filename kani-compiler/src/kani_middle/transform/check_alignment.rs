@@ -10,17 +10,16 @@
 //! was performed on a pointer that was not aligned for its type"). CBMC checks that such an access
 //! is in bounds of a live object, but not its alignment.
 //!
-//! rustc checks the alignment of these accesses only in crates built with debug assertions (its
-//! `CheckAlignment` pass), so they were unchecked in the standard library, where `ptr::read` and
-//! `ptr::write` are a plain read and write of `*src` and `*dst`, and in crates built without debug
-//! assertions, which `--prove-safety-only` also turns off. This pass checks them in every function
-//! that Kani verifies.
+//! rustc checks the alignment of these accesses only when UB checks are on (its `CheckAlignment`
+//! pass; `-Z ub-checks`, which debug assertions turn on), so they were unchecked in the standard
+//! library, where `ptr::read` and `ptr::write` are a plain read and write of `*src` and `*dst`, and
+//! in crates built without UB checks, such as a crate built without debug assertions or any crate
+//! under `--prove-safety-only`. This pass checks them in every function that Kani verifies.
 //!
 //! rustc's pass stays on. It runs before rustc's MIR optimizations, which delete a read whose value
-//! is unused and a read or write of a zero-sized value, while this pass sees the MIR after them. In
-//! a crate built with debug assertions, rustc's check still covers those accesses, and an access
-//! that both passes see gets both checks. Without debug assertions, the deleted accesses are not
-//! checked.
+//! is unused and a read or write of a zero-sized value, while this pass sees the MIR after them.
+//! With UB checks on, rustc's check still covers those accesses, and an access that both passes see
+//! gets both checks. Without UB checks, the deleted accesses are not checked.
 //!
 //! It checks what rustc's pass checks, with rustc's rule and message, and also:
 //! - the instructions that rustc's pass does not visit: terminators (call arguments and

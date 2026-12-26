@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // kani-flags: -Z unstable-options --prove-safety-only
 
-//! `--prove-safety-only` builds the crate without debug assertions, which turns off rustc's
-//! alignment check. Kani's own check stays. Miri reports both harnesses as undefined behavior.
+//! `--prove-safety-only` builds the crate without debug assertions, which turns off UB checks and
+//! with them rustc's alignment check. Kani's own check stays. Miri reports both harnesses as
+//! undefined behavior.
 
 use std::hint::black_box;
 

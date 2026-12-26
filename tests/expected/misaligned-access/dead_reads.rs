@@ -3,8 +3,9 @@
 
 //! Reads through misaligned raw pointers whose value is never used, or whose type is zero-sized.
 //! rustc's MIR optimizations delete such reads before Kani's own alignment check sees the MIR, but
-//! rustc's check, which runs before the optimizations, keeps their checks in a crate built with
-//! debug assertions. Miri reports each harness without `ok` in its name as undefined behavior.
+//! rustc's check, which runs before the optimizations, keeps their checks when UB checks are on, as
+//! the debug assertions of this test turn them on. Miri reports each harness without `ok` in its
+//! name as undefined behavior.
 
 #![allow(unused, path_statements, unused_must_use)]
 

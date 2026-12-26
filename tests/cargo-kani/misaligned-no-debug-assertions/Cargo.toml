@@ -7,7 +7,7 @@ edition = "2021"
 
 [dependencies]
 
-# Without debug assertions rustc does not check the alignment of raw-pointer accesses: Kani's
-# own check must still catch them.
+# Without debug assertions UB checks are off, and rustc does not check the alignment of
+# raw-pointer accesses: Kani's own check must still catch them.
 [profile.dev]
 debug-assertions = false
