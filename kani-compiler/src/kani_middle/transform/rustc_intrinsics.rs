@@ -149,10 +149,14 @@ impl RustcIntrinsicsPass {
 
     /// Check the arguments of the functions that create a `Layout` without checking them. An invalid
     /// layout is undefined behavior even if it never reaches an allocator.
+    ///
+    /// The check is lost when rustc inlines the constructor into its caller, for example with
+    /// `opt-level = 3`. See <https://github.com/model-checking/kani/issues/5453>.
     fn check_new_layout(&self, tcx: TyCtxt, body: &mut MutableBody, instance: Instance) -> bool {
         let TyKind::RigidTy(RigidTy::FnDef(def, _)) = instance.ty().kind() else { return false };
-        // The body of a user stub does not have to create a layout.
-        if !creates_unchecked_layout(tcx, def.0) || self.stubs.contains_key(&def) {
+        // With a stub, this is the body of the stub's replacement.
+        let body_of = self.stubs.get(&def).copied().unwrap_or(def);
+        if !creates_unchecked_layout(tcx, body_of.0) {
             return false;
         }
         let mut source = if body.blocks()[0].statements.is_empty() {
