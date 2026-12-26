@@ -6,17 +6,23 @@
 //! while maintaining the semantics of the loop.
 use crate::{KaniIntoIter, KaniIter, KaniPtrIter};
 
-/// Iterates over the items of a `Vec` and owns it, so that the items stay allocated until the end of
-/// the loop.
+/// Moves the items out of a `Vec`, so that each item is dropped when the loop body is done with it.
+/// The buffer of the vector stays allocated until the end of the loop.
+///
+/// Two differences from Rust remain:
+/// - Items that are left after a `break` are leaked instead of dropped.
+/// - `first` returns a clone, which is dropped too, because the loop calls `nth(0)` after it.
 pub struct KaniVecIter<T> {
     iter: KaniPtrIter<T>,
-    _vec: Vec<T>,
+    /// Has length 0, so that dropping it frees the buffer but doesn't drop the items again.
+    _buffer: Vec<T>,
 }
 
 impl<T: Clone> KaniIter for KaniVecIter<T> {
     type Item = T;
+    /// Call this at most once for each index, since it moves the item.
     fn nth(&self, i: usize) -> Self::Item {
-        self.iter.nth(i)
+        unsafe { self.iter.ptr.wrapping_add(i).read() }
     }
     fn first(&self) -> Self::Item {
         self.iter.first()
@@ -28,7 +34,9 @@ impl<T: Clone> KaniIter for KaniVecIter<T> {
 
 impl<T: Clone> KaniIntoIter for Vec<T> {
     type Iter = KaniVecIter<T>;
-    fn kani_into_iter(self) -> Self::Iter {
-        KaniVecIter { iter: KaniPtrIter::new(self.as_ptr(), self.len()), _vec: self }
+    fn kani_into_iter(mut self) -> Self::Iter {
+        let iter = KaniPtrIter::new(self.as_ptr(), self.len());
+        unsafe { self.set_len(0) };
+        KaniVecIter { iter, _buffer: self }
     }
 }
