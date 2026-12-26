@@ -4,6 +4,7 @@
 //! Module containing data structures used in identifying places that need instrumentation and the
 //! character of instrumentation needed.
 
+use crate::kani_middle::rvalue_ty;
 use crate::kani_middle::transform::body::{
     InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -181,7 +182,7 @@ impl MemoryInitOp {
                     Operand::Constant(_) | Operand::RuntimeChecks(_) => unreachable!(),
                 };
                 let rvalue = Rvalue::AddressOf(RawPtrKind::Const, place.clone());
-                rvalue.ty(body.locals()).unwrap()
+                rvalue_ty(&rvalue, body.locals())
             }
             MemoryInitOp::Unsupported { .. } | MemoryInitOp::TriviallyUnsafe { .. } => {
                 unreachable!("operands do not exist for this operation")
@@ -205,7 +206,7 @@ impl MemoryInitOp {
                 // It does not matter which operand to return for layout generation, since both of
                 // them have the same pointee type.
                 let address_of = Rvalue::AddressOf(RawPtrKind::Const, lvalue.clone());
-                address_of.ty(body.locals()).unwrap()
+                rvalue_ty(&address_of, body.locals())
             }
         }
     }
@@ -403,7 +404,7 @@ fn mk_ref(
             Operand::Constant(_) | Operand::RuntimeChecks(_) => unreachable!(),
         };
         let rvalue = Rvalue::AddressOf(RawPtrKind::Const, place.clone());
-        let ret_ty = rvalue.ty(body.locals()).unwrap();
+        let ret_ty = rvalue_ty(&rvalue, body.locals());
         let result = body.new_local(ret_ty, span, Mutability::Not);
         let stmt = Statement {
             kind: StatementKind::Assign(Place::from(result), rvalue),
