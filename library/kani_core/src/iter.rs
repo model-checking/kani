@@ -125,6 +125,36 @@ macro_rules! generate_iter {
             }
         }
 
+        /// Yields the elements of a `&mut [T]` by reference, so that the loop body writes the slice.
+        pub struct KaniMutIter<'a, T> {
+            ptr: *mut T,
+            len: usize,
+            _marker: PhantomData<&'a mut T>,
+        }
+
+        impl<'a, T> KaniMutIter<'a, T> {
+            fn new(ptr: *mut T, len: usize) -> Self {
+                KaniMutIter { ptr, len, _marker: PhantomData }
+            }
+        }
+
+        impl<'a, T> KaniIter for KaniMutIter<'a, T> {
+            type Item = &'a mut T;
+            fn nth(&self, i: usize) -> Self::Item {
+                unsafe { &mut *self.ptr.wrapping_add(i) }
+            }
+            fn first(&self) -> Self::Item {
+                unsafe { &mut *self.ptr }
+            }
+            fn assumption(&self) -> bool {
+                //SAFETY: this call is safe as Rust compiler will complain if we write a for-loop for uninitialized object
+                unsafe { mem::is_allocated(self.ptr as *const (), self.len) }
+            }
+            fn len(&self) -> usize {
+                self.len
+            }
+        }
+
         macro_rules! generate_impl_range {
             ($t:ty) => {
                 impl KaniIter for Range<$t> {
@@ -407,10 +437,10 @@ macro_rules! generate_iter {
             }
         }
 
-        impl<'a, T: Copy> KaniIntoIter for &'a mut [T] {
-            type Iter = KaniPtrIter<T>;
+        impl<'a, T> KaniIntoIter for &'a mut [T] {
+            type Iter = KaniMutIter<'a, T>;
             fn kani_into_iter(self) -> Self::Iter {
-                KaniPtrIter::new(self.as_ptr(), self.len())
+                KaniMutIter::new(self.as_mut_ptr(), self.len())
             }
         }
 
