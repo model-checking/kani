@@ -393,7 +393,11 @@ fn data_bytes_for_ty(
                 RigidTy::Pat(base_ty, ..) => {
                     // This is similar to a structure with one field and with niche defined.
                     let mut pat_data_bytes = vec![];
-                    pat_data_bytes.append(&mut data_bytes_for_ty(machine_info, *base_ty, 0)?);
+                    pat_data_bytes.append(&mut data_bytes_for_ty(
+                        machine_info,
+                        *base_ty,
+                        current_offset,
+                    )?);
                     Ok(pat_data_bytes)
                 }
                 RigidTy::Tuple(tys) => {
