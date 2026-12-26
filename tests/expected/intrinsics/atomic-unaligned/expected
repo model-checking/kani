@@ -1,0 +1,21 @@
+Status: FAILURE\
+Description: "atomic access through a pointer that is not aligned to the size of the value"\
+in function atomic_load_unaligned
+
+Status: FAILURE\
+Description: "atomic access through a pointer that is not aligned to the size of the value"\
+in function atomic_store_unaligned
+
+Status: FAILURE\
+Description: "atomic access through a pointer that is not aligned to the size of the value"\
+in function atomic_xchg_unaligned
+
+Status: FAILURE\
+Description: "atomic access through a pointer that is not aligned to the size of the value"\
+in function atomic_xadd_unaligned
+
+Status: FAILURE\
+Description: "atomic access through a pointer that is not aligned to the size of the value"\
+in function atomic_cxchg_unaligned
+
+Complete - 1 successfully verified harnesses, 5 failures, 6 total.
