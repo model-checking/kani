@@ -25,27 +25,39 @@ patch_entries() {
   awk '/^\[/ { in_patch = ($0 == "[patch.crates-io]") } in_patch && /^[A-Za-z0-9_-]+ *=/' "$1"
 }
 
+# The value of the key `$1` (e.g. `git` or `rev`) in the inline table `$2`, whatever the spacing.
+git_value() {
+  echo "$2" | sed -nE "s/.*(^|[{,[:space:]])$1[[:space:]]*=[[:space:]]*\"([^\"]+)\".*/\\2/p"
+}
+
 # Cargo only applies the `[patch]` section of the root workspace, so inside Kani's workspace a crate
 # that Charon patches comes from crates.io unless Kani's `Cargo.toml` repeats the patch. Print each
 # of Charon's patches that Kani lacks or has with another git URL or revision than the one Charon's
 # `Cargo.lock` pins, with the entry to use.
 check_charon_patches() {
-  local name entry url rev expected kani_entry
-  patch_entries charon/charon/Cargo.toml | while read -r name entry; do
+  local line name entry url rev expected kani_entry kani_url kani_rev
+  patch_entries charon/charon/Cargo.toml | while IFS= read -r line; do
+    # Split at the first `=`: the name may be followed by spaces or directly by `=`.
+    name=${line%%=*}
+    name=${name//[[:space:]]/}
+    entry=${line#*=}
     # Patches of crates that Kani does not build (e.g. for Charon's optional features) don't matter.
     grep -qxF "name = \"$name\"" Cargo.lock || continue
-    url=$(echo "$entry" | sed -nE 's/.*git *= *"([^"]+)".*/\1/p')
+    url=$(git_value git "$entry")
     # The commit in the crate's `source = "git+<url>[?<ref>]#<commit>"` in Charon's lock file.
     rev=$(awk -v name="name = \"$name\"" '$0 == "[[package]]" { found = 0 } $0 == name { found = 1 }
       found && /^source = "git\+/ { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' \
       charon/charon/Cargo.lock)
     expected="$name = { git = \"$url\", rev = \"$rev\" }"
-    kani_entry=$(patch_entries Cargo.toml | grep "^$name *=" || true)
+    kani_entry=$(patch_entries Cargo.toml | grep -E "^$name *=" || true)
+    # Compare the values, not the formatting of the entry.
+    kani_url=$(git_value git "$kani_entry")
+    kani_rev=$(git_value rev "$kani_entry")
     if [ -z "$url" ] || [ -z "$rev" ]; then
       echo "- \`$name\`: not a git patch that \`charon/charon/Cargo.lock\` pins; check it by hand"
     elif [ -z "$kani_entry" ]; then
       echo "- \`$name\` is missing: add \`$expected\`"
-    elif [[ $kani_entry != *"git = \"$url\""* || $kani_entry != *"rev = \"$rev\""* ]]; then
+    elif [ "$kani_url" != "$url" ] || [ "$kani_rev" != "$rev" ]; then
       echo "- \`$name\` is stale (\`$kani_entry\`): use \`$expected\`"
     fi
   done
