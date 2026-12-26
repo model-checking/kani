@@ -45,3 +45,11 @@ fn check_immutable() {
 fn check_thread_local_macro() {
     CONST_INIT.with(|flag| assert!(*flag));
 }
+
+/// The value is `false`, so the assertion has to fail. If the reads were vacuous, the harnesses above
+/// would still pass, but not this one.
+#[kani::proof]
+#[kani::should_panic]
+fn check_wrong_value_is_reported() {
+    assert!(unsafe { MUTABLE });
+}

@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use crate::kani_queries::QueryDb;
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_hir::{def::DefKind, def_id::DefId as InternalDefId, def_id::LOCAL_CRATE};
-use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::{TyCtxt, TypingEnv, tls};
 use rustc_public::mir::mono::{Instance, MonoItem};
-use rustc_public::mir::{Body, Mutability, TerminatorKind};
+use rustc_public::mir::{Body, LocalDecl, Mutability, Rvalue, TerminatorKind};
 use rustc_public::rustc_internal;
 use rustc_public::ty::{
     AdtDef, AdtKind, FnDef, GenericArgKind, GenericArgs, PolyFnSig, RigidTy, Span as SpanStable,
@@ -54,6 +54,20 @@ pub fn nonnull_pointee(ty: Ty) -> Option<Ty> {
         GenericArgKind::Type(ty) => Some(*ty),
         _ => None,
     })
+}
+
+/// The type of the value of `rvalue`, in a body with the local declarations `locals`.
+///
+/// Use this instead of [`Rvalue::ty`]. For a [`Rvalue::ThreadLocalRef`], that method returns the
+/// type of the static, but the value is a pointer to the static.
+pub fn rvalue_ty(rvalue: &Rvalue, locals: &[LocalDecl]) -> Ty {
+    if let Rvalue::ThreadLocalRef(item) = rvalue {
+        return tls::with(|tcx| {
+            let def_id = rustc_internal::internal(tcx, item.0);
+            rustc_internal::stable(tcx.static_ptr_ty(def_id, TypingEnv::fully_monomorphized()))
+        });
+    }
+    rvalue.ty(locals).unwrap()
 }
 
 /// Strip the local crate name from an absolute item path; see

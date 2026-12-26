@@ -9,8 +9,8 @@
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::cache::{CacheEntry, cache_entry};
 use crate::kani_middle::abi::LayoutOf;
+use crate::kani_middle::rvalue_ty;
 use cbmc::goto_program::Type;
-use rustc_middle::ty::TypingEnv;
 use rustc_middle::ty::layout::{LayoutOf as _, TyAndLayout};
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::{Local, Operand, Place, Rvalue};
@@ -81,13 +81,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     }
 
     pub fn rvalue_ty_stable(&self, rvalue: &Rvalue) -> Ty {
-        if let Rvalue::ThreadLocalRef(item) = rvalue {
-            // `Rvalue::ty` returns the type of the static itself, but the value is a pointer to it.
-            let def_id = rustc_internal::internal(self.tcx, item.0);
-            let ptr_ty = self.tcx.static_ptr_ty(def_id, TypingEnv::fully_monomorphized());
-            return rustc_internal::stable(ptr_ty);
-        }
-        rvalue.ty(self.current_fn().locals()).unwrap()
+        rvalue_ty(rvalue, self.current_fn().locals())
     }
 
     pub fn simd_size_and_type(&self, ty: Ty) -> (u64, Ty) {

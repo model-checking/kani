@@ -7,7 +7,7 @@
 //! unstructured low-level borrow calculus (ULLBC)
 
 use crate::kani_middle::resolve::resolve_item;
-use crate::kani_middle::stable_fn_def;
+use crate::kani_middle::{rvalue_ty, stable_fn_def};
 use charon_lib::ast::meta::{
     AttrInfo as CharonAttrInfo, Loc as CharonLoc, SpanData as CharonRawSpan,
 };
@@ -2087,7 +2087,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     (*operands).iter().map(|operand| self.translate_operand(operand)).collect();
                 // The type the aggregate builds, as `translate_ty` translates it: for ADTs and
                 // tuples this is the `TypeDeclRef` the aggregate names.
-                let agg_ty = self.translate_ty(rvalue.ty(&self.body_locals).unwrap());
+                let agg_ty = self.translate_ty(rvalue_ty(rvalue, &self.body_locals));
                 match agg_kind.clone() {
                     AggregateKind::Adt(adt_def, variant_id, _genarg, _user_anot, field_id) => {
                         let (c_variant_id, c_field_id) = match adt_def.kind() {
