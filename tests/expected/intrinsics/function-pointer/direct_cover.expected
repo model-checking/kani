@@ -1,0 +1,5 @@
+Checking harness direct_cover_does_not_regress...
+Status: SATISFIED\
+Description: "direct cover must be satisfied"
+
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
