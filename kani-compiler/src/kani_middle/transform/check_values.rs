@@ -17,6 +17,7 @@ use crate::args::ExtraChecks;
 use crate::kani_middle::abi::primitive_size;
 use crate::kani_middle::attributes::attrs_by_path;
 use crate::kani_middle::kani_functions::{KaniFunction, KaniIntrinsic, KaniModel};
+use crate::kani_middle::rvalue_ty;
 use crate::kani_middle::transform::body::{
     CheckType, InsertPosition, MutableBody, SourceInstruction, synthetic_source_info,
 };
@@ -857,7 +858,7 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                         &self.machine,
                         self.locals,
                         place,
-                        rvalue.ty(self.locals).unwrap(),
+                        rvalue_ty(rvalue, self.locals),
                     );
                     if !ranges.is_empty() {
                         self.push_target(SourceOp::BytesValidity {

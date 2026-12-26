@@ -16,6 +16,7 @@ use crate::kani_middle::metadata::{
 };
 use crate::kani_middle::reachability::filter_crate_items;
 use crate::kani_middle::stubbing::{check_compatibility, harness_stub_map};
+use crate::kani_middle::transform::UnboundedModels;
 use crate::kani_middle::{
     ArgSupport, SmartPointerModels, autoharness_supported_arg_ty, can_derive_arbitrary,
     fmt_impl_self_ty, implements_arbitrary,
@@ -116,19 +117,7 @@ impl CodegenUnits {
                     *kani_fns.get(&KaniModel::BoundedAny.into()).unwrap(),
                     SmartPointerModels::from_kani_functions(kani_fns),
                     crate::kani_middle::mined_invariants::AssertFns::from_kani_functions(kani_fns),
-                    // Require *all three* unbounded models: eligibility admits `&[T]`, `&mut [T]`
-                    // and `Vec<T>`, but generation resolves each model independently, so gating on
-                    // only one could report a `&mut [T]`/`Vec<T>` arg as unbounded-verified while
-                    // generation silently fell back to a bounded (or unsupported) path. They are
-                    // defined together (all present with `alloc`, all absent in `no_core`), so this
-                    // is all-or-nothing in practice; the conjunction just makes that explicit.
-                    [
-                        KaniModel::AnySliceRefUnbounded,
-                        KaniModel::AnySliceMutUnbounded,
-                        KaniModel::AnyVecUnbounded,
-                    ]
-                    .iter()
-                    .all(|m| kani_fns.contains_key(&(*m).into())),
+                    UnboundedModels::from_kani_functions(kani_fns),
                     &NondetFnModels {
                         fn0: kani_fns.get(&KaniModel::NondetFn0.into()).copied(),
                         fn1: kani_fns.get(&KaniModel::NondetFn1.into()).copied(),
@@ -1212,7 +1201,7 @@ fn automatic_harness_partition(
     kani_bounded_any_def: FnDef,
     smart_pointer_models: SmartPointerModels,
     assert_fns: crate::kani_middle::mined_invariants::AssertFns,
-    unbounded_slice_available: bool,
+    unbounded_models: UnboundedModels,
     nondet_fns: &NondetFnModels,
 ) -> (Vec<(Instance, AutoHarnessCaveats)>, BTreeMap<String, AutoHarnessSkipReason>) {
     let crate_fn_defs = rustc_public::local_crate().fn_defs().into_iter().collect::<FxHashSet<_>>();
@@ -1311,22 +1300,11 @@ fn automatic_harness_partition(
             // Unbounded generation: slices (&[T], &mut [T]) and Vec<T> of primitive
             // integer/float elements are generated as fresh allocations of nondeterministic
             // size (results hold for *all* lengths -- unbounded, so no bound caveat), when the
-            // optional alloc-requiring models are present. This takes precedence over the
-            // bounded slice/string support classified by `autoharness_supported_arg_ty`.
-            if unbounded_slice_available {
-                let slice_ok = match arg.ty.kind() {
-                    TyKind::RigidTy(RigidTy::Ref(_, inner, _)) => match inner.kind() {
-                        TyKind::RigidTy(RigidTy::Slice(elem)) => {
-                            crate::kani_middle::slice_elem_unbounded_ok(tcx, elem)
-                        }
-                        _ => false,
-                    },
-                    _ => crate::kani_middle::vec_elem_ty(arg.ty)
-                        .is_some_and(|elem| crate::kani_middle::slice_elem_unbounded_ok(tcx, elem)),
-                };
-                if slice_ok {
-                    continue;
-                }
+            // optional alloc-requiring models are present. Resolve through the same
+            // `UnboundedModels::instance_for` used by harness generation so eligibility and
+            // codegen cannot silently disagree.
+            if unbounded_models.instance_for(tcx, arg.ty).is_some() {
+                continue;
             }
             // Function items (Fn-bound instantiations, c.f. fn_bound_candidates) are
             // zero-sized values materialized as constants; no Arbitrary impl is involved.

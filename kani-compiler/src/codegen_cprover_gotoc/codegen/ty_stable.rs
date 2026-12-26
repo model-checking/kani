@@ -9,6 +9,7 @@
 use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::cache::{CacheEntry, cache_entry};
 use crate::kani_middle::abi::LayoutOf;
+use crate::kani_middle::rvalue_ty;
 use cbmc::goto_program::Type;
 use rustc_middle::ty::layout::{LayoutOf as _, TyAndLayout};
 use rustc_public::mir::mono::Instance;
@@ -80,7 +81,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     }
 
     pub fn rvalue_ty_stable(&self, rvalue: &Rvalue) -> Ty {
-        rvalue.ty(self.current_fn().locals()).unwrap()
+        rvalue_ty(rvalue, self.current_fn().locals())
     }
 
     pub fn simd_size_and_type(&self, ty: Ty) -> (u64, Ty) {

@@ -6,6 +6,7 @@
 //! TODO: We should not need this code anymore now that https://github.com/rust-lang/rust/pull/138536 is merged
 
 use crate::kani_middle::kani_functions::KaniHook;
+use crate::kani_middle::rvalue_ty;
 use crate::kani_queries::QueryDb;
 use rustc_public::mir::mono::Instance;
 use rustc_public::mir::*;
@@ -160,7 +161,7 @@ impl MutableBody {
         position: InsertPosition,
     ) -> Local {
         let span = source.span(&self.blocks);
-        let ret_ty = rvalue.ty(&self.locals).unwrap();
+        let ret_ty = rvalue_ty(&rvalue, &self.locals);
         let result = self.new_local(ret_ty, span, Mutability::Not);
         let stmt = Statement {
             kind: StatementKind::Assign(Place::from(result), rvalue),
