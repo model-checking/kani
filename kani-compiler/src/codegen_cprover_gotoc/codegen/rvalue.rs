@@ -525,7 +525,7 @@ impl GotocCtx<'_, '_> {
                     if idx == (*discriminant_field).as_usize() {
                         Expr::int_constant(0, self.codegen_ty(field_ty))
                     } else {
-                        self.codegen_operand_stable(&operands[idx])
+                        self.codegen_field_operand(&operands[idx], rustc_internal::stable(field_ty))
                     }
                 })
                 .collect(),
@@ -588,11 +588,16 @@ impl GotocCtx<'_, '_> {
             };
 
             trace!(?variant_expr, ?fields, ?operands, "codegen_aggregate enum");
+            let variant_fields =
+                layout.for_variant(self, rustc_internal::internal(self.tcx, variant_index));
             let init_struct = Expr::struct_expr_from_values(
                 variant_expr.typ().clone(),
                 fields
                     .index_by_increasing_offset()
-                    .map(|idx| self.codegen_operand_stable(&operands[idx]))
+                    .map(|idx| {
+                        let field_ty = rustc_internal::stable(variant_fields.field(self, idx).ty);
+                        self.codegen_field_operand(&operands[idx], field_ty)
+                    })
                     .collect(),
                 &self.symbol_table,
             );
@@ -608,6 +613,15 @@ impl GotocCtx<'_, '_> {
         Expr::statement_expression(stmts, typ, loc)
     }
 
+    /// Codegen `operand`, the value of a field of an aggregate, as a value of the field's type
+    /// `field_ty`, which can be a supertype of the operand's type, c.f.
+    /// [GotocCtx::codegen_subtype_coercion].
+    fn codegen_field_operand(&mut self, operand: &Operand, field_ty: Ty) -> Expr {
+        let value = self.codegen_operand_stable(operand);
+        let operand_ty = self.operand_ty_stable(operand);
+        self.codegen_subtype_coercion(value, operand_ty, field_ty)
+    }
+
     fn codegen_rvalue_aggregate(
         &mut self,
         aggregate: &AggregateKind,
@@ -616,11 +630,11 @@ impl GotocCtx<'_, '_> {
         loc: Location,
     ) -> Expr {
         match *aggregate {
-            AggregateKind::Array(_et) => {
+            AggregateKind::Array(elem_ty) => {
                 let typ = self.codegen_ty_stable(res_ty);
                 Expr::array_expr(
                     typ,
-                    operands.iter().map(|o| self.codegen_operand_stable(o)).collect(),
+                    operands.iter().map(|o| self.codegen_field_operand(o, elem_ty)).collect(),
                 )
             }
             AggregateKind::Adt(_, _, _, _, Some(active_field_index)) => {
@@ -628,10 +642,13 @@ impl GotocCtx<'_, '_> {
                 assert_eq!(operands.len(), 1);
                 let typ = self.codegen_ty_stable(res_ty);
                 let components = typ.lookup_components(&self.symbol_table).unwrap();
+                let field_ty = rustc_internal::stable(
+                    self.layout_of_stable(res_ty).field(self, active_field_index).ty,
+                );
                 Expr::union_expr(
                     typ,
                     components[active_field_index].name(),
-                    self.codegen_operand_stable(&operands[0usize]),
+                    self.codegen_field_operand(&operands[0usize], field_ty),
                     &self.symbol_table,
                 )
             }
@@ -689,7 +706,10 @@ impl GotocCtx<'_, '_> {
                     layout
                         .fields
                         .index_by_increasing_offset()
-                        .map(|idx| self.codegen_operand_stable(&operands[idx]))
+                        .map(|idx| {
+                            let field_ty = rustc_internal::stable(layout.field(self, idx).ty);
+                            self.codegen_field_operand(&operands[idx], field_ty)
+                        })
                         .collect()
                 };
                 Expr::struct_expr_from_values(typ, values, &self.symbol_table)
@@ -1534,12 +1554,23 @@ impl GotocCtx<'_, '_> {
         dst_expr
     }
 
-    fn codegen_vtable_method_field(&mut self, instance: Instance, ty: Ty, idx: usize) -> Expr {
+    /// The vtable entry for method `instance` at index `idx` of the vtable for trait object `ty`.
+    ///
+    /// Returns `None` if the vtable type has no field for this method. The vtable type is built
+    /// from the vtable entries of the trait object type itself, and those mark a method vacant if
+    /// its where clauses do not hold for the trait object type, e.g. `where (): Tr<Assoc = Self>`
+    /// (https://github.com/model-checking/kani/issues/5431). Such a method cannot be called
+    /// through a trait object, so its slot is never read, and it is left out here as well.
+    fn codegen_vtable_method_field(
+        &mut self,
+        instance: Instance,
+        ty: Ty,
+        idx: usize,
+    ) -> Option<Expr> {
         debug!(?instance, typ=?ty, %idx, "codegen_vtable_method_field");
         let vtable_field_name = self.vtable_field_name(idx);
         let vtable_type = Type::struct_tag(self.vtable_name_stable(ty));
-        let field_type =
-            vtable_type.lookup_field_type(vtable_field_name, &self.symbol_table).unwrap();
+        let field_type = vtable_type.lookup_field_type(vtable_field_name, &self.symbol_table)?;
         debug!(?vtable_field_name, ?vtable_type, "codegen_vtable_method_field");
 
         // Lookup in the symbol table using the full symbol table name/key
@@ -1549,7 +1580,7 @@ impl GotocCtx<'_, '_> {
             if self.vtable_ctx.emit_vtable_restrictions {
                 // Add to the possible method names for this trait type
                 self.vtable_ctx.add_possible_method(
-                    self.normalized_trait_name(rustc_internal::internal(self.tcx, ty)).into(),
+                    self.restriction_trait_name(rustc_internal::internal(self.tcx, ty)).into(),
                     idx,
                     fn_name.into(),
                 );
@@ -1559,16 +1590,18 @@ impl GotocCtx<'_, '_> {
             // Note that the method takes a self* as the first argument, but the vtable field type has a void* as the first arg.
             // So we need to cast it at the end.
             debug!(?fn_symbol, fn_typ=?fn_symbol.typ, ?field_type, "codegen_vtable_method_field");
-            Expr::symbol_expression(fn_symbol.name, fn_symbol.typ.clone())
-                .address_of()
-                .cast_to(field_type)
+            Some(
+                Expr::symbol_expression(fn_symbol.name, fn_symbol.typ.clone())
+                    .address_of()
+                    .cast_to(field_type),
+            )
         } else {
             warn!(
                 "Unable to find vtable symbol for virtual function {}, attempted lookup for symbol name: {}",
                 instance.name(),
                 fn_name,
             );
-            field_type.null()
+            Some(field_type.null())
         }
     }
 
@@ -1586,7 +1619,7 @@ impl GotocCtx<'_, '_> {
             if self.vtable_ctx.emit_vtable_restrictions {
                 // Add to the possible method names for this trait type
                 self.vtable_ctx.add_possible_method(
-                    self.normalized_trait_name(trait_ty).into(),
+                    self.restriction_trait_name(trait_ty).into(),
                     VtableCtx::drop_index(),
                     drop_sym_name,
                 );
@@ -1732,11 +1765,11 @@ impl GotocCtx<'_, '_> {
                             let dyn_ref = ctx.trait_ref_to_dyn_trait(*trait_ref, projections);
                             Some(ctx.codegen_vtable(src_mir_type, dyn_ref, loc).address_of())
                         }
-                        VtblEntry::Method(instance) => Some(ctx.codegen_vtable_method_field(
+                        VtblEntry::Method(instance) => ctx.codegen_vtable_method_field(
                             rustc_internal::stable(instance),
                             trait_type,
                             idx,
-                        )),
+                        ),
                     })
                     .collect();
 

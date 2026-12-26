@@ -1,0 +1,6 @@
+error: values of the type `[usize; usize::MAX]` are too big for the target architecture
+local.rs:7:9
+let x = [0usize; 0xffff_ffff_ffff_ffff];
+
+error: values of the type `{async fn body of foo<'_>()}` are too big for the target architecture
+async_fn.rs:7:20

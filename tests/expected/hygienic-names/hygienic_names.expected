@@ -1,0 +1,4 @@
+Failed Checks: assertion failed: s.field == 1
+
+Verification failed for - check_wrong_field
+Complete - 4 successfully verified harnesses, 1 failures, 5 total.

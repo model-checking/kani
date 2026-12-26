@@ -1,6 +1,7 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 use crate::codegen_cprover_gotoc::GotocCtx;
+use crate::kani_middle::adt_names::{field_name, variant_name};
 use cbmc::goto_program::{DatatypeComponent, Expr, Location, Parameter, Symbol, SymbolTable, Type};
 use cbmc::utils::aggr_tag;
 use cbmc::{InternString, InternedString};
@@ -20,7 +21,7 @@ use rustc_middle::ty::{
     TraitRef, Ty, TyCtxt, TyKind, UintTy, VariantDef, VtblEntry,
 };
 use rustc_middle::ty::{ExistentialTraitRef, GenericArgs};
-use rustc_middle::ty::{List, TypeFoldable};
+use rustc_middle::ty::{List, TypeFoldable, TypeFolder, TypeSuperFoldable};
 use rustc_public::abi::{ArgAbi, FnAbi, PassMode};
 use rustc_public::mir::Body;
 use rustc_public::mir::mono::Instance as InstanceStable;
@@ -460,6 +461,23 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Gives the name for a trait, i.e., `dyn T`. This does not work for `&dyn T`.
     pub fn normalized_trait_name(&self, t: Ty<'tcx>) -> String {
         assert!(t.is_trait(), "Type {t} must be a trait type (a dynamic type)");
+        self.ty_mangled_name(t).to_string()
+    }
+
+    /// The name of the trait object type `t` in vtable restrictions (`-Z restrict-vtable`).
+    ///
+    /// A pointer to a trait object can be used where a pointer to a supertype is expected, e.g.
+    /// a `&dyn for<'a> Fn(&'a ())` where a `&dyn Fn(&'static ())` is expected, with no new
+    /// vtable (c.f. [GotocCtx::codegen_subtype_coercion]). A call through the supertype then
+    /// reaches the methods of the vtable built for the subtype, so its restrictions must
+    /// include them. Here, trait object types that only differ in their regions, including the
+    /// higher-ranked ones, get the same name, so a call through any of them may reach the
+    /// methods of every vtable built for one of them. That is a superset of the targets, which
+    /// keeps the restrictions sound.
+    pub fn restriction_trait_name(&self, t: Ty<'tcx>) -> String {
+        assert!(t.is_trait(), "Type {t} must be a trait type (a dynamic type)");
+        let t = self.tcx.erase_and_anonymize_regions(t);
+        let t = t.fold_with(&mut EraseBoundRegions { tcx: self.tcx });
         self.ty_mangled_name(t).to_string()
     }
 
@@ -1234,9 +1252,10 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     ) -> Vec<DatatypeComponent> {
         let mut fields = Vec::with_capacity(variant.fields.len());
         let mut offset = Size::ZERO;
-        for field in &variant.fields {
+        for (idx, field) in variant.fields.iter_enumerated() {
             let fld_ty = field.ty(self.tcx, subst).skip_normalization();
-            fields.push(DatatypeComponent::field(field.name.to_string(), self.codegen_ty(fld_ty)));
+            fields
+                .push(DatatypeComponent::field(field_name(variant, idx), self.codegen_ty(fld_ty)));
             offset += self.layout_of(fld_ty).size;
         }
         fields.extend(self.codegen_alignment_padding(offset, align, fields.len()));
@@ -1262,8 +1281,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     ) -> Vec<DatatypeComponent> {
         let flds: Vec<_> = variant
             .fields
-            .iter()
-            .map(|f| (f.name.to_string(), f.ty(self.tcx, subst).skip_normalization()))
+            .iter_enumerated()
+            .map(|(idx, f)| (field_name(variant, idx), f.ty(self.tcx, subst).skip_normalization()))
             .collect();
         self.codegen_struct_fields(flds, fields_shape, align, initial_offset)
     }
@@ -1300,14 +1319,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         let union_name = self.ty_mangled_name(ty);
         let union_pretty_name = self.ty_pretty_name(ty);
         self.ensure_union(self.ty_mangled_name(ty), self.ty_pretty_name(ty), |ctx, _| {
-            let fields_info: Vec<(String, Type, u64)> = def.variants().raw[0]
+            let variant = &def.variants().raw[0];
+            let fields_info: Vec<(String, Type, u64)> = variant
                 .fields
-                .iter()
-                .map(|f| {
+                .iter_enumerated()
+                .map(|(idx, f)| {
                     let ty = rustc_internal::stable(f.ty(ctx.tcx, subst).skip_normalization());
                     let ty_size = ty.layout().unwrap().shape().size.bits();
                     let padding_size = union_size - ty_size;
-                    (f.name.to_string(), ctx.codegen_ty_stable(ty), padding_size as u64)
+                    (field_name(variant, idx), ctx.codegen_ty_stable(ty), padding_size as u64)
                 })
                 .collect();
             fields_info
@@ -1677,11 +1697,13 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                     None
                 } else {
                     let variant_align = self.variant_align(case, subst, &enum_layout);
+                    let case_name = variant_name(def, i);
                     Some(DatatypeComponent::field(
-                        case.name.to_string(),
+                        &case_name,
                         self.codegen_enum_case_struct(
                             name,
                             pretty_name,
+                            &case_name,
                             case,
                             subst,
                             &self.variant_layout(ty, i).layout,
@@ -1701,14 +1723,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         &mut self,
         name: InternedString,
         pretty_name: InternedString,
+        case_name: &str,
         case: &VariantDef,
         subst: GenericArgs<'tcx>,
         variant: &LayoutData<FieldIdx, VariantIdx>,
         align: Size,
         initial_offset: Size,
     ) -> Type {
-        let case_name = format!("{name}::{}", case.name);
-        let pretty_name = format!("{pretty_name}::{}", case.name);
+        let pretty_name = format!("{pretty_name}::{case_name}");
+        let case_name = format!("{name}::{case_name}");
         debug!("handling variant {}: {:?}", case_name, case);
         self.ensure_struct(&case_name, &pretty_name, |tcx, _| {
             tcx.codegen_variant_struct_fields(case, subst, &variant.fields, align, initial_offset)
@@ -1771,7 +1794,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             let sig = instance.ty().kind().fn_sig().unwrap().value;
             return self.codegen_function_sig_stable(sig);
         }
-        let fn_abi = instance.fn_abi().unwrap();
+        let fn_abi = self.fn_abi_stable(instance);
         let params: Vec<Parameter> = self
             .codegen_args(instance, &fn_abi)
             .filter_map(|(i, arg_abi)| {
@@ -1842,14 +1865,15 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             let new_name = self.ty_mangled_name(*curr).to_string() + "::WithDataPtr";
             let new_pretty_name = format!("{}::WithDataPtr", self.ty_pretty_name(*curr));
             if let ty::Adt(adt_def, adt_args) = curr.kind() {
-                let fields = &adt_def.variants().get(VariantIdx::from_u32(0)).unwrap().fields;
+                let variant = adt_def.variants().get(VariantIdx::from_u32(0)).unwrap();
+                let fields = &variant.fields;
                 self.ensure_struct(new_name, new_pretty_name, |ctx, s_name| {
                     let fields_shape = ctx.layout_of(*curr).layout.fields();
                     let components = fields_shape
                         .index_by_increasing_offset()
                         .map(|idx| {
                             let fidx = FieldIdx::from(idx);
-                            let name = fields[fidx].name.to_string().intern();
+                            let name = field_name(variant, fidx).intern();
                             let field_ty = fields[fidx].ty(ctx.tcx, adt_args).skip_normalization();
                             let typ = if !ctx.is_zst(field_ty) {
                                 last_type.clone()
@@ -1942,15 +1966,16 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                         self.curr
                     );
                     let ctx = self.ctx;
-                    let fields = &adt_def.variants().get(VariantIdx::from_u32(0)).unwrap().fields;
-                    let mut non_zsts = fields
-                        .iter()
-                        .filter(|field| {
+                    let variant = adt_def.variants().get(VariantIdx::from_u32(0)).unwrap();
+                    let mut non_zsts = variant
+                        .fields
+                        .iter_enumerated()
+                        .filter(|(_, field)| {
                             !ctx.is_zst(field.ty(ctx.tcx, adt_args).skip_normalization())
                         })
-                        .map(|non_zst| {
+                        .map(|(idx, non_zst)| {
                             (
-                                non_zst.name.to_string(),
+                                field_name(variant, idx),
                                 non_zst.ty(ctx.tcx, adt_args).skip_normalization(),
                             )
                         });
@@ -2103,5 +2128,28 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Check if the mir type already is a vtable fat pointer.
     pub fn is_vtable_fat_pointer(&self, mir_type: Ty<'tcx>) -> bool {
         pointee_type(mir_type).is_some_and(|pointee_ty| self.use_vtable_fat_pointer(pointee_ty))
+    }
+}
+
+/// Replace the bound regions of every binder in a type by erased regions, and drop the binder,
+/// so that types that only differ in their (higher-ranked) regions become equal.
+struct EraseBoundRegions<'tcx> {
+    tcx: TyCtxt<'tcx>,
+}
+
+impl<'tcx> TypeFolder<TyCtxt<'tcx>> for EraseBoundRegions<'tcx> {
+    fn cx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn fold_binder<T: TypeFoldable<TyCtxt<'tcx>>>(
+        &mut self,
+        t: ty::Binder<'tcx, T>,
+    ) -> ty::Binder<'tcx, T> {
+        // Only regions can be erased: keep a binder of types or constants as is.
+        if t.bound_vars().iter().any(|var| !matches!(var, ty::BoundVariableKind::Region(_))) {
+            return t.super_fold_with(self);
+        }
+        ty::Binder::dummy(self.tcx.instantiate_bound_regions_with_erased(t).fold_with(self))
     }
 }

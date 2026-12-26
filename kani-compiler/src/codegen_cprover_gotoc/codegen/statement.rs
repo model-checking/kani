@@ -820,11 +820,12 @@ impl GotocCtx<'_, '_> {
         tupled_args
             .iter()
             .enumerate()
-            .filter_map(|(idx, _)| {
+            .filter_map(|(idx, arg_ty)| {
                 let arg_abi = &args_abi[idx];
                 (arg_abi.mode != PassMode::Ignore).then(|| {
                     // Access the tupled parameters through the `member` operation
-                    tuple_expr.clone().member(idx.to_string(), &self.symbol_table)
+                    let arg = tuple_expr.clone().member(idx.to_string(), &self.symbol_table);
+                    self.codegen_subtype_coercion(arg, *arg_ty, arg_abi.ty)
                 })
             })
             .collect()
@@ -883,7 +884,11 @@ impl GotocCtx<'_, '_> {
                 if ty.kind().is_bool() {
                     Some(self.codegen_operand_stable(op).cast_to(Type::c_bool()))
                 } else if arg_abi.is_none_or(|abi| abi.mode != PassMode::Ignore) {
-                    Some(self.codegen_operand_stable(op))
+                    let arg = self.codegen_operand_stable(op);
+                    Some(match arg_abi {
+                        Some(abi) => self.codegen_subtype_coercion(arg, ty, abi.ty),
+                        None => arg,
+                    })
                 } else {
                     None
                 }
@@ -891,6 +896,70 @@ impl GotocCtx<'_, '_> {
             .collect();
         debug!(?fargs, args_abi=?fn_abi.args, "codegen_funcall_args");
         fargs
+    }
+
+    /// Reinterpret `expr`, a value of type `src`, as a value of type `dst` if `src` is a subtype
+    /// of `dst` that has another goto type. Otherwise, return `expr` as is.
+    ///
+    /// MIR lets a value be used where a supertype of its type is expected, e.g. a
+    /// `Box<for<'a> fn(&'a ())>` where a `Box<fn(&'static ())>` is expected
+    /// (https://github.com/model-checking/kani/issues/5427), or a `&B<dyn for<'a> Fn(&'a ())>`
+    /// where a `&B<dyn Fn(&'static ())>` is expected
+    /// (https://github.com/model-checking/kani/issues/5428). The two types only differ in their
+    /// regions, so they have the same layout, but they are different types, and Kani gives them
+    /// different goto types, which CBMC does not let one assign or pass for the other. Subtyping
+    /// does not change the value, so reinterpret its bytes.
+    ///
+    /// An unsized value, such as an argument passed by value under `unsized_fn_params`, is
+    /// represented by a fat pointer to it, as in [GotocCtx::fn_typ], so it is reinterpreted as the
+    /// fat pointer to `dst`.
+    pub(crate) fn codegen_subtype_coercion(&mut self, expr: Expr, src: Ty, dst: Ty) -> Expr {
+        if src == dst {
+            return expr;
+        }
+        let dst_typ = if self.is_unsized(rustc_internal::internal(self.tcx, dst)) {
+            self.codegen_ty_ref_stable(dst)
+        } else {
+            self.codegen_ty_stable(dst)
+        };
+        if *expr.typ() == dst_typ
+            || !rustc_const_eval::util::sub_types(
+                self.tcx,
+                TypingEnv::fully_monomorphized(),
+                rustc_internal::internal(self.tcx, src),
+                rustc_internal::internal(self.tcx, dst),
+            )
+        {
+            return expr;
+        }
+        expr.transmute_to(dst_typ, &self.symbol_table)
+    }
+
+    /// Assign `call`, a call to a function that returns a `ret_ty`, to `place`.
+    ///
+    /// The type of `place` may be a supertype of `ret_ty` with another goto type, c.f.
+    /// [GotocCtx::codegen_subtype_coercion]. Then the result goes through a temporary of the goto
+    /// type of `ret_ty`.
+    fn codegen_call_to_place(
+        &mut self,
+        place: &Place,
+        call: Expr,
+        ret_ty: Ty,
+        loc: Location,
+    ) -> Stmt {
+        let place_ty = self.place_ty_stable(place);
+        if place_ty == ret_ty
+            || place_ty.kind().is_unit()
+            || *call.typ() == self.codegen_ty_stable(place_ty)
+        {
+            return self.codegen_expr_to_place_stable(place, call, loc);
+        }
+        let (tmp, decl) = self.decl_temp_variable(call.typ().clone(), None, loc);
+        let value = self.codegen_subtype_coercion(tmp.clone(), ret_ty, place_ty);
+        Stmt::block(
+            vec![decl, tmp.assign(call, loc), self.codegen_expr_to_place_stable(place, value, loc)],
+            loc,
+        )
     }
 
     /// Call the models of the clause effect check (`clause_mark_owned`, `clause_write`) only
@@ -1007,7 +1076,14 @@ impl GotocCtx<'_, '_> {
                     // Handle a virtual function call via a vtable lookup
                     InstanceKind::Virtual { idx } => {
                         let self_ty = self.operand_ty_stable(&args[0]);
-                        self.codegen_virtual_funcall(self_ty, idx, destination, &mut fargs, loc)
+                        self.codegen_virtual_funcall(
+                            self_ty,
+                            idx,
+                            destination,
+                            fn_abi.ret.ty,
+                            &mut fargs,
+                            loc,
+                        )
                     }
                     // Normal, non-virtual function calls
                     InstanceKind::LlvmIntrinsic => {
@@ -1022,9 +1098,10 @@ impl GotocCtx<'_, '_> {
                         if instance.is_foreign_item() {
                             vec![self.codegen_foreign_call(func_exp, fargs, destination, loc)]
                         } else {
-                            let call = self.codegen_expr_to_place_stable(
+                            let call = self.codegen_call_to_place(
                                 destination,
                                 func_exp.call(fargs),
+                                fn_abi.ret.ty,
                                 loc,
                             );
                             vec![self.guard_clause_effect_call(instance, call, loc)]
@@ -1064,8 +1141,12 @@ impl GotocCtx<'_, '_> {
                 };
                 let func_expr = fn_ptr.dereference();
                 // Actually generate the function call and return.
-                let call =
-                    self.codegen_expr_to_place_stable(destination, func_expr.call(fargs), loc);
+                let call = self.codegen_call_to_place(
+                    destination,
+                    func_expr.call(fargs),
+                    fn_ptr_abi.ret.ty,
+                    loc,
+                );
                 Stmt::block(
                     check.into_iter().chain([call, self.codegen_end_call(*target, loc)]).collect(),
                     loc,
@@ -1108,6 +1189,7 @@ impl GotocCtx<'_, '_> {
         self_ty: Ty,
         idx: usize,
         place: &Place,
+        ret_ty: Ty,
         fargs: &mut [Expr],
         loc: Location,
     ) -> Vec<Stmt> {
@@ -1180,7 +1262,20 @@ impl GotocCtx<'_, '_> {
 
         // Virtual function call and corresponding nonnull assertion.
         let call = fn_ptr.dereference().call(fargs.to_vec());
-        let call_stmt = self.codegen_expr_to_place_stable(place, call, loc);
+        // The restriction label must be on the call itself, so do not use `codegen_call_to_place`,
+        // which may wrap the call in a block.
+        let place_ty = self.place_ty_stable(place);
+        let (call_stmt, copy_result) = if place_ty == ret_ty
+            || place_ty.kind().is_unit()
+            || *call.typ() == self.codegen_ty_stable(place_ty)
+        {
+            (self.codegen_expr_to_place_stable(place, call, loc), None)
+        } else {
+            let (tmp, decl) = self.decl_temp_variable(call.typ().clone(), None, loc);
+            ret_stmts.push(decl);
+            let value = self.codegen_subtype_coercion(tmp.clone(), ret_ty, place_ty);
+            (tmp.assign(call, loc), Some(self.codegen_expr_to_place_stable(place, value, loc)))
+        };
         let call_stmt = if self.vtable_ctx.emit_vtable_restrictions {
             self.virtual_call_with_restricted_fn_ptr(trait_fat_ptr.typ().clone(), idx, call_stmt)
         } else {
@@ -1188,6 +1283,7 @@ impl GotocCtx<'_, '_> {
         };
         ret_stmts.push(assert_nonnull);
         ret_stmts.push(call_stmt);
+        ret_stmts.extend(copy_result);
         ret_stmts
     }
 

@@ -24,6 +24,42 @@ use self::attributes::KaniAttributes;
 use self::kani_functions::KaniModel;
 use strum_macros::EnumIter;
 
+/// Report a compilation error, as rustc does, for each local of `body` whose type is too big
+/// for the target architecture, e.g. `[usize; usize::MAX]`, or the state of an `async fn` that
+/// holds one (https://github.com/model-checking/kani/issues/4840,
+/// https://github.com/model-checking/kani/issues/4842).
+///
+/// Call this when a body is loaded, before any pass looks at it: the passes and codegen unwrap
+/// the layouts of locals.
+pub fn check_locals_fit_target(tcx: TyCtxt, body: &Body) {
+    let mut found = false;
+    for local in body.locals() {
+        let ty = rustc_internal::internal(tcx, local.ty);
+        if let Err(rustc_middle::ty::layout::LayoutError::SizeOverflow(_)) =
+            tcx.layout_of(rustc_middle::ty::TypingEnv::fully_monomorphized().as_query_input(ty))
+        {
+            // Point at the definition of a coroutine or closure, as rustc does: the local may
+            // be in a body that Kani generates, such as an automatic harness.
+            let span = match ty.kind() {
+                rustc_middle::ty::Coroutine(def_id, _) | rustc_middle::ty::Closure(def_id, _) => {
+                    tcx.def_span(def_id)
+                }
+                _ => rustc_internal::internal(tcx, local.span),
+            };
+            tcx.dcx()
+                .struct_span_err(
+                    span,
+                    format!("values of the type `{ty}` are too big for the target architecture"),
+                )
+                .emit();
+            found = true;
+        }
+    }
+    if found {
+        tcx.dcx().abort_if_errors();
+    }
+}
+
 /// Return an item's name for user-facing output and CBMC symbol pretty-names.
 ///
 /// [`Instance::name`] returns the item's absolute path. As of
@@ -78,6 +114,7 @@ pub fn strip_local_crate_prefix(name: String) -> String {
 }
 
 pub mod abi;
+pub mod adt_names;
 pub mod analysis;
 pub mod attributes;
 pub mod codegen_order;

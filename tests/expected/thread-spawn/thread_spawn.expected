@@ -1,0 +1,5 @@
+Failed Checks: Spawning a thread is not currently supported by Kani.
+
+Verification failed for - check_spawn_join
+Verification failed for - check_builder_spawn
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

@@ -13,6 +13,7 @@
 //! definition of custom coercions for smart pointers can be found in the
 //! [RFC 982 DST Coercion](https://rust-lang.github.io/rfcs/0982-dst-coercion.html).
 
+use crate::kani_middle::adt_names::field_name_stable;
 use rustc_attr_ir::lang_items::LangItem;
 use rustc_middle::traits::{ImplSource, ImplSourceUserDefinedData};
 use rustc_middle::ty::TraitRef;
@@ -224,7 +225,7 @@ impl Iterator for CoerceUnsizedIterator<'_> {
 
                 self.src_ty = Some(src_fields[coerce_index].ty_with_args(src_args));
                 self.dst_ty = Some(dst_fields[coerce_index].ty_with_args(dst_args));
-                Some(src_fields[coerce_index].name.clone())
+                Some(field_name_stable(src_fields, coerce_index))
             }
             (
                 TyKind::RigidTy(RigidTy::Pat(src_base_ty, _)),

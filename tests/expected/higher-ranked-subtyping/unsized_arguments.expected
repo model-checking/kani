@@ -1,0 +1,4 @@
+Failed Checks: assertion failed: call_second(*fs) == 1
+
+Verification failed for - check_slice_argument_wrong
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.

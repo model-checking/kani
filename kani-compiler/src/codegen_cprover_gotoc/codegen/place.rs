@@ -10,6 +10,7 @@ use crate::codegen_cprover_gotoc::GotocCtx;
 use crate::codegen_cprover_gotoc::codegen::ty_stable::pointee_type;
 use crate::codegen_cprover_gotoc::codegen::typ::std_pointee_type;
 use crate::codegen_cprover_gotoc::utils::{dynamic_fat_ptr, slice_fat_ptr};
+use crate::kani_middle::adt_names::{field_name_stable, variant_name_stable};
 use cbmc::goto_program::{Expr, ExprValue, Location, Stmt, Type};
 use rustc_abi::{TagEncoding, Variants};
 use rustc_middle::ty::layout::LayoutOf;
@@ -267,8 +268,8 @@ impl GotocCtx<'_, '_> {
                     // if we fall here, then we are handling either a struct or a union
                     TyKind::RigidTy(RigidTy::Adt(def, _)) => {
                         let fields = def.variants_iter().next().unwrap().fields();
-                        let field = &fields[field_idx];
-                        Ok(parent_expr.member(field.name.to_string(), &self.symbol_table))
+                        Ok(parent_expr
+                            .member(field_name_stable(&fields, field_idx), &self.symbol_table))
                     }
                     TyKind::RigidTy(RigidTy::Closure(..)) => {
                         Ok(parent_expr.member(field_idx.to_string(), &self.symbol_table))
@@ -316,8 +317,7 @@ impl GotocCtx<'_, '_> {
             // if we fall here, then we are handling an enum
             TypeOrVariant::Variant(parent_var) => {
                 let fields = parent_var.fields();
-                let field = &fields[field_idx];
-                Ok(parent_expr.member(field.name.to_string(), &self.symbol_table))
+                Ok(parent_expr.member(field_name_stable(&fields, field_idx), &self.symbol_table))
             }
             TypeOrVariant::CoroutineVariant(_var_idx) => {
                 let field_name = self.coroutine_field_name(field_idx);
@@ -615,7 +615,7 @@ impl GotocCtx<'_, '_> {
                 let (case_name, type_or_variant) = match &ty_kind {
                     TyKind::RigidTy(RigidTy::Adt(def, _)) => {
                         let variant = def.variant(*idx).unwrap();
-                        (variant.name().into(), TypeOrVariant::Variant(variant))
+                        (variant_name_stable(variant).into(), TypeOrVariant::Variant(variant))
                     }
                     TyKind::RigidTy(RigidTy::Coroutine(..)) => {
                         let idx_internal = rustc_internal::internal(self.tcx, idx);
