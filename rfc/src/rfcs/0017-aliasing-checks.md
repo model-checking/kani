@@ -430,6 +430,15 @@ to a release that contains both:
   run out of memory. With the change, it uses a summary of what each monitor function writes.
 
 **Small changes elsewhere:**
+- Kani checks that every read and write through a raw pointer is aligned for the pointee type, in
+  every crate, the standard library included, and in every mode, as in the open upstream PR
+  [#5413](https://github.com/model-checking/kani/pull/5413). rustc's own check, which stays on,
+  runs only with UB checks on and misses some accesses (discriminant reads, call arguments, slice
+  elements behind raw pointers). The new pass runs before the other instrumentation, so its checks
+  come first. Its limits: the pointer that an atomic intrinsic takes, the alignment that
+  `ptr::swap_nonoverlapping` requires, the accesses that MIR optimizations delete when UB checks are
+  off, and a false alarm where a contract replacement writes a `modifies` target behind a
+  misaligned pointer.
 - `kani-driver` passes the flag through, compiles the user's crates at `-Zmir-opt-level=0` (MIR
   optimizations remove reborrows and copies that retag, on the strength of the rules the checks
   verify), has the compiler of every crate reject the settings that change which MIR passes run
@@ -614,9 +623,10 @@ The gate passes only where all of these hold:
   into it by `#[rustc_force_inline]`; in any run with the aliasing checks,
   `-Z mir-opt-bisect-limit`, `-Z mir-enable-passes` entries that Kani does not add, and
   `-Z inline-mir=yes`. Kani does not check other rustc options, such as `--cfg`. Nor does it check
-  alignment or enum validity inside the standard library's own code, in this mode as in any other:
-  rustc inserts those checks only in crates whose dependencies have a `#[panic_handler]`, which core
-  and alloc do not, and Kani's library builds std with debug assertions off.
+  enum validity inside the standard library's own code, in this mode as in any other: rustc inserts
+  that check only in crates whose dependencies have a `#[panic_handler]`, which core and alloc do
+  not, and Kani's library builds std with debug assertions off. Kani checks the alignment of reads
+  and writes through raw pointers itself, in every crate (see "Small changes elsewhere").
 - **Placement:** the placement check counts every pointer that the call's arguments carry, in any
   field (a null pointer, which points into no allocation, does not count), and a type that can hide
   one, such as a union, keeps the gate closed. The pointers into the tracked allocation have tags
@@ -942,7 +952,7 @@ Each question has a proposal; reviewers' input is welcome on all of them.
 
 ## Implementation plan
 
-The branch adds about 229,000 lines: 45,200 of code, 55,500 of tests and 128,100 of Verus proof
+The branch adds about 230,000 lines: 45,500 of code, 56,600 of tests and 128,100 of Verus proof
 and its site checks. It would land as a series of PRs, each reviewable and testable on its own:
 
 1. **The monitor and its Verus proof** (the monitor's files in `library/kani_core/src`, the proof
@@ -950,7 +960,7 @@ and its site checks. It would land as a series of PRs, each reviewable and testa
    yet. Open as a draft, [#5120](https://github.com/model-checking/kani/pull/5120), with an earlier
    monitor and proof of 5 November; to be replaced by the branch's.
 2. **The instrumentation** (`-Z aliasing-checks`): the MIR pass, the library wrappers, the driver
-   changes, the user documentation and the tests (712 in `tests/expected/aliasing`, each also run
+   changes, the user documentation and the tests (713 in `tests/expected/aliasing`, each also run
    under Miri with Tree Borrows). It needs a CBMC release with #9238.
 3. **Contracts:** loop contracts (the loop-head abstraction and its checks, spec mode) and the
    handling of function contracts. Loop contracts need a CBMC release with #9392, and a check
