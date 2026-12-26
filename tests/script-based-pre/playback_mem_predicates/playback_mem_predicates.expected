@@ -1,0 +1,8 @@
+[TEST] Generate test...
+Checking harness can_dereference_caller
+Checking harness same_allocation_caller
+
+[TEST] Run test...
+Kani memory predicates are not supported in concrete playback: `is_allocated` has no concrete implementation
+Kani memory predicates are not supported in concrete playback: `pointer_object` has no concrete implementation
+test result: FAILED. 0 passed; 2 failed;
