@@ -17,7 +17,6 @@ pub fn main()\
 \
     storage_live(_0)\
     storage_live(_1)\
-    _0 = ()\
     _1 = diverge()\
     ↳⚡ undefined_behavior\
 }

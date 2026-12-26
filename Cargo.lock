@@ -290,13 +290,14 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "charon"
-version = "0.1.324"
+version = "0.1.343"
 dependencies = [
  "annotate-snippets",
  "anstream 0.6.21",
  "anyhow",
  "assert_cmd",
  "bitflags",
+ "charon-pretty-macro",
  "clap",
  "convert_case",
  "derive_generic_visitor",
@@ -313,11 +314,11 @@ dependencies = [
  "lazy_static",
  "log",
  "nom",
+ "nonmax",
  "petgraph",
  "postcard",
  "rustc-hash",
  "rustc_apfloat",
- "rustc_version",
  "serde",
  "serde_json",
  "serde_stacker",
@@ -327,6 +328,7 @@ dependencies = [
  "syn 1.0.109",
  "take_mut",
  "tempfile",
+ "thin-vec",
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
@@ -334,6 +336,15 @@ dependencies = [
  "ustr",
  "wait-timeout",
  "which 7.0.3",
+]
+
+[[package]]
+name = "charon-pretty-macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -612,9 +623,9 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "derive_generic_visitor"
-version = "1.1.2"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "972dd93b5dba0d648ee42fabc3c9756b1e5732e0fe514193c0e3008013305b7e"
+checksum = "694a69d41db0a7778efb98cf96f4005717947f1c8c76255184054b8c94bca621"
 dependencies = [
  "derive_generic_visitor_macros",
  "itertools 0.14.0",
@@ -622,9 +633,9 @@ dependencies = [
 
 [[package]]
 name = "derive_generic_visitor_macros"
-version = "1.1.2"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "079c2738859003286c4940c2f7bd50f2f6f7f7688ad53cf8e6acda2dd0a918f2"
+checksum = "5915afb561270019ccc0af4316c8fb3d2cbe9e18882ba5f58776c35dba15fc30"
 dependencies = [
  "convert_case",
  "darling",
@@ -1361,6 +1372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nonmax"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2048,8 +2068,7 @@ dependencies = [
 [[package]]
 name = "serde_state_perfect_derive"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fee99988af71dac4de7dd0882da328b8089e1b0bf10c4bb68792ec7581fb0375"
+source = "git+https://github.com/Nadrieril/serde_state?rev=beea3ede3b6c9784f7316d65d358cefff0801afb#beea3ede3b6c9784f7316d65d358cefff0801afb"
 dependencies = [
  "serde",
  "serde_state_perfect_derive_derive",
@@ -2058,8 +2077,7 @@ dependencies = [
 [[package]]
 name = "serde_state_perfect_derive_derive"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d80d31bfa32e1e337cb392a33c11b6548c0cc888ab1054ce6661aa45f07d28fa"
+source = "git+https://github.com/Nadrieril/serde_state?rev=beea3ede3b6c9784f7316d65d358cefff0801afb#beea3ede3b6c9784f7316d65d358cefff0801afb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2282,6 +2300,15 @@ name = "termtree"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
+
+[[package]]
+name = "thin-vec"
+version = "0.2.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "thiserror"

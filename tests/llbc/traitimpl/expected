@@ -60,7 +60,6 @@ pub fn main()\
     storage_live(_4)\
     storage_live(j)\
     storage_live(_6)\
-    _0 = ()\
     e = A { val: const 3i32 }\
     k = B { index: const 3i32 }\
     _4 = &e\
