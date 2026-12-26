@@ -1,0 +1,15 @@
+Checking harness empty...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness write_not_copy...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness write_all...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness no_write...
+Failed Checks: "the loop does not write"
+
+VERIFICATION:- FAILED
+
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.
