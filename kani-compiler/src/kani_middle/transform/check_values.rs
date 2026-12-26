@@ -405,6 +405,8 @@ enum ValidityRange {
     /// Currently, this is only the case for `char`, which has two ranges.
     /// If more cases come up, we could turn this into a vector instead.
     Multiple([WrappingRange; 2]),
+    /// No value is valid, because the type is uninhabited.
+    Empty,
 }
 
 // TODO: Optimize checks by merging requirements whenever possible.
@@ -490,6 +492,8 @@ impl ValidValueReq {
                 );
                 contains
             }
+            (_, ValidityRange::Empty) => true,
+            (ValidityRange::Empty, _) => false,
         }
     }
 }
@@ -1090,10 +1094,11 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
 
                     // Writes through a pointer to a type without validity requirements are
                     // recorded as untyped (see `record_store`), and the reads that cover them
-                    // are checked.
+                    // are checked. No value of an uninhabited type can be written, so a pointer to
+                    // one, such as a pointer to an opaque `enum Opaque {}`, needs no check either.
                     if matches!(
                         ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0),
-                        Ok(ranges) if ranges.is_empty()
+                        Ok(ranges) if ranges.iter().all(|req| req.valid_range == ValidityRange::Empty)
                     ) {
                         return;
                     }
@@ -1110,7 +1115,8 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                     if let Ok(src_validity) =
                         ty_validity_per_offset(self.tcx, &self.machine, src_pointee_ty, 0)
                     {
-                        if !src_validity.is_empty() {
+                        // Likewise, a pointer to an uninhabited type points to no value of it.
+                        if !src_validity.iter().all(|req| req.valid_range == ValidityRange::Empty) {
                             if let Ok(dest_validity) =
                                 ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0)
                             {
@@ -1346,6 +1352,14 @@ pub fn build_limits(
 ) -> Local {
     let span = source.span(body.blocks());
     debug!(?req, ?rvalue_ptr, ?span, "build_limits");
+    if req.valid_range == ValidityRange::Empty {
+        // No bytes make a valid value.
+        return body.insert_assignment(
+            Rvalue::Use(bool_operand(false, span), WithRetag::No),
+            source,
+            InsertPosition::Before,
+        );
+    }
     let primitive_ty = uint_ty(req.size.bytes());
     let orig_ptr = if req.offset != 0 {
         let start_ptr =
@@ -1382,6 +1396,7 @@ pub fn build_limits(
     );
     let value = Operand::Copy(Place { local: value_ptr, projection: vec![ProjectionElem::Deref] });
     match &req.valid_range {
+        ValidityRange::Empty => unreachable!("handled above"),
         ValidityRange::Single(range) => {
             build_single_limit(body, range, source, span, primitive_ty, value)
         }
@@ -1462,9 +1477,19 @@ fn niche_payload_is_single_range(
 ) -> bool {
     variant.fields().iter().all(|field| {
         ty_validity_per_offset(tcx, machine_info, field.ty_with_args(args), 0).is_ok_and(|reqs| {
-            reqs.iter().all(|req| matches!(req.valid_range, ValidityRange::Single(_)))
+            reqs.iter().all(|req| {
+                matches!(req.valid_range, ValidityRange::Single(_) | ValidityRange::Empty)
+            })
         })
     })
+}
+
+/// Whether `ty` has no valid value, such as `!`, an empty enum, or a struct or tuple with a field
+/// of such a type.
+fn is_uninhabited(tcx: TyCtxt, ty: Ty) -> bool {
+    let internal_ty = rustc_internal::internal(tcx, ty);
+    tcx.layout_of(rustc_middle::ty::TypingEnv::fully_monomorphized().as_query_input(internal_ty))
+        .is_ok_and(|layout| layout.is_uninhabited())
 }
 
 /// Not all values are currently supported. For those not supported, we return Error.
@@ -1474,6 +1499,14 @@ pub fn ty_validity_per_offset(
     ty: Ty,
     current_offset: usize,
 ) -> Result<Vec<ValidValueReq>, String> {
+    if is_uninhabited(tcx, ty) {
+        // No value meets this requirement, so a check of it fails without reading any bytes.
+        return Ok(vec![ValidValueReq {
+            offset: current_offset,
+            size: MachineSize::from_bits(0),
+            valid_range: ValidityRange::Empty,
+        }]);
+    }
     let layout = ty.layout().unwrap().shape();
     let ty_req = || {
         if let Some(mut req) = ValidValueReq::try_from_ty(tcx, machine_info, ty)
@@ -1600,12 +1633,20 @@ pub fn ty_validity_per_offset(
                                         for field_idx in variant.fields_by_offset_order() {
                                             let field_offset = variant.offsets[field_idx].bytes();
                                             let field_ty = fields[field_idx].ty_with_args(args);
-                                            fields_validity.append(&mut ty_validity_per_offset(
-                                                tcx,
-                                                machine_info,
-                                                field_ty,
-                                                field_offset + current_offset,
-                                            )?);
+                                            // An uninhabited field only makes its variant
+                                            // unreachable, not the whole enum invalid.
+                                            fields_validity.extend(
+                                                ty_validity_per_offset(
+                                                    tcx,
+                                                    machine_info,
+                                                    field_ty,
+                                                    field_offset + current_offset,
+                                                )?
+                                                .into_iter()
+                                                .filter(|req| {
+                                                    req.valid_range != ValidityRange::Empty
+                                                }),
+                                            );
                                         }
                                     }
                                     if fields_validity.is_empty() {
