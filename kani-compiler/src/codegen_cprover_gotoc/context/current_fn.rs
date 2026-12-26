@@ -6,6 +6,7 @@ use crate::kani_middle::attributes::{attr_value_str, attrs_by_path};
 use cbmc::InternedString;
 use cbmc::goto_program::{Expr, Stmt};
 use rustc_data_structures::fx::FxHashMap;
+use rustc_hir::def::DefKind;
 use rustc_middle::ty::Instance as InstanceInternal;
 use rustc_middle::ty::{TyCtxt, UpvarCapture};
 use rustc_public::CrateDef;
@@ -342,6 +343,15 @@ fn compute_capture_ref_locals(
     let Some(enclosing_id) = enclosing_id else {
         return HashSet::new();
     };
+    // Only a function can carry a contract. A closure can also live in a `const` or `static`
+    // item, or in an anonymous or inline constant (an array length, a `const { .. }` block),
+    // and rustc stores no attributes in crate metadata for the last two kinds, so asking for
+    // the attributes of one from another crate panics. `std` has such closures: the
+    // initializer of the `thread_local!` key that `RandomState::new` reads, which every
+    // `HashMap::new` reaches.
+    if !matches!(tcx.def_kind(enclosing_id), DefKind::Fn | DefKind::AssocFn) {
+        return HashSet::new();
+    }
     // Cheap pre-filter: `kanitool::checked_with` marks functions that carry a
     // Kani contract, so contract closures always live (transitively) inside
     // one. This mirrors `KaniAttributes::has_contract`, but works on internal
