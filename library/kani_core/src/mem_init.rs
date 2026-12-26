@@ -207,8 +207,8 @@ macro_rules! kani_mem_init {
                 }
             }
 
-            /// As [Self::set_slice], but leave the state of the bytes that `keep` marks unchanged:
-            /// the bytes of unions nested in the type, whose state does not follow from the type.
+            /// As [Self::set_slice], but leave the state of the bytes that `keep` marks unchanged,
+            /// e.g. the bytes of nested unions, whose state does not follow from the type.
             #[kanitool::disable_checks(pointer)]
             pub fn set_slice_keep<const LAYOUT_SIZE: usize>(
                 &mut self,
@@ -390,7 +390,7 @@ macro_rules! kani_mem_init {
             }
         }
 
-        /// As [set_ptr_initialized], but leave the bytes that `keep` marks (nested unions) unchanged.
+        /// As [set_ptr_initialized], but leave the bytes that `keep` marks unchanged.
         #[kanitool::disable_checks(pointer)]
         #[kanitool::fn_marker = "SetPtrInitializedKeepModel"]
         fn set_ptr_initialized_keep<const LAYOUT_SIZE: usize, T>(
