@@ -848,14 +848,7 @@ impl GotocCtx<'_, '_> {
                 )
             }
             TyKind::RigidTy(RigidTy::Slice(elemt)) => {
-                let offset_e = Expr::int_constant(offset, Type::size_t());
-                let idxe = if from_end {
-                    let length =
-                        before.fat_ptr_goto_expr.clone().unwrap().member("len", &self.symbol_table);
-                    length.sub(offset_e)
-                } else {
-                    offset_e
-                };
+                let idxe = self.codegen_slice_constant_index(&before, offset, from_end);
                 // The base expression is a pointer to the data if the slice was reached by
                 // dereferencing a fat pointer, but it is a flexible array if the slice was
                 // reached by a field projection on an unsized ADT (e.g. the trailing
@@ -876,6 +869,49 @@ impl GotocCtx<'_, '_> {
                 x
             ),
         }
+    }
+
+    /// The index into the slice `before` that a `ConstantIndex` with these fields stands for.
+    fn codegen_slice_constant_index(
+        &self,
+        before: &ProjectedPlace,
+        offset: u64,
+        from_end: bool,
+    ) -> Expr {
+        let offset = Expr::int_constant(offset, Type::size_t());
+        if from_end {
+            let fat_ptr = before.fat_ptr_goto_expr.clone().unwrap();
+            fat_ptr.member("len", &self.symbol_table).sub(offset)
+        } else {
+            offset
+        }
+    }
+
+    /// If the projection `step` of `place` indexes a slice, whether its offset in bytes fits in an
+    /// `isize`. The length in a raw slice pointer can have any value, so a bounds check does not
+    /// ensure this.
+    pub fn codegen_slice_index_fits_isize(
+        &mut self,
+        place: &Place,
+        step: usize,
+        loc: Location,
+    ) -> Option<Expr> {
+        let slice = Place { local: place.local, projection: place.projection[..step].to_vec() };
+        let TyKind::RigidTy(RigidTy::Slice(elem_ty)) = self.place_ty_stable(&slice).kind() else {
+            return None;
+        };
+        let index = match place.projection[step] {
+            ProjectionElem::Index(local) => self.codegen_local(local, loc),
+            ProjectionElem::ConstantIndex { offset, from_end, .. } => {
+                let slice = self.codegen_place_stable(&slice, loc).ok()?;
+                self.codegen_slice_constant_index(&slice, offset, from_end)
+            }
+            ProjectionElem::Subslice { from, .. } => Expr::int_constant(from, Type::size_t()),
+            _ => return None,
+        };
+        let max_index =
+            (isize::MAX as u64).checked_div(self.layout_of_stable(elem_ty).size.bytes());
+        max_index.map(|max| index.le(Expr::int_constant(max, Type::size_t())))
     }
 
     pub fn codegen_idx_array(&mut self, arr: Expr, idx: Expr) -> Expr {

@@ -813,7 +813,16 @@ impl GotocCtx<'_, '_> {
                             loc,
                         )
                     }
-                    None => place_ref,
+                    None => {
+                        match self.codegen_raw_ptr_projection_check(p, place_ref.clone(), loc) {
+                            Some(check) => Expr::statement_expression(
+                                vec![check, place_ref.as_stmt(loc)],
+                                place_ref_type,
+                                loc,
+                            ),
+                            None => place_ref,
+                        }
+                    }
                 }
             }
             Rvalue::Len(p) => self.codegen_rvalue_len(p, loc),

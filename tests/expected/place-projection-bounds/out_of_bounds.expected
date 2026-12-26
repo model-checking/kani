@@ -1,0 +1,97 @@
+Checking harness field_of_null...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function field_of_null
+
+VERIFICATION:- FAILED
+
+Checking harness mut_field_of_null...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function mut_field_of_null
+
+VERIFICATION:- FAILED
+
+Checking harness addr_of_field_of_null...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function addr_of_field_of_null
+
+VERIFICATION:- FAILED
+
+Checking harness zst_field_of_null...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function zst_field_of_null
+
+VERIFICATION:- FAILED
+
+Checking harness field_of_dangling...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function field_of_dangling
+
+VERIFICATION:- FAILED
+
+Checking harness field_of_one_past_the_end...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function field_of_one_past_the_end
+
+VERIFICATION:- FAILED
+
+Checking harness nested_field_past_the_allocation...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function nested_field_past_the_allocation
+
+VERIFICATION:- FAILED
+
+Checking harness index_past_the_allocation...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function index_past_the_allocation
+
+VERIFICATION:- FAILED
+
+Checking harness slice_index_past_the_allocation...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function slice_index_past_the_allocation
+
+VERIFICATION:- FAILED
+
+Checking harness slice_index_with_wrapping_offset...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function slice_index_with_wrapping_offset
+
+VERIFICATION:- FAILED
+
+Checking harness slice_pattern_with_wrapping_offset...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function slice_pattern_with_wrapping_offset
+
+VERIFICATION:- FAILED
+
+Checking harness unsized_field_of_null...
+
+Status: FAILURE\
+Description: "place projection failure: pointer must stay in bounds of its allocation"\
+in function unsized_field_of_null
+
+VERIFICATION:- FAILED
+
+Complete - 0 successfully verified harnesses, 12 failures, 12 total.
