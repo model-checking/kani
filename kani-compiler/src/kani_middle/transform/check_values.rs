@@ -56,6 +56,17 @@ pub struct ValidValuePass {
     pub kani_functions: HashMap<KaniFunction, FnDef>,
 }
 
+impl ValidValuePass {
+    /// Whether `instance` is defined in the crate of the Kani library: `kani`, or `core` when Kani
+    /// verifies the standard library. Kani's functions all come from that crate.
+    fn kani_library_defines(&self, instance: Instance) -> bool {
+        self.kani_functions
+            .values()
+            .next()
+            .is_some_and(|def| def.krate().id == instance.def.krate().id)
+    }
+}
+
 impl TransformPass for ValidValuePass {
     fn transformation_type() -> TransformationType
     where
@@ -80,9 +91,11 @@ impl TransformPass for ValidValuePass {
         // Kani's own functions are not instrumented, nor are the instrumentation models of the
         // validity and initialization checks, which have helpers without markers: the model of
         // untyped writes reads its state through a reference, and checking that read would call
-        // the model again.
+        // the model again. The models are recognized by their path, so only those of the Kani
+        // library count: user code whose path looks the same is checked.
         if !harness
-            && (KaniFunction::try_from(instance).is_ok() || is_instrumentation_model(instance))
+            && (KaniFunction::try_from(instance).is_ok()
+                || (self.kani_library_defines(instance) && is_instrumentation_model(instance)))
         {
             return (false, body);
         }
