@@ -60,6 +60,7 @@ pub fn nonnull_pointee(ty: Ty) -> Option<Ty> {
 ///
 /// Use this instead of [`Rvalue::ty`]. For a [`Rvalue::ThreadLocalRef`], that method returns the
 /// type of the static, but the value is a pointer to the static.
+#[allow(clippy::disallowed_methods)]
 pub fn rvalue_ty(rvalue: &Rvalue, locals: &[LocalDecl]) -> Ty {
     if let Rvalue::ThreadLocalRef(item) = rvalue {
         return tls::with(|tcx| {
