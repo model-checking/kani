@@ -34,5 +34,7 @@ fn check_exists() {
 #[kani::proof]
 fn check_unbounded() {
     assert!(kani::forall!(|i| i.wrapping_add(0) == i));
+    // This only shows that the code compiles: a false `exists!` with a method call can verify too.
+    // See https://github.com/model-checking/kani/issues/5439
     assert!(kani::exists!(|i| i.wrapping_add(0) == i));
 }
