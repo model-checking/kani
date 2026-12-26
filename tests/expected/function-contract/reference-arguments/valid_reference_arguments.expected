@@ -1,0 +1,29 @@
+first.safety_check\
+- Status: SUCCESS\
+- Description: "`first` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable"
+
+set.safety_check\
+- Status: SUCCESS\
+- Description: "`set` is replaced by its contract, so its reference argument `x` must be non-null, aligned and dereferenceable"
+
+empty_len.safety_check\
+- Status: SUCCESS\
+- Description: "`empty_len` is replaced by its contract, so its reference argument `x` must be non-null, aligned and dereferenceable"
+
+len.safety_check\
+- Status: SUCCESS\
+- Description: "`len` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable"
+
+str_len.safety_check\
+- Status: SUCCESS\
+- Description: "`str_len` is replaced by its contract, so its reference argument `s` must be non-null, aligned and dereferenceable"
+
+area_of.safety_check\
+- Status: SUCCESS\
+- Description: "`area_of` is replaced by its contract, so its reference argument `shape` must be non-null, aligned and dereferenceable"
+
+or_zero.safety_check\
+- Status: SUCCESS\
+- Description: "`or_zero` is replaced by its contract, so the reference `value.Some.0` in its arguments must be non-null, aligned and dereferenceable"
+
+Complete - 16 successfully verified harnesses, 0 failures, 16 total.
