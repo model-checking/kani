@@ -1,0 +1,17 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in option_matches
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in tagged_matches
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in tagged_match_arms
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in niche_matches
+
+Verification failed for - option_matches
+Verification failed for - tagged_matches
+Verification failed for - tagged_match_arms
+Verification failed for - niche_matches
+Complete - 0 successfully verified harnesses, 4 failures, 4 total.

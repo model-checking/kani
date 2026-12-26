@@ -1,0 +1,21 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in mem_init::is_some
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in valid_value::write_element
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in proofs_kani::mem_init::is_some
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<mem_init::Word>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in helpers::is_some
+
+Verification failed for - crate_mem_init_discriminant
+Verification failed for - crate_valid_value_slice_write
+Verification failed for - module_mem_init_discriminant
+Verification failed for - std_read_of_module_type
+Verification failed for - helpers_discriminant
+Complete - 1 successfully verified harnesses, 5 failures, 6 total.
