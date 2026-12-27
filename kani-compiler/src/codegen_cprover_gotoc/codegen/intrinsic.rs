@@ -2027,18 +2027,19 @@ impl GotocCtx<'_, '_> {
         );
 
         // Check that computing `count` in bytes would not overflow
-        let (count_bytes, overflow_check) = self.count_in_bytes(
-            count.clone(),
-            pointee_type_stable(dst_typ).unwrap(),
-            Type::size_t(),
-            "write_bytes",
-            loc,
-        );
+        let pointee_type = pointee_type_stable(dst_typ).unwrap();
+        let (count_bytes, overflow_check) =
+            self.count_in_bytes(count.clone(), pointee_type, Type::size_t(), "write_bytes", loc);
 
-        let memset_call = BuiltinFn::Memset.call(vec![dst, val, count_bytes], loc);
+        let memset_stmt = if self.is_zst_stable(pointee_type) {
+            // `memset` requires a valid object, even to write zero bytes
+            Stmt::skip(loc)
+        } else {
+            BuiltinFn::Memset.call(vec![dst, val, count_bytes], loc).as_stmt(loc)
+        };
         Stmt::if_then_else(
             count.clone().gt(Expr::int_constant(0, count.typ().clone())),
-            Stmt::block(vec![align_check, overflow_check, memset_call.as_stmt(loc)], loc),
+            Stmt::block(vec![align_check, overflow_check, memset_stmt], loc),
             None,
             loc,
         )
