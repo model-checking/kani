@@ -51,6 +51,20 @@ mod invalid_access {
         assert!(can_dereference(raw_ptr));
     }
 
+    #[kani::proof]
+    pub fn check_uninhabited() {
+        enum Void {}
+        #[allow(dead_code)]
+        struct S(u8, Void);
+
+        let byte: u8 = 0;
+        let p: *const S = &raw const byte as *const S;
+        assert!(!can_dereference(p));
+
+        let p: *const Void = &raw const byte as *const Void;
+        assert!(!can_dereference(p));
+    }
+
     unsafe fn new_dead_ptr<T>(val: T) -> *const T {
         let local = val;
         &local as *const _
