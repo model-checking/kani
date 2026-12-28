@@ -4,7 +4,7 @@
 //! Implementation of the loop contracts code generation.
 //!
 
-use crate::sysroot::early_exit::early_exit_error;
+use crate::sysroot::early_exit::{early_exit_error, early_exit_error_in_closure_body};
 use proc_macro::TokenStream;
 use proc_macro2_diagnostics::{Diagnostic, Level};
 use quote::{format_ident, quote, quote_spanned};
@@ -904,10 +904,23 @@ fn callee_invariant_closure(inv_expr: Expr, other_invariants: Vec<Expr>) -> syn:
         for other in invariants {
             combined = parse_quote! { (#combined) && (#other) };
         }
-        return Ok(parse_quote! { || -> bool { #combined } });
+        return Ok(parse_quote! {
+            || -> bool {
+                let __kani_invariant: bool = #combined;
+                kani::internal::clause_effects_check(__kani_invariant)
+            }
+        });
     }
     if invariants.len() == 1 {
-        return Ok(invariants.remove(0));
+        let mut expr = invariants.remove(0);
+        if let Expr::Closure(ref mut closure) = expr {
+            let body = &closure.body;
+            closure.body = Box::new(parse_quote!({
+                let __kani_invariant: bool = #body;
+                kani::internal::clause_effects_check(__kani_invariant)
+            }));
+        }
+        return Ok(expr);
     }
 
     let mut outer_inputs: Vec<syn::Pat> = Vec::with_capacity(max_arity);
@@ -948,15 +961,40 @@ fn callee_invariant_closure(inv_expr: Expr, other_invariants: Vec<Expr>) -> syn:
         });
     }
     let body = combined.expect("at least one invariant");
-    Ok(parse_quote! { |#(#outer_inputs),*| -> bool { #body } })
+    Ok(parse_quote! {
+        |#(#outer_inputs),*| -> bool {
+            let __kani_invariant: bool = #body;
+            kani::internal::clause_effects_check(__kani_invariant)
+        }
+    })
 }
 
 fn expand_callee_loop_invariant(
+    original_item: TokenStream,
     loop_stmt: Stmt,
     inv_expr: Expr,
     other_invariants: Vec<Expr>,
     modifies_targets: Option<Vec<Expr>>,
 ) -> TokenStream {
+    let early_exit = std::iter::once(&inv_expr)
+        .chain(&other_invariants)
+        .find_map(|expr| match expr {
+            Expr::Closure(closure) => {
+                early_exit_error_in_closure_body(&closure.body, "loop_invariant")
+            }
+            _ => early_exit_error(expr, "loop_invariant"),
+        })
+        .or_else(|| {
+            modifies_targets
+                .iter()
+                .flatten()
+                .find_map(|target| early_exit_error(target, "loop_modifies"))
+        });
+    if let Some(early_exit) = early_exit {
+        early_exit.emit();
+        return original_item;
+    }
+
     let loop_id = generate_unique_id_from_span(&loop_stmt);
     let original_span = inv_expr.span();
     let call_span = match &loop_stmt {
@@ -987,15 +1025,24 @@ fn expand_callee_loop_invariant(
 
     let (modifies_stmts, modifies_arg) = match modifies_targets {
         Some(targets) => {
-            let ident = format_ident!("kani_callee_loop_modifies");
+            let mixed_site = proc_macro2::Span::mixed_site();
+            let ident = proc_macro2::Ident::new("kani_callee_loop_modifies", mixed_site);
             let stmts: Vec<Stmt> = if targets.is_empty() {
+                let empty = proc_macro2::Ident::new("__kani_empty_loop_clause", mixed_site);
                 parse_quote! {
-                    let __kani_empty_loop_clause = ();
-                    let #ident = &__kani_empty_loop_clause;
+                    let #empty = ();
+                    let #ident = &#empty;
                 }
             } else {
+                let reject_moves_stmt = reject_moves_mut(quote!((#(&(#targets),)*)));
                 parse_quote! {
-                    let #ident = (#(#targets,)*);
+                    #reject_moves_stmt
+                    kani::internal::enter_contract_clause();
+                    let #ident;
+                    #ident = (#(#targets,)*);
+                    let _ = &#ident;
+                    kani::internal::clause_effects_check(());
+                    kani::internal::exit_contract_clause();
                 }
             };
             (stmts, quote!(#ident))
@@ -1060,6 +1107,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
     if is_callee_loop_stmt(&loop_stmt) {
         let inv_expr: Expr = parse_macro_input!(attr as Expr);
         return expand_callee_loop_invariant(
+            original_item,
             loop_stmt,
             inv_expr,
             other_invariants,

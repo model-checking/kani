@@ -1,0 +1,6 @@
+Failed Checks: contract clause changes memory that it did not allocate
+Failed Checks: contract clause panics: boom
+Failed Checks: contract clause assumes a condition that does not always hold
+Failed Checks: contract clause changes memory that it did not allocate
+Failed Checks: contract clause changes memory that it did not allocate
+Complete - 0 successfully verified harnesses, 5 failures, 5 total.

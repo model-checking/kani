@@ -337,7 +337,9 @@ impl LoopContractPass {
         body.var_debug_info()
             .iter()
             .filter(|info| {
-                info.name == "kani_loop_modifies" || info.name == "__kani_empty_loop_clause"
+                info.name == "kani_loop_modifies"
+                    || info.name == "kani_callee_loop_modifies"
+                    || info.name == "__kani_empty_loop_clause"
             })
             .filter_map(|info| info.local())
             .collect()
@@ -1514,7 +1516,10 @@ impl LoopContractPass {
                 name.contains(loop_id)
                     || matches!(
                         *name,
-                        "kani_loop_modifies" | "kani_loop_decreases" | "__kani_empty_loop_clause"
+                        "kani_loop_modifies"
+                            | "kani_callee_loop_modifies"
+                            | "kani_loop_decreases"
+                            | "__kani_empty_loop_clause"
                     )
             }
         };
@@ -2132,7 +2137,9 @@ fn remap_statement(stmt: &mut Statement, local_map: &[Local]) {
         | StatementKind::SetDiscriminant { place: p, .. }
         | StatementKind::PlaceMention(p)
         | StatementKind::AscribeUserType { place: p, .. } => remap_place(p, local_map),
-        StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+        StatementKind::StorageLive(l)
+        | StatementKind::StorageDead(l)
+        | StatementKind::StorageAlloc(l) => {
             *l = local_map[*l];
         }
         StatementKind::Intrinsic(NonDivergingIntrinsic::Assume(op)) => {
@@ -2504,8 +2511,8 @@ fn closure_captures_are_immutable(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
     // Verify the closure body never reassigns any capture field of `*self` (`local 1`) directly.
     let internal_inst = rustc_middle::ty::Instance::resolve_closure(
         tcx,
-        *def_id,
-        *args,
+        def_id,
+        args,
         rustc_middle::ty::ClosureKind::FnMut,
     );
     let stable_inst = rustc_internal::stable(internal_inst);

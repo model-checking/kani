@@ -955,6 +955,12 @@ fn skip_body(kani: &KaniLibrary, instance: Instance) -> bool {
             | KaniModel::SizeOfDynObject
             | KaniModel::SizeOfSliceObject
             | KaniModel::SizeOfVal
+            // Unlike `RunLoopContract` (whose body is copied into a user-crate register function),
+            // these models are called directly as the clause wrappers of callee loop contracts and
+            // must be analyzed by `ClauseEffectPass` so their closures are checked for effects.
+            | KaniModel::RunCalleeLoopContract0
+            | KaniModel::RunCalleeLoopContract1
+            | KaniModel::RunCalleeLoopContract2
             | KaniModel::WriteAnySlice
             | KaniModel::WriteAnySlim
             | KaniModel::WriteAnyStr => false,

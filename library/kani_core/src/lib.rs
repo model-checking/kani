@@ -897,7 +897,10 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "RunCalleeLoopContract0Model"]
             fn run_callee_loop_contract_0<F: Fn() -> bool>(func: &F) -> bool {
-                func()
+                enter_contract_clause();
+                let result = clause_effects_check(func());
+                exit_contract_clause();
+                result
             }
 
             /// Evaluates a call-site loop invariant closure (arity 1: accumulator/collection)
@@ -907,7 +910,10 @@ macro_rules! kani_intrinsics {
             #[inline(never)]
             #[kanitool::fn_marker = "RunCalleeLoopContract1Model"]
             fn run_callee_loop_contract_1<F: Fn(&A) -> bool, A>(func: &F, acc: &A) -> bool {
-                func(acc)
+                enter_contract_clause();
+                let result = clause_effects_check(func(acc));
+                exit_contract_clause();
+                result
             }
 
             /// Evaluates a call-site loop invariant closure (arity 2: accumulator and iterator)
@@ -921,7 +927,10 @@ macro_rules! kani_intrinsics {
                 acc: &A,
                 iter: &I,
             ) -> bool {
-                func(acc, iter)
+                enter_contract_clause();
+                let result = clause_effects_check(func(acc, iter));
+                exit_contract_clause();
+                result
             }
 
             /// This is used by contracts to select which version of the contract to use during codegen.
