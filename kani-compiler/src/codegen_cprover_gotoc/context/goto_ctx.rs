@@ -19,14 +19,15 @@ use super::vtable_ctx::VtableCtx;
 use crate::codegen_cprover_gotoc::UnsupportedConstructs;
 use crate::codegen_cprover_gotoc::overrides::{
     GotocHooks, QUANTIFIER_SAFETY_CHECK_ERROR, fn_hooks, has_quantifier_safety_check,
+    quantifier_callees,
 };
 use crate::codegen_cprover_gotoc::utils::full_crate_name;
 use crate::kani_middle::kani_functions::KaniFunction;
 use crate::kani_middle::transform::BodyTransformation;
 use crate::kani_queries::QueryDb;
 use cbmc::goto_program::{
-    CIntType, DatatypeComponent, Expr, ExprValue, Location, Stmt, StmtBody, SwitchCase, Symbol,
-    SymbolTable, SymbolValues, Type, UnaryOperator,
+    DatatypeComponent, Expr, ExprValue, Location, Stmt, StmtBody, SwitchCase, Symbol, SymbolTable,
+    SymbolValues, Type, UnaryOperator,
 };
 use cbmc::utils::aggr_tag;
 use cbmc::{InternedString, MachineModel};
@@ -107,6 +108,8 @@ pub struct GotocCtx<'tcx, 'r> {
     pub current_stmt_loc: Location,
     /// Source spans of quantified variables, retained for post-pass diagnostics.
     pub quantifier_spans: HashMap<InternedString, Span>,
+    /// Whether each instance of Kani's offset model has zero-sized elements.
+    pub quantifier_offsets: HashMap<InternedString, bool>,
     /// Quantified variables whose predicates may lose checks during pure extraction.
     pub checked_quantifiers: HashSet<InternedString>,
     /// The foreign functions that the harness takes as function pointers, by symbol, with their
@@ -150,6 +153,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
             loop_modifies: HashMap::new(),
             current_stmt_loc: Location::none(),
             quantifier_spans: HashMap::new(),
+            quantifier_offsets: HashMap::new(),
             checked_quantifiers: HashSet::new(),
             clause_foreign_fn_ptrs: vec![],
             enforced_contract_instance: None,
@@ -710,6 +714,16 @@ impl GotocCtx<'_, '_> {
     }
 }
 
+#[derive(Default)]
+struct QuantifierCalls {
+    /// Only callees on the current path, including bodies checked without inlining.
+    active: HashSet<InternedString>,
+    /// The inlined value omits checks that must run in the original predicate.
+    check_predicate: bool,
+    /// Skipped bodies whose entire call graph has already been checked.
+    checked_skipped: HashSet<InternedString>,
+}
+
 /// Quantifiers Related
 impl GotocCtx<'_, '_> {
     /// Find all quantifier expressions and recursively inline functions in the quantifier bodies.
@@ -742,75 +756,61 @@ impl GotocCtx<'_, '_> {
             // lhs = typecast(qex, c_bool)
             // where qex is either a forall-expression or an exists-expression.
             StmtBody::Assign { lhs, rhs } => {
-                let new_rhs = match &rhs.value() {
-                    ExprValue::Typecast(quantified_expr) => match &quantified_expr.value() {
-                        ExprValue::Forall { variable, domain } => {
-                            let span = self.quantifier_span(variable);
-                            // We store the function symbols we have inlined to avoid recursion.
-                            let mut visited_func_symbols: HashSet<InternedString> = HashSet::new();
-                            // We count the number of function that we have inlined, and use the count to
-                            // make inlined labeled unique.
-                            //let mut suffix_count: u16 = 0;
-
-                            let end_stmt = Stmt::code_expression(
-                                self.inline_function_calls_in_expr(
-                                    domain,
-                                    &mut visited_func_symbols,
-                                    suffix_count,
-                                    span,
-                                )
-                                .unwrap(),
-                                *domain.location(),
-                            );
-
-                            // Make the result a statement expression.
-                            let res = Expr::forall_expr(
-                                Type::Bool,
-                                variable.clone(),
-                                Expr::statement_expression(
-                                    vec![Stmt::skip(*domain.location()), end_stmt],
-                                    Type::Bool,
-                                    *domain.location(),
-                                ),
-                            );
-                            res.cast_to(Type::CInteger(CIntType::Bool))
-                        }
-                        ExprValue::Exists { variable, domain } => {
-                            let span = self.quantifier_span(variable);
-                            // We store the function symbols we have inlined to avoid recursion.
-                            let mut visited_func_symbols: HashSet<InternedString> = HashSet::new();
-                            // We count the number of function that we have inlined, and use the count to
-                            // make inlined labeled unique.
-                            let mut suffix_count = 0;
-
-                            let end_stmt = Stmt::code_expression(
-                                self.inline_function_calls_in_expr(
-                                    domain,
-                                    &mut visited_func_symbols,
-                                    &mut suffix_count,
-                                    span,
-                                )
-                                .unwrap(),
-                                *domain.location(),
-                            );
-
-                            // Make the result a statement expression.
-                            let res = Expr::exists_expr(
-                                Type::Bool,
-                                variable.clone(),
-                                Expr::statement_expression(
-                                    vec![Stmt::skip(*domain.location()), end_stmt],
-                                    Type::Bool,
-                                    *domain.location(),
-                                ),
-                            );
-                            res.cast_to(Type::CInteger(CIntType::Bool))
-                        }
-                        _ => return None,
-                    },
+                let ExprValue::Typecast(quantified_expr) = rhs.value() else { return None };
+                let (variable, domain, exists) = match quantified_expr.value() {
+                    ExprValue::Forall { variable, domain } => (variable, domain, false),
+                    ExprValue::Exists { variable, domain } => (variable, domain, true),
                     _ => return None,
                 };
-                Some(Stmt::assign(lhs.clone(), new_rhs, *stmt.location()))
+
+                let mut calls = QuantifierCalls::default();
+                let value = self
+                    .inline_function_calls_in_expr(
+                        domain,
+                        &mut calls,
+                        suffix_count,
+                        self.quantifier_span(variable),
+                    )
+                    .unwrap();
+                // CBMC can misinterpret existential statement expressions (CBMC #9189).
+                // For predicates checked separately, use the negation of a universal.
+                let negate = exists && calls.check_predicate;
+                let value = if negate { value.not() } else { value };
+                let loc = *domain.location();
+                let body = Expr::statement_expression(
+                    vec![Stmt::skip(loc), value.as_stmt(loc)],
+                    Type::Bool,
+                    loc,
+                );
+                let new_rhs = if negate {
+                    Expr::forall_expr(Type::Bool, variable.clone(), body).not()
+                } else if exists {
+                    Expr::exists_expr(Type::Bool, variable.clone(), body)
+                } else {
+                    Expr::forall_expr(Type::Bool, variable.clone(), body)
+                }
+                .cast_to(rhs.typ().clone());
+                let assign = Stmt::assign(lhs.clone(), new_rhs, *stmt.location());
+                if !calls.check_predicate {
+                    return Some(assign);
+                }
+
+                // Check the original predicate at an arbitrary in-range index. End that path
+                // so that assumptions or writes in the predicate cannot affect the proof.
+                let ExprValue::BinOp { lhs: range, rhs: predicate, .. } = domain.value() else {
+                    unreachable!("expected a range and a quantifier predicate")
+                };
+                let loc = *stmt.location();
+                let checks = Stmt::block(
+                    vec![
+                        variable.clone().assign(Expr::nondet(variable.typ().clone()), loc),
+                        Stmt::assume(range.clone(), loc),
+                        predicate.clone().as_stmt(loc),
+                        Stmt::assume(Expr::bool_false(), loc),
+                    ],
+                    loc,
+                );
+                Some(Expr::nondet(Type::Bool).if_then_else(checks, Some(assign), loc))
             }
             // Recursively find quantifier expressions.
             StmtBody::Block(old_stmts) => {
@@ -963,13 +963,39 @@ impl GotocCtx<'_, '_> {
         unreachable!("rustc should have aborted after the quantifier error")
     }
 
+    fn enter_quantifier_call(&self, calls: &mut QuantifierCalls, id: InternedString, span: Span) {
+        if !calls.active.insert(id) {
+            self.quantifier_error(span, "Detected recursions in the usage of quantifiers.".into());
+        }
+    }
+
+    /// Check calls omitted from the quantified value without constructing inlined bodies.
+    /// Calls in arguments belong to the caller, so they are siblings of the call itself.
+    fn check_skipped_quantifier_calls(&self, stmt: &Stmt, calls: &mut QuantifierCalls, span: Span) {
+        for id in quantifier_callees(stmt) {
+            if calls.checked_skipped.contains(&id) {
+                continue;
+            }
+            if let Some(symbol) = self.symbol_table.lookup(id)
+                && let SymbolValues::Stmt(body) = &symbol.value
+            {
+                self.enter_quantifier_call(calls, id, span);
+                if !self.queries.args().ub_check.is_empty() && has_quantifier_safety_check(body) {
+                    self.quantifier_error(span, QUANTIFIER_SAFETY_CHECK_ERROR.to_owned());
+                }
+                self.check_skipped_quantifier_calls(body, calls, span);
+                calls.active.remove(&id);
+                calls.checked_skipped.insert(id);
+            }
+        }
+    }
+
     /// Recursively inline all function calls in `expr`.
-    /// `visited_func_symbols` contain all function symbols in the stack.
     /// `suffix_count` is used to make inlined labels unique.
     fn inline_function_calls_in_expr(
         &self,
         expr: &Expr,
-        visited_func_symbols: &mut HashSet<InternedString>,
+        calls: &mut QuantifierCalls,
         suffix_count: &mut u16,
         span: Span,
     ) -> Option<Expr> {
@@ -1001,16 +1027,6 @@ impl GotocCtx<'_, '_> {
                         // }
                         // where res is the end expression of the statement expression.
 
-                        // Keep suffix unique in difference inlining.
-                        *suffix_count += 1;
-
-                        // Use call stacks to avoid recursion.
-                        assert!(
-                            !visited_func_symbols.contains(identifier),
-                            "Detected recursions in the usage of quantifiers."
-                        );
-                        visited_func_symbols.insert(*identifier);
-
                         // All callee bodies are available here, including inline(never) helpers.
                         if !self.queries.args().ub_check.is_empty()
                             && has_quantifier_safety_check(function_body)
@@ -1018,59 +1034,73 @@ impl GotocCtx<'_, '_> {
                             self.quantifier_error(span, QUANTIFIER_SAFETY_CHECK_ERROR.to_owned());
                         }
 
-                        let inlined_body: &Stmt = function_body;
-                        let mut stmts_of_inlined_body: Vec<Stmt> =
-                            inlined_body.get_stmts().unwrap().clone();
-
-                        // Substitute parameters with arguments in the function body.
-                        if let Some(parameters) = self.symbol_table.lookup_parameters(*identifier) {
-                            // Create decl statements of parameters.
-                            let mut param_decls: Vec<Stmt> = parameters
-                                .iter()
-                                .zip(arguments.iter())
-                                .map(|(param, arg)| {
-                                    Stmt::decl(
-                                        Expr::symbol_expression(*param, arg.typ().clone()),
-                                        None,
-                                        *arg.location(),
-                                    )
-                                })
-                                .collect();
-
-                            // Create assignment statements from arguments to parameters.
-                            let mut param_assigs: Vec<Stmt> = parameters
-                                .iter()
-                                .zip(arguments.iter())
-                                .map(|(param, arg)| {
-                                    Stmt::assign(
-                                        Expr::symbol_expression(*param, arg.typ().clone()),
-                                        arg.clone(),
-                                        *arg.location(),
-                                    )
-                                })
-                                .collect();
-
-                            // Prepend the assignments to stmts_of_inlined_body
-                            param_decls.append(&mut param_assigs);
-                            param_decls.append(&mut stmts_of_inlined_body);
-                            stmts_of_inlined_body = param_decls;
+                        // The offset model branches through bounds, overflow, and allocation checks.
+                        // Inlining those branches can make CBMC discard even a bounded forall.
+                        // Use the element offset for the value and check the full model separately.
+                        if let Some(&is_zst) = self.quantifier_offsets.get(identifier)
+                            && let [ptr, count] = arguments.as_slice()
+                            && count.typ() == &Type::size_t()
+                        {
+                            calls.check_predicate = true;
+                            if is_zst {
+                                // The pointer is unchanged, but evaluating the count can call helpers.
+                                self.check_skipped_quantifier_calls(
+                                    &count.clone().as_stmt(*count.location()),
+                                    calls,
+                                    span,
+                                );
+                                return self.inline_function_calls_in_expr(
+                                    ptr,
+                                    calls,
+                                    suffix_count,
+                                    span,
+                                );
+                            }
+                            return self.inline_function_calls_in_expr(
+                                &ptr.clone().plus(count.clone()),
+                                calls,
+                                suffix_count,
+                                span,
+                            );
                         }
 
-                        let count_return: usize = stmts_of_inlined_body
-                            .clone()
-                            .iter()
-                            .map(|stmt: &Stmt| Self::count_return_stmts(stmt))
-                            .sum();
-                        // The function is a void function, we safely ignore it.
+                        let count_return = Self::count_return_stmts(function_body);
                         if count_return == 0 {
+                            // There is no value to inline, but the call can still panic.
+                            calls.check_predicate = true;
+                            self.check_skipped_quantifier_calls(
+                                &expr.clone().as_stmt(*expr.location()),
+                                calls,
+                                span,
+                            );
                             return None;
                         }
-                        // For simplicity, we currently only handle cases with one return statement.
+                        // Only single-return bodies are supported.
                         assert_eq!(count_return, 1);
 
+                        // Arguments are evaluated in the caller, before entering the callee.
+                        let mut stmts = Vec::new();
+                        if let Some(parameters) = self.symbol_table.lookup_parameters(*identifier) {
+                            for (param, arg) in parameters.iter().zip(arguments) {
+                                let value = self.inline_function_calls_in_expr(
+                                    arg,
+                                    calls,
+                                    suffix_count,
+                                    span,
+                                )?;
+                                let symbol = Expr::symbol_expression(*param, arg.typ().clone());
+                                stmts.push(Stmt::decl(symbol.clone(), None, *arg.location()));
+                                stmts.push(Stmt::assign(symbol, value, *arg.location()));
+                            }
+                        }
+
+                        self.enter_quantifier_call(calls, *identifier, span);
+                        *suffix_count += 1;
                         // Make labels in the inlined body unique.
                         let suffix = format!("_{suffix_count}");
-                        stmts_of_inlined_body = stmts_of_inlined_body
+                        let mut stmts_of_inlined_body: Vec<_> = function_body
+                            .get_stmts()
+                            .unwrap()
                             .iter()
                             .map(|stmt| Self::append_suffix_to_stmt(stmt, &suffix))
                             .collect();
@@ -1090,21 +1120,15 @@ impl GotocCtx<'_, '_> {
                         stmts_of_inlined_body
                             .push(Stmt::code_expression(end_stmt.unwrap(), *expr.location()));
 
-                        // Recursively inline function calls in the function body.
-                        let res = self.inline_function_calls_in_expr(
-                            &Expr::statement_expression(
-                                stmts_of_inlined_body,
-                                expr.typ().clone(),
-                                *expr.location(),
-                            ),
-                            visited_func_symbols,
-                            suffix_count,
-                            span,
-                        );
-
-                        visited_func_symbols.remove(identifier);
-
-                        return res;
+                        stmts.extend(stmts_of_inlined_body.iter().filter_map(|stmt| {
+                            self.inline_function_calls_in_stmt(stmt, calls, suffix_count, span)
+                        }));
+                        calls.active.remove(identifier);
+                        return Some(Expr::statement_expression(
+                            stmts,
+                            expr.typ().clone(),
+                            *expr.location(),
+                        ));
                     } else {
                         let name = self
                             .symbol_table
@@ -1125,35 +1149,20 @@ impl GotocCtx<'_, '_> {
             // Recursively inline function calls in ops.
             ExprValue::BinOp { op, lhs, rhs } => {
                 return Some(
-                    self.inline_function_calls_in_expr(
-                        lhs,
-                        visited_func_symbols,
-                        suffix_count,
-                        span,
-                    )
-                    .unwrap()
-                    .binop(
-                        *op,
-                        self.inline_function_calls_in_expr(
-                            rhs,
-                            visited_func_symbols,
-                            suffix_count,
-                            span,
-                        )
-                        .unwrap(),
-                    ),
+                    self.inline_function_calls_in_expr(lhs, calls, suffix_count, span)
+                        .unwrap()
+                        .binop(
+                            *op,
+                            self.inline_function_calls_in_expr(rhs, calls, suffix_count, span)
+                                .unwrap(),
+                        ),
                 );
             }
             ExprValue::StatementExpression { statements, location: _ } => {
                 let inlined_stmts: Vec<Stmt> = statements
                     .iter()
                     .filter_map(|stmt| {
-                        self.inline_function_calls_in_stmt(
-                            stmt,
-                            visited_func_symbols,
-                            suffix_count,
-                            span,
-                        )
+                        self.inline_function_calls_in_stmt(stmt, calls, suffix_count, span)
                     })
                     .collect();
                 return Some(Expr::statement_expression(
@@ -1168,43 +1177,32 @@ impl GotocCtx<'_, '_> {
     }
 
     /// Recursively inline all function calls in `stmt`.
-    /// `visited_func_symbols` contain all function symbols in the stack.
     /// `suffix_count` is used to make inlined labels unique.
     fn inline_function_calls_in_stmt(
         &self,
         stmt: &Stmt,
-        visited_func_symbols: &mut HashSet<InternedString>,
+        calls: &mut QuantifierCalls,
         suffix_count: &mut u16,
         span: Span,
     ) -> Option<Stmt> {
         match stmt.body() {
             StmtBody::Expression(expr) => self
-                .inline_function_calls_in_expr(expr, visited_func_symbols, suffix_count, span)
+                .inline_function_calls_in_expr(expr, calls, suffix_count, span)
                 .map(|inlined_expr| Stmt::code_expression(inlined_expr, *expr.location())),
             StmtBody::Assign { lhs, rhs } => self
-                .inline_function_calls_in_expr(rhs, visited_func_symbols, suffix_count, span)
+                .inline_function_calls_in_expr(rhs, calls, suffix_count, span)
                 .map(|inlined_rhs| Stmt::assign(lhs.clone(), inlined_rhs, *stmt.location())),
             StmtBody::Block(stmts) => {
                 let inlined_block = stmts
                     .iter()
                     .filter_map(|s| {
-                        self.inline_function_calls_in_stmt(
-                            s,
-                            visited_func_symbols,
-                            suffix_count,
-                            span,
-                        )
+                        self.inline_function_calls_in_stmt(s, calls, suffix_count, span)
                     })
                     .collect();
                 Some(Stmt::block(inlined_block, *stmt.location()))
             }
             StmtBody::Label { label, body } => {
-                match self.inline_function_calls_in_stmt(
-                    body,
-                    visited_func_symbols,
-                    suffix_count,
-                    span,
-                ) {
+                match self.inline_function_calls_in_stmt(body, calls, suffix_count, span) {
                     None => Some(Stmt::skip(*stmt.location()).with_label(*label)),
                     Some(inlined_body) => Some(inlined_body.with_label(*label)),
                 }
@@ -1212,12 +1210,7 @@ impl GotocCtx<'_, '_> {
             StmtBody::Switch { control, cases, default } => {
                 // Inline function calls in the discriminant expression
                 let inlined_control = self
-                    .inline_function_calls_in_expr(
-                        control,
-                        visited_func_symbols,
-                        suffix_count,
-                        span,
-                    )
+                    .inline_function_calls_in_expr(control, calls, suffix_count, span)
                     .unwrap_or_else(|| control.clone());
 
                 // Inline function calls in each case
@@ -1225,12 +1218,7 @@ impl GotocCtx<'_, '_> {
                     .iter()
                     .map(|sc| {
                         let inlined_stmt = self
-                            .inline_function_calls_in_stmt(
-                                sc.body(),
-                                visited_func_symbols,
-                                suffix_count,
-                                span,
-                            )
+                            .inline_function_calls_in_stmt(sc.body(), calls, suffix_count, span)
                             .unwrap_or_else(|| sc.body().clone());
                         SwitchCase::new(sc.case().clone(), inlined_stmt)
                     })
@@ -1238,13 +1226,8 @@ impl GotocCtx<'_, '_> {
 
                 // Inline function calls in the default case, if it exists
                 let inlined_default = default.as_ref().map(|stmt| {
-                    self.inline_function_calls_in_stmt(
-                        stmt,
-                        visited_func_symbols,
-                        suffix_count,
-                        span,
-                    )
-                    .unwrap_or_else(|| stmt.clone())
+                    self.inline_function_calls_in_stmt(stmt, calls, suffix_count, span)
+                        .unwrap_or_else(|| stmt.clone())
                 });
 
                 // Construct the new switch statement

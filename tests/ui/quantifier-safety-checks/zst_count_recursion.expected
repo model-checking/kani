@@ -1,0 +1,3 @@
+error: Detected recursions in the usage of quantifiers.
+zst_count_recursion.rs:13:13
+error: aborting due to 1 previous error

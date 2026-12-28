@@ -1,0 +1,3 @@
+error: Detected recursions in the usage of quantifiers.
+recursion.rs:12:13
+error: aborting due to 1 previous error
