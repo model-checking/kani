@@ -915,10 +915,10 @@ fn callee_invariant_closure(inv_expr: Expr, other_invariants: Vec<Expr>) -> syn:
         let mut expr = invariants.remove(0);
         if let Expr::Closure(ref mut closure) = expr {
             let body = &closure.body;
-            closure.body = Box::new(parse_quote!({
+            *closure.body = parse_quote!({
                 let __kani_invariant: bool = #body;
                 kani::internal::clause_effects_check(__kani_invariant)
-            }));
+            });
         }
         return Ok(expr);
     }
@@ -969,6 +969,77 @@ fn callee_invariant_closure(inv_expr: Expr, other_invariants: Vec<Expr>) -> syn:
     })
 }
 
+fn on_entry_param_error_in_closure(closure: &syn::ExprClosure) -> Option<Diagnostic> {
+    use std::collections::HashSet;
+    use syn::visit::{self, Visit};
+
+    struct PatIdents(HashSet<String>);
+    impl<'ast> Visit<'ast> for PatIdents {
+        fn visit_pat_ident(&mut self, i: &'ast syn::PatIdent) {
+            self.0.insert(i.ident.to_string());
+            visit::visit_pat_ident(self, i);
+        }
+    }
+    let mut params = PatIdents(HashSet::new());
+    for pat in &closure.inputs {
+        params.visit_pat(pat);
+    }
+    if params.0.is_empty() {
+        return None;
+    }
+
+    struct IdentFinder<'a> {
+        params: &'a HashSet<String>,
+        found: Option<proc_macro2::Span>,
+    }
+    impl<'ast> Visit<'ast> for IdentFinder<'_> {
+        fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+            if self.found.is_none()
+                && path.qself.is_none()
+                && let Some(ident) = path.path.get_ident()
+                && self.params.contains(&ident.to_string())
+            {
+                self.found = Some(ident.span());
+            }
+            visit::visit_expr_path(self, path);
+        }
+    }
+
+    struct OnEntryFinder<'a> {
+        params: &'a HashSet<String>,
+        error_span: Option<proc_macro2::Span>,
+    }
+    impl<'ast> Visit<'ast> for OnEntryFinder<'_> {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if self.error_span.is_none()
+                && let Expr::Path(path) = &*call.func
+                && path.path.segments.last().is_some_and(|seg| seg.ident == "on_entry")
+            {
+                let mut finder = IdentFinder { params: self.params, found: None };
+                for arg in &call.args {
+                    finder.visit_expr(arg);
+                }
+                if let Some(span) = finder.found {
+                    self.error_span = Some(span);
+                    return;
+                }
+            }
+            visit::visit_expr_call(self, call);
+        }
+    }
+
+    let mut finder = OnEntryFinder { params: &params.0, error_span: None };
+    finder.visit_expr(&closure.body);
+    finder.error_span.map(|span| {
+        Diagnostic::spanned(
+            span,
+            Level::Error,
+            "`on_entry(...)` inside a call-site `#[kani::loop_invariant]` closure cannot \
+             reference closure parameters",
+        )
+    })
+}
+
 fn expand_callee_loop_invariant(
     original_item: TokenStream,
     loop_stmt: Stmt,
@@ -993,6 +1064,14 @@ fn expand_callee_loop_invariant(
     if let Some(early_exit) = early_exit {
         early_exit.emit();
         return original_item;
+    }
+    if let Some(diag) =
+        std::iter::once(&inv_expr).chain(&other_invariants).find_map(|expr| match expr {
+            Expr::Closure(closure) => on_entry_param_error_in_closure(closure),
+            _ => None,
+        })
+    {
+        return diag.emit_as_item_tokens().into();
     }
 
     let loop_id = generate_unique_id_from_span(&loop_stmt);
@@ -1516,6 +1595,15 @@ pub fn loop_decreases(attr: TokenStream, item: TokenStream) -> TokenStream {
         kani::internal::exit_contract_clause();
     };
     let LoopInput(loop_stmt) = parse_macro_input!(item as LoopInput);
+    if is_callee_loop_stmt(&loop_stmt) {
+        return Diagnostic::spanned(
+            loop_stmt.span(),
+            Level::Error,
+            "`#[kani::loop_decreases]` is not supported on call-site loop contracts or `let` bindings",
+        )
+        .emit_as_item_tokens()
+        .into();
+    }
     let ret: TokenStream = quote!(
     {
         #(#loop_decreases_stmts)*

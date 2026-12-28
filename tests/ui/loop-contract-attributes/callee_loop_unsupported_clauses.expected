@@ -1,0 +1,2 @@
+error: `#[kani::loop_decreases]` is not supported on call-site loop contracts or `let` bindings
+error: `on_entry(...)` inside a call-site `#[kani::loop_invariant]` closure cannot reference closure parameters

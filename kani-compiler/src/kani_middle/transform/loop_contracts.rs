@@ -12,6 +12,7 @@ use crate::kani_middle::transform::TransformationType;
 use crate::kani_middle::transform::body::{
     InsertPosition, MutMirVisitor, MutableBody, SourceInstruction, synthetic_source_info,
 };
+use crate::kani_middle::transform::stubs::ExternFnStubPass;
 use crate::kani_queries::QueryDb;
 use crate::rustc_public::CrateDef;
 use itertools::Itertools;
@@ -2211,10 +2212,24 @@ fn call_uses_transformed_callee(
     let Ok(fn_ty) = func.ty(body.locals()) else {
         return false;
     };
-    let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind() else {
+    let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fn_ty.kind() else {
         return false;
     };
-    stubs.contains_key(&def) || KaniAttributes::for_def_id(tcx, def.def_id()).has_contract()
+    if stubs.contains_key(&def) || KaniAttributes::for_def_id(tcx, def.def_id()).has_contract() {
+        return true;
+    }
+    if let Ok(callee) = Instance::resolve(def, &fn_args) {
+        if KaniAttributes::for_def_id(tcx, callee.def.def_id()).has_contract() {
+            return true;
+        }
+        if let TyKind::RigidTy(RigidTy::FnDef(resolved_def, _)) = callee.ty().kind()
+            && (stubs.contains_key(&resolved_def)
+                || KaniAttributes::for_def_id(tcx, resolved_def.def_id()).has_contract())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn inline_call_in_body(
@@ -2244,6 +2259,9 @@ fn inline_call_in_body(
     }
     let callee = Instance::resolve(def, &fn_args).ok()?;
     let callee_body = instance_body(tcx, callee)?;
+    // Apply extern-function stub replacements to the imported body before copying its blocks.
+    let mut extern_stubs = ExternFnStubPass::new(stubs);
+    let (_, callee_body) = extern_stubs.transform(tcx, callee_body, callee);
     if callee_body.spread_arg().is_some() || callee_body.blocks.is_empty() {
         return None;
     }
@@ -2529,6 +2547,7 @@ fn closure_captures_are_immutable(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
             p.projection.iter().filter(|e| matches!(e, ProjectionElem::Deref)).count();
         deref_count <= 1
     };
+    let mut nested_closure_mut_borrows: HashSet<Local> = HashSet::new();
     for block in &body.blocks {
         for stmt in &block.statements {
             if let StatementKind::Assign(lhs, rv) = &stmt.kind {
@@ -2539,12 +2558,14 @@ fn closure_captures_are_immutable(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
                 | Rvalue::AddressOf(RawPtrKind::Mut, rhs) = rv
                     && mutates_self_field(rhs)
                 {
-                    // Reborrowing a nested closure field `&mut (*_1).inner` is fine because we
-                    // already checked recursively that every nested closure field is immutable.
-                    let rhs_ok = rhs.ty(body.locals()).ok().is_some_and(|rty| {
-                        matches!(rty.kind(), TyKind::RigidTy(RigidTy::Closure(..)))
-                    });
-                    if !rhs_ok {
+                    // Only tentatively accept `&mut (*_1).inner` into a plain local when `inner`
+                    // is a nested immutable closure; we verify below that this borrow is used
+                    // exclusively as the receiver of a closure invocation (not e.g. `mem::swap`).
+                    let rhs_ok = lhs.projection.is_empty()
+                        && rhs.ty(body.locals()).ok().is_some_and(|rty| {
+                            matches!(rty.kind(), TyKind::RigidTy(RigidTy::Closure(..)))
+                        });
+                    if !rhs_ok || !nested_closure_mut_borrows.insert(lhs.local) {
                         return false;
                     }
                 }
@@ -2556,7 +2577,113 @@ fn closure_captures_are_immutable(tcx: TyCtxt, ty: Ty, depth: usize) -> bool {
             return false;
         }
     }
+    if !nested_closure_mut_borrows.is_empty() {
+        struct NestedBorrowUseChecker<'a, 'tcx> {
+            tcx: TyCtxt<'tcx>,
+            body: &'a Body,
+            borrows: &'a HashSet<Local>,
+            def_seen: HashSet<Local>,
+            bad: bool,
+        }
+        impl MirVisitor for NestedBorrowUseChecker<'_, '_> {
+            fn visit_statement(&mut self, stmt: &Statement, location: Location) {
+                if matches!(
+                    stmt.kind,
+                    StatementKind::StorageLive(_)
+                        | StatementKind::StorageDead(_)
+                        | StatementKind::Nop
+                ) {
+                    return;
+                }
+                if let StatementKind::Assign(lhs, rv) = &stmt.kind
+                    && lhs.projection.is_empty()
+                    && self.borrows.contains(&lhs.local)
+                    && self.def_seen.insert(lhs.local)
+                {
+                    // Check the RHS so a borrow cannot reference itself or another tracked borrow.
+                    self.visit_rvalue(rv, location);
+                    return;
+                }
+                self.super_statement(stmt, location);
+            }
+
+            fn visit_terminator(&mut self, term: &Terminator, location: Location) {
+                if let TerminatorKind::Call { func, args, destination, .. } = &term.kind {
+                    let is_closure_call = func.ty(self.body.locals()).ok().is_some_and(|fty| {
+                        let TyKind::RigidTy(RigidTy::FnDef(def, fn_args)) = fty.kind() else {
+                            return false;
+                        };
+                        Instance::resolve(def, &fn_args).ok().is_some_and(|inst| {
+                            self.tcx.is_closure_like(rustc_internal::internal(
+                                self.tcx,
+                                inst.def.def_id(),
+                            ))
+                        })
+                    });
+                    if is_closure_call {
+                        self.visit_operand(func, location);
+                        if self.borrows.contains(&destination.local)
+                            || destination.projection.iter().any(|pe| {
+                                matches!(pe, ProjectionElem::Index(l) if self.borrows.contains(l))
+                            })
+                        {
+                            self.bad = true;
+                        }
+                        for (i, arg) in args.iter().enumerate() {
+                            if i == 0
+                                && let Operand::Copy(p) | Operand::Move(p) = arg
+                                && p.projection.is_empty()
+                                && self.borrows.contains(&p.local)
+                            {
+                                continue;
+                            }
+                            self.visit_operand(arg, location);
+                        }
+                        return;
+                    }
+                }
+                self.super_terminator(term, location);
+            }
+
+            fn visit_local(&mut self, local: &Local, _ptx: PlaceContext, _loc: Location) {
+                if self.borrows.contains(local) {
+                    self.bad = true;
+                }
+            }
+        }
+        let mut checker = NestedBorrowUseChecker {
+            tcx,
+            body: &body,
+            borrows: &nested_closure_mut_borrows,
+            def_seen: HashSet::new(),
+            bad: false,
+        };
+        checker.visit_body(&body);
+        if checker.bad {
+            return false;
+        }
+    }
     true
+}
+
+fn body_blocks_contain_callee_marker(
+    tcx: TyCtxt,
+    body: &MutableBody,
+    bbs: &[BasicBlockIdx],
+    marker_sym: Symbol,
+) -> bool {
+    bbs.iter().any(|&bb| {
+        let TerminatorKind::Call { func, .. } = &body.blocks()[bb].terminator.kind else {
+            return false;
+        };
+        let Ok(fn_ty) = func.ty(body.locals()) else {
+            return false;
+        };
+        let TyKind::RigidTy(RigidTy::FnDef(def, _)) = fn_ty.kind() else {
+            return false;
+        };
+        KaniAttributes::for_def_id(tcx, def.def_id()).fn_marker() == Some(marker_sym)
+    })
 }
 
 impl LoopContractPass {
@@ -2799,6 +2926,15 @@ impl LoopContractPass {
                 else {
                     break;
                 };
+                if body_blocks_contain_callee_marker(tcx, body, &new_bbs, marker_sym) {
+                    tcx.dcx().span_err(
+                        rustc_internal::internal(tcx, reg_span),
+                        "nested call-site `#[kani::loop_invariant]` inside an annotated callee \
+                         is not supported",
+                    );
+                    unsupported_callee = true;
+                    break;
+                }
                 inlined_bbs.extend(new_bbs.iter().copied());
                 inlined_locals.extend(new_locals.iter().copied());
 
@@ -2848,6 +2984,7 @@ impl LoopContractPass {
                 .copied()
                 .filter(|&l| closure_captures_are_immutable(tcx, body.locals()[l].ty, 0))
                 .collect();
+            let mut synthetic_closure_copies: HashSet<Local> = HashSet::new();
             if !immut_closures.is_empty() {
                 // Only rewrite borrows that are immediately passed as the closure receiver of an
                 // invocation (`&mut f` for `FnMut::call_mut`). Other mutable borrows, such as
@@ -2894,6 +3031,7 @@ impl LoopContractPass {
                             let f_ty = body.locals()[f_local].ty;
                             let span = stmt.source_info.span;
                             let tmp = body.new_local(f_ty, span, Mutability::Mut);
+                            synthetic_closure_copies.insert(tmp);
                             rewritten.push(Statement {
                                 kind: StatementKind::StorageLive(tmp),
                                 source_info: synthetic_source_info(span),
@@ -2965,6 +3103,13 @@ impl LoopContractPass {
                     if let Some((new_bbs, new_locals)) =
                         inline_call_in_body(tcx, body, cbb, &self.stubs)
                     {
+                        if body_blocks_contain_callee_marker(tcx, body, &new_bbs, marker_sym) {
+                            tcx.dcx().span_err(
+                                rustc_internal::internal(tcx, reg_span),
+                                "nested call-site `#[kani::loop_invariant]` inside an annotated \
+                                 callee is not supported",
+                            );
+                        }
                         inlined_bbs.extend(new_bbs.iter().copied());
                         inlined_locals.extend(new_locals.iter().copied());
                         did_inline_closure = true;
@@ -3029,14 +3174,40 @@ impl LoopContractPass {
                 }
 
                 let mut assign_count: HashMap<Local, usize> = HashMap::new();
+                let mut mutably_aliased: HashSet<Local> = HashSet::new();
                 let mut aggr_fields: HashMap<(Local, usize), Local> = HashMap::new();
                 let mut copy_alias: HashMap<Local, Local> = HashMap::new();
                 let mut ref_place_alias: HashMap<Local, Place> = HashMap::new();
                 for block in body.blocks() {
                     for stmt in &block.statements {
-                        if let StatementKind::Assign(lhs, rv) = &stmt.kind
-                            && lhs.projection.is_empty()
-                        {
+                        if let StatementKind::Assign(lhs, rv) = &stmt.kind {
+                            if let Rvalue::Ref(_, BorrowKind::Mut { .. }, rhs)
+                            | Rvalue::Reborrow(_, Mutability::Mut, rhs)
+                            | Rvalue::AddressOf(RawPtrKind::Mut, rhs) = rv
+                                && !rhs
+                                    .projection
+                                    .iter()
+                                    .any(|p| matches!(p, ProjectionElem::Deref))
+                                && !(rhs.projection.is_empty()
+                                    && synthetic_closure_copies.contains(&rhs.local))
+                            {
+                                // Only direct mutable borrows of `rhs.local` (or its fields, without
+                                // dereferencing through it) can mutate `rhs.local` itself (e.g.
+                                // `mem::swap(&mut f, &mut g)`). Skip our own synthetic per-call
+                                // closure copy locals, which are only borrowed for the inlined
+                                // `FnMut::call_mut` receiver.
+                                mutably_aliased.insert(rhs.local);
+                            }
+                            if !lhs.projection.is_empty() {
+                                if !lhs
+                                    .projection
+                                    .iter()
+                                    .any(|p| matches!(p, ProjectionElem::Deref))
+                                {
+                                    mutably_aliased.insert(lhs.local);
+                                }
+                                continue;
+                            }
                             *assign_count.entry(lhs.local).or_insert(0) += 1;
                             match rv {
                                 Rvalue::Aggregate(_, ops) => {
@@ -3063,6 +3234,12 @@ impl LoopContractPass {
                             }
                         }
                     }
+                    if let TerminatorKind::Call { destination, .. } = &block.terminator.kind {
+                        *assign_count.entry(destination.local).or_insert(0) += 1;
+                        if !destination.projection.is_empty() {
+                            mutably_aliased.insert(destination.local);
+                        }
+                    }
                 }
                 // Resolve a place `p` (with Deref / Field projections) through single-assignment
                 // copies, references, and immutable-closure aggregates to a pre-loop local.
@@ -3076,7 +3253,9 @@ impl LoopContractPass {
                     let mut saw_closure_field = false;
                     for _ in 0..32 {
                         // First peel any simple copy aliases on `cur_local`.
-                        while assign_count.get(&cur_local).copied().unwrap_or(0) <= 1 {
+                        while assign_count.get(&cur_local).copied().unwrap_or(0) <= 1
+                            && !mutably_aliased.contains(&cur_local)
+                        {
                             if let Some(&next_l) = copy_alias.get(&cur_local) {
                                 cur_local = next_l;
                             } else {
@@ -3084,11 +3263,16 @@ impl LoopContractPass {
                             }
                         }
                         let Some(elem) = proj_queue.pop_front() else {
-                            return if saw_closure_field { Some(cur_local) } else { None };
+                            return if saw_closure_field && !mutably_aliased.contains(&cur_local) {
+                                Some(cur_local)
+                            } else {
+                                None
+                            };
                         };
                         match elem {
                             ProjectionElem::Deref => {
                                 if assign_count.get(&cur_local).copied().unwrap_or(0) <= 1
+                                    && !mutably_aliased.contains(&cur_local)
                                     && let Some(target_place) = ref_place_alias.get(&cur_local)
                                 {
                                     cur_local = target_place.local;
@@ -3108,6 +3292,7 @@ impl LoopContractPass {
                                     );
                                 if is_immut_clo
                                     && assign_count.get(&cur_local).copied().unwrap_or(0) <= 1
+                                    && !mutably_aliased.contains(&cur_local)
                                     && let Some(&field_l) = aggr_fields.get(&(cur_local, idx))
                                 {
                                     cur_local = field_l;
