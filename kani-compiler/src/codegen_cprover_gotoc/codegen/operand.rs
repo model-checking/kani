@@ -254,8 +254,13 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 let non_zst_types: Vec<_> =
                     field_types.iter().filter(|t| !self.is_zst_stable(**t)).collect();
                 debug!(len=?non_zst_types.len(), "non_zst_types");
-                if non_zst_types.len() == 1 {
-                    // Only try to directly expand the constant if only one field has data.
+                if non_zst_types.len() == 1
+                    && self.layout_of_stable(*non_zst_types[0]).size.bytes_usize()
+                        == alloc.bytes.len()
+                {
+                    // Only try to directly expand the constant if only one field has data, and
+                    // it fills the struct: `repr(align)` can add padding, whose bytes are not
+                    // part of the field's value.
                     // We could eventually expand this, but keep it simple for now. See:
                     // https://github.com/model-checking/kani/issues/2936
                     let overall_type = self.codegen_ty_stable(ty);
@@ -282,8 +287,8 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                             .collect::<Option<_>>()?;
                     Some(Expr::struct_expr(overall_type, field_values, &self.symbol_table))
                 } else {
-                    // Structures with more than one non-ZST element are handled with an extra
-                    // allocation.
+                    // Structures with more than one non-ZST element, or with padding, are handled
+                    // with an extra allocation.
                     None
                 }
             }
