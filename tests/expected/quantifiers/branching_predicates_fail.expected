@@ -15,4 +15,6 @@ Failed Checks: "false branch-free exists with division"
 Failed Checks: "false forall with reassigned parameter"
 Failed Checks: "false exists with function call"
 Failed Checks: "false branching exists with function call"
-Complete - 0 successfully verified harnesses, 15 failures, 15 total.
+Failed Checks: "false exists with offset index"
+Failed Checks: "false exists fallback with default solver"
+Complete - 0 successfully verified harnesses, 17 failures, 17 total.

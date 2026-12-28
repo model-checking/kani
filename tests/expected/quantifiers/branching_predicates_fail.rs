@@ -141,3 +141,14 @@ fn exists_branching_function_call_fail() {
         "false branching exists with function call"
     );
 }
+
+#[kani::proof]
+fn exists_offset_index_fail() {
+    let a: [i64; 3] = [1, 2, 3];
+    assert!(kani::exists!(|i in (0, 2)| a[i as usize + 1] > 100), "false exists with offset index");
+}
+
+#[kani::proof]
+fn exists_function_call_default_solver_fail() {
+    assert!(kani::exists!(|i in (0, 4)| gt10(i)), "false exists fallback with default solver");
+}

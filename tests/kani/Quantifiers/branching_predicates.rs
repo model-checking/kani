@@ -100,3 +100,17 @@ fn assume_forall_consequence() {
     kani::assume(kani::forall!(|i in (0, 4)| a[i] || i > 100));
     assert!(a[2]);
 }
+
+#[kani::proof]
+fn exists_and_offset_index_true() {
+    let a: [i64; 3] = [1, 2, 3];
+    let x: i64 = kani::any();
+    kani::assume(x == 2);
+    assert!(kani::exists!(|i in (0, 2)| a[i as usize] <= x && a[i as usize + 1] > x));
+}
+
+#[kani::proof]
+fn forall_and_indexed_true() {
+    let a: [i64; 3] = [1, 2, 3];
+    assert!(kani::forall!(|i in (0, 3)| a[i as usize] > 0 && a[i as usize] < 4));
+}
