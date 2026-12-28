@@ -1,0 +1,5 @@
+Checking harness cover_through_function_pointer...
+Status: SATISFIED\
+Description: "kani::cover called through a function pointer"
+
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
