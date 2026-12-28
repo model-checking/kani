@@ -86,6 +86,7 @@ pub(crate) fn instance_body(tcx: TyCtxt, instance: Instance) -> Option<Body> {
 
 mod automatic;
 pub(crate) mod body;
+mod callee_loop_contracts;
 mod check_uninit;
 mod check_values;
 mod clause_effects;
