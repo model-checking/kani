@@ -708,12 +708,14 @@ where
         loop {
             match self.bytes.next() {
                 Some(Ok(u)) => {
-                    if shift >= max_shift {
+                    let bits = (u & 0x7f) as usize;
+                    // The last byte may only partly fit, so also check that no bit is shifted out.
+                    if shift >= max_shift || (bits << shift) >> shift != bits {
                         return Err(Error::other(
                             "Invalid goto binary input: serialized value is too large to fit in usize",
                         ));
                     };
-                    result |= ((u & 0x7f) as usize) << shift;
+                    result |= bits << shift;
                     shift = shift.checked_add(7).unwrap();
                     if u & (0x80_u8) == 0 {
                         return Ok(result);
@@ -1221,6 +1223,7 @@ mod tests {
     use crate::irep::goto_binary_serde::GotoBinaryDeserializer;
     use crate::linear_map;
     use linear_map::LinearMap;
+    use std::io::BufReader;
     use std::io::BufWriter;
     /// Utility function : creates a Irep representing a single symbol.
     fn make_symbol_expr(identifier: &str) -> Irep {
@@ -1472,5 +1475,19 @@ mod tests {
             assert_eq!(irep1, irep5);
             assert_eq!(irep1, irep6);
         }
+    }
+
+    /// A ten byte encoding holds up to 70 bits: it must not be silently truncated.
+    #[test]
+    fn test_varenc_overflow_is_rejected() {
+        let decode = |tenth: u8| {
+            let mut bytes = vec![0x80_u8; 9];
+            bytes.push(tenth);
+            GotoBinaryDeserializer::new(BufReader::new(std::io::Cursor::new(bytes)))
+                .read_usize_varenc()
+        };
+        // 2^64 needs bit 64, which does not fit in a 64-bit usize.
+        assert!(decode(0x02).is_err());
+        assert_eq!(decode(0x01).unwrap(), 1_usize << 63);
     }
 }
