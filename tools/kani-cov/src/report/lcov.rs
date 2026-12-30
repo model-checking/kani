@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::{coverage::{FunctionInfo, LineResults, MarkerInfo}};
+use crate::{coverage::{FunctionInfo, LineResults}};
 
 pub fn output(output: &mut impl std::io::Write, filepath: PathBuf, results: Vec<(FunctionInfo, LineResults)>) -> Result<()> {
     writeln!(output, "TN:")?;
@@ -12,9 +12,9 @@ pub fn output(output: &mut impl std::io::Write, filepath: PathBuf, results: Vec<
         writeln!(output, "FNDA:{},{}", line_results.iter().filter_map(|(_, m)| m.as_ref()).map(|(max, _)| *max).max().unwrap_or(0), fn_info.name)?;
         for (line_no, marker) in line_results {
             let count = match marker {
-                None => 0,
-                Some((max, MarkerInfo::FullLine)) => *max,
-                Some((max, MarkerInfo::Markers(ms))) => *max,
+                // There was nothing to cover, like only a comment
+                None => continue,
+                Some((max, _)) => *max,
             };
             writeln!(output, "DA:{},{}", line_no, count)?;
         }
