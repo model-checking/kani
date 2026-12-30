@@ -10,11 +10,12 @@ use anyhow::Result;
 
 use crate::args::ReportFormat;
 use crate::coverage::{
-    ColumnNumber, CovResult, LineNumber, LineResults, MarkerInfo, function_coverage_results,
-    function_info_from_file,
+    ColumnNumber, CovResult, FunctionInfo, LineNumber, LineResults, MarkerInfo, function_coverage_results, function_info_from_file,
 };
 use crate::summary::line_coverage_results;
 use crate::{args::ReportArgs, coverage::CombinedCoverageResults};
+
+mod lcov;
 
 /// Executes the `report` subcommand.
 ///
@@ -44,9 +45,17 @@ pub fn report_main(args: &ReportArgs) -> Result<()> {
             let line_coverage = line_coverage_results(&info, &cov_results);
             let line_coverage_matched: LineResults =
                 (info.start.0..=info.end.0).zip(line_coverage.clone()).collect();
-            file_cov_info.push(line_coverage_matched);
+            file_cov_info.push((info, line_coverage_matched));
         }
-        output_coverage_results(&checked_format, file, file_cov_info)?;
+        match checked_format {
+            ReportFormat::Lcov => {
+                let mut outfile = File::create(&args.coverage_file)?;
+                lcov::output(&mut outfile, file, file_cov_info)?;
+            }
+            _ => {
+                output_coverage_results(&checked_format, file, file_cov_info)?;
+            }
+        };
     }
 
     Ok(())
@@ -76,6 +85,7 @@ fn check_format(format: &ReportFormat) -> ReportFormat {
             }
         }
         ReportFormat::Escapes => ReportFormat::Escapes,
+        ReportFormat::Lcov => ReportFormat::Lcov,
     }
 }
 
@@ -112,9 +122,9 @@ fn check_format(format: &ReportFormat) -> ReportFormat {
 pub fn output_coverage_results(
     format: &ReportFormat,
     filepath: PathBuf,
-    results: Vec<LineResults>,
+    results: Vec<(FunctionInfo, LineResults)>,
 ) -> Result<()> {
-    let flattened_results: LineResults = results.into_iter().flatten().collect();
+    let flattened_results: LineResults = results.into_iter().map(|(_, lr)| lr).flatten().collect();
     println!("{}", filepath.to_string_lossy());
 
     let file = File::open(filepath)?;
@@ -247,6 +257,7 @@ fn insert_escapes(str: &str, markers: Vec<(ColumnNumber, bool)>, format: &Report
     let (open_escape, close_escape) = match format {
         ReportFormat::Terminal => ("\x1b[41m", "\x1b[0m"),
         ReportFormat::Escapes => ("```", "'''"),
+        ReportFormat::Lcov => ("", ""),
     };
 
     let mut escape_markers: Vec<(&ColumnNumber, &str)> =
