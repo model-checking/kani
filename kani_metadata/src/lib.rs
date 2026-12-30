@@ -82,6 +82,7 @@ pub struct KaniMetadata {
     pub contracted_functions: Vec<ContractedFunction>,
     /// Metadata for the `autoharness` subcommand
     pub autoharness_md: Option<AutoHarnessMetadata>,
+    pub source_files: BTreeSet<PathBuf>,
 }
 
 /// For the autoharness subcommand, all of the user-defined functions we found,

@@ -42,6 +42,7 @@ use rustc_public::{CrateDef, CrateItem};
 use rustc_public_bridge::IndexedVal;
 use rustc_session::output::OutputType;
 use rustc_trait_selection::traits::{Obligation, ObligationCause, ObligationCtxt};
+use rustc_span::{FileName, def_id::LOCAL_CRATE};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufWriter;
@@ -216,8 +217,24 @@ impl CodegenUnits {
             test_harnesses,
             contracted_functions: gen_contracts_metadata(tcx, &self.harness_info),
             autoharness_md: AUTOHARNESS_MD.get().cloned(),
+            source_files: local_source_files(tcx),
         }
     }
+}
+
+fn local_source_files(tcx: TyCtxt) -> BTreeSet<PathBuf> {
+    tcx.sess
+        .source_map()
+        .files()
+        .iter()
+        .filter(|file| file.cnum == LOCAL_CRATE)
+        .filter_map(|file| match &file.name {
+            FileName::Real(name) => name.local_path(),
+            _ => None,
+        })
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .filter_map(|path| std::path::absolute(path).ok())
+        .collect()
 }
 
 fn stub_def(tcx: TyCtxt, def_id: DefId) -> FnDef {
