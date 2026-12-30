@@ -168,6 +168,19 @@ pub fn function_info_from_file(filepath: &PathBuf) -> Vec<FunctionInfo> {
     for node in tree.root_node().children(&mut cursor) {
         if node.kind() == "function_item" {
             function_info.push(function_info_from_node(node, source_code_bytes));
+        } else if node.kind() == "impl_item" && filepath.to_string_lossy().contains("epaxos/src") {
+            let mut node_cursor = node.walk();
+            for child in node.children(&mut node_cursor) {
+                if child.kind() == "declaration_list" {
+                    let mut dec_cursor = child.walk();
+                    for dec in child.children(&mut dec_cursor) {
+                        if dec.kind() == "function_item" {
+                            let entry = function_info_from_node(dec, source_code_bytes);
+                            function_info.push(entry);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -204,9 +217,29 @@ pub fn function_coverage_results(
     // TODO: The filenames in kaniraw files should be absolute, just like in metadata.
     // Otherwise the key for `results` just fails... <https://github.com/model-checking/kani/issues/3542>
     let (_, file_results) = results.data.iter().find(|(p, _)| filename.ends_with(p.as_str()))?;
+    /*
     let function = &info.name;
+    dbg!(&file_results, function);
     let fun_results = file_results.iter().find(|(f, _)| *f == *function);
     fun_results.cloned()
+    */
+
+    // Generic instantiations share regions, so merge them
+    let mut merged = std::collections::BTreeMap::<CoverageRegion, CovResult>::new();
+    for result in file_results.iter().flat_map(|(_, rs)| rs) {
+        let start = result.region.start;
+        if start >= info.start && start < info.end {
+            merged
+                .entry(result.region.clone())
+                .and_modify(|m| {
+                    m.times_covered += result.times_covered;
+                    m.total_times += result.total_times;
+                })
+                .or_insert_with(|| result.clone());
+        }
+    }
+
+    (!merged.is_empty()).then(|| (info.name.clone(), merged.into_values().collect()))
 }
 
 /// Marker information, mainly useful for highlighting coverage

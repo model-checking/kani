@@ -37,6 +37,7 @@ pub fn report_main(args: &ReportArgs) -> Result<()> {
 
     let checked_format = check_format(&args.format);
 
+    let mut outfile = File::create(&args.coverage_file)?;
     for file in source_files {
         let fun_info = function_info_from_file(&file);
         let mut file_cov_info = Vec::new();
@@ -49,7 +50,6 @@ pub fn report_main(args: &ReportArgs) -> Result<()> {
         }
         match checked_format {
             ReportFormat::Lcov => {
-                let mut outfile = File::create(&args.coverage_file)?;
                 lcov::output(&mut outfile, file, file_cov_info)?;
             }
             _ => {
