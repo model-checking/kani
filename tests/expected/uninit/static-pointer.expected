@@ -1,0 +1,9 @@
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`\
+static-pointer.rs", line 19, in read_static_padding_through_pointer
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u8`\
+static-pointer.rs", line 32, in read_after_deinitialization
+
+Verification failed for - read_static_padding_through_pointer
+Verification failed for - read_after_deinitialization
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

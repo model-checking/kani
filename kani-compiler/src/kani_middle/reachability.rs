@@ -655,6 +655,20 @@ impl CallGraph {
             .map(|CollectedNode(collected)| &collected.item)
     }
 
+    /// Reachable statics in deterministic order, including those without a MIR body.
+    pub fn statics(&self, tcx: TyCtxt) -> Vec<StaticDef> {
+        let mut statics: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| match node.0 {
+                MonoItem::Static(def) => Some(def),
+                _ => None,
+            })
+            .collect();
+        statics.sort_by_cached_key(|def| to_fingerprint(tcx, &MonoItem::Static(*def)));
+        statics
+    }
+
     /// The functions that some code can call without naming them: the functions that are
     /// converted to function pointers, the methods and destructors of the vtables that are
     /// created, and the functions that constants and statics refer to.
