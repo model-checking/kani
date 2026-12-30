@@ -168,7 +168,7 @@ pub fn function_info_from_file(filepath: &PathBuf) -> Vec<FunctionInfo> {
     for node in tree.root_node().children(&mut cursor) {
         if node.kind() == "function_item" {
             function_info.push(function_info_from_node(node, source_code_bytes));
-        } else if node.kind() == "impl_item" && filepath.to_string_lossy().contains("epaxos/src") {
+        } else if node.kind() == "impl_item" {
             let mut node_cursor = node.walk();
             for child in node.children(&mut node_cursor) {
                 if child.kind() == "declaration_list" {
