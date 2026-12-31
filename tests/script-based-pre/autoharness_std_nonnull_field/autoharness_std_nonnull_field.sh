@@ -18,7 +18,8 @@ mkdir ${TMP_DIR}
 echo "[TEST] Copy standard library from the current toolchain"
 SYSROOT=$(rustc --print sysroot)
 STD_PATH="${SYSROOT}/lib/rustlib/src/rust/library"
-cp -r "${STD_PATH}" "${TMP_DIR}"
+cp -RL "${STD_PATH}" "${TMP_DIR}"
+chmod -R u+w "${TMP_DIR}/library"
 
 echo "[TEST] Modify library"
 cat verify_nonnull_field.rs >> ${TMP_DIR}/library/core/src/lib.rs
