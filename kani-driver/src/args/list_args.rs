@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::args::{CommonArgs, ValidateArgs, validate_std_path};
+use crate::args::{CommonArgs, ValidateArgs, validate_std_path, validate_target_dir};
 use clap::{Error, Parser, ValueEnum, error::ErrorKind};
 
 /// List information relevant to verification
@@ -21,6 +21,10 @@ pub struct CargoListArgs {
     /// `<target-dir>/kani/`. Kani creates the directory if it does not exist.
     #[arg(long, value_name = "DIR")]
     pub output: Option<PathBuf>,
+
+    /// Directory for all generated artifacts. Overrides a `--target-dir` given before `list`.
+    #[arg(long)]
+    pub target_dir: Option<PathBuf>,
 }
 
 /// List information relevant to verification
@@ -91,6 +95,7 @@ pub(crate) fn validate_list_output(format: Format, output: Option<&Path>) -> Res
 impl ValidateArgs for CargoListArgs {
     fn validate(&self) -> Result<(), Error> {
         self.common_args.validate()?;
+        validate_target_dir(self.target_dir.as_deref())?;
 
         if self.format == Format::Pretty && self.common_args.quiet {
             return Err(Error::raw(
