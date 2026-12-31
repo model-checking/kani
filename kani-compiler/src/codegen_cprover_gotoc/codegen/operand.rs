@@ -29,6 +29,22 @@ enum AllocData<'a> {
     Expr(Expr),
 }
 
+/// Keep a uniform byte region compact instead of building an expression per byte.
+fn codegen_alloc_bytes(bytes: &[Option<u8>]) -> Expr {
+    let byte_ty = Type::unsigned_int(8);
+    if let [Some(value), _, ..] = bytes
+        && bytes.iter().all(|&byte| byte == Some(*value))
+    {
+        return Expr::int_constant(*value, byte_ty).array_constant(bytes.len() as u64);
+    }
+
+    // Preserve the existing zero fill for uninitialized bytes.
+    Expr::array_expr(
+        byte_ty.clone().array_of(bytes.len()),
+        bytes.iter().map(|b| Expr::int_constant(b.unwrap_or(0), byte_ty.clone())).collect(),
+    )
+}
+
 impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
     /// Generate a goto expression from a MIR operand.
     ///
@@ -646,15 +662,7 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
                 alloc_data
                     .iter()
                     .map(|d| match d {
-                        AllocData::Bytes(bytes) => Expr::array_expr(
-                            Type::unsigned_int(8).array_of(bytes.len()),
-                            bytes
-                                .iter()
-                                // We should consider adding a poison / undet where we have none
-                                // This mimics the behaviour before StableMIR though.
-                                .map(|b| Expr::int_constant(b.unwrap_or(0), Type::unsigned_int(8)))
-                                .collect(),
-                        ),
+                        AllocData::Bytes(bytes) => codegen_alloc_bytes(bytes),
                         AllocData::Expr(e) => e.clone(),
                     })
                     .collect(),
@@ -780,5 +788,20 @@ impl<'tcx, 'r> GotocCtx<'tcx, 'r> {
         // This zero-sized object that a function name refers to in Rust is globally unique, so we create such a global object.
         let fn_singleton_name = format!("{mangled_name}::FnDefSingleton");
         self.ensure_global_var(&fn_singleton_name, false, fn_item_struct_ty, loc).to_expr()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_bytes_use_one_constant() {
+        let array = codegen_alloc_bytes(&[Some(0x5a); 4096]);
+        assert_eq!(array.typ(), &Type::unsigned_int(8).array_of(4096));
+        let ExprValue::ArrayOf { elem } = array.value() else {
+            panic!("expected a single repeated byte");
+        };
+        assert_eq!(elem.int_constant_value(), Some(0x5a.into()));
     }
 }
