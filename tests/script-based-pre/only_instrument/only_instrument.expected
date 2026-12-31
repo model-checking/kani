@@ -1,3 +1,6 @@
 check_increment: VERIFICATION SUCCESSFUL
 check_increment_and_reset: VERIFICATION FAILED
+check_loop unwind: 3;
+check_loop timeout: 120s
+check_loop: VERIFICATION SUCCESSFUL
 failure cases ok

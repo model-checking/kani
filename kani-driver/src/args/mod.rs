@@ -346,7 +346,10 @@ pub struct VerificationArgs {
 
     /// Write each harness's goto binary, instrumented as for verification, to
     /// `<binary>.instrumented.out` and stop before running CBMC. The binary does not carry the
-    /// options Kani would pass to CBMC, such as `--unwind`.
+    /// options Kani would pass to CBMC, such as `--unwind`: `<binary>.instrumented.cbmc.json`
+    /// records that command (apart from `--json-ui`) and the harness timeout. Kani also
+    /// interprets reachability checks, `kani::cover` and `#[kani::should_panic]` itself; pass
+    /// `--no-assertion-reach-checks` to leave reachability checks out of the binary.
     #[arg(long, hide_short_help = true)]
     pub only_instrument: bool,
 

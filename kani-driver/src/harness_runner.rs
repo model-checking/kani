@@ -193,8 +193,10 @@ impl<'pr> HarnessRunner<'_, 'pr> {
     }
 
     /// For `--only-instrument`: write each harness's goto binary, instrumented as
-    /// [`Self::check_all_harnesses`] would before calling CBMC, to `<binary>.instrumented.out`.
-    /// Returns each harness with its file, in the order verification would report them.
+    /// [`Self::check_all_harnesses`] would before calling CBMC, to `<binary>.instrumented.out`,
+    /// and the CBMC command verification would run on that file to
+    /// `<binary>.instrumented.cbmc.json` (see [`KaniSession::write_cbmc_command`]). Returns each
+    /// harness with its binary, in the order verification would report them.
     pub(crate) fn instrument_all_harnesses<'h>(
         &self,
         harnesses: &[&'h HarnessMetadata],
@@ -206,12 +208,15 @@ impl<'pr> HarnessRunner<'_, 'pr> {
                 let goto_file =
                     self.project.get_harness_artifact(harness, ArtifactType::Goto).unwrap();
                 let output = alter_extension(goto_file, "instrumented.out");
+                let command_file = alter_extension(goto_file, "instrumented.cbmc.json");
                 // A partly instrumented binary must not pass for a finished one.
-                self.sess.instrument_model(goto_file, &output, self.project, harness).inspect_err(
-                    |_| {
+                self.sess
+                    .instrument_model(goto_file, &output, self.project, harness)
+                    .and_then(|()| self.sess.write_cbmc_command(&output, &command_file, harness))
+                    .inspect_err(|_| {
                         let _ = std::fs::remove_file(&output);
-                    },
-                )?;
+                        let _ = std::fs::remove_file(&command_file);
+                    })?;
                 Ok(Completed { payload: (*harness, output), aborts: false })
             })
         })?;
