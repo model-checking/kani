@@ -1,0 +1,10 @@
+first.safety_check.\
+	 - Status: FAILURE\
+	 - Description: "Undefined Behavior: Reading from an uninitialized pointer of type `u64`"
+
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const [u8; 8]`
+
+Summary:
+Verification failed for - param_padding_read
+Verification failed for - target_padding_read
+Complete - 5 successfully verified harnesses, 2 failures, 7 total.
