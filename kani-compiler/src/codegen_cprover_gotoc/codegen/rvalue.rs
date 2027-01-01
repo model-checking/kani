@@ -1254,7 +1254,7 @@ impl GotocCtx<'_, '_> {
         // 4. Otherwise -> truncate toward zero
         let is_nan = src_expr.clone().is_nan();
         let above_max = src_expr.clone().ge(int_max_as_float.clone());
-        let below_min = src_expr.clone().lt(int_min_as_float);
+        let below_min = src_expr.clone().le(int_min_as_float);
 
         // The truncated value (normal cast behavior for values in range)
         let truncated = src_expr.cast_to(dst_goto_ty.clone());
