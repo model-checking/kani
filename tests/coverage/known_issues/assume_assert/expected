@@ -12,4 +12,4 @@
   12|    1|     let a: u8 = kani::any();\
   13|    1|     kani::assume(false);\
   14|    1|     assert!(a < 5);\
-  15|     | }\
+  15|    1| }

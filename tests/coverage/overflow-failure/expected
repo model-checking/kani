@@ -6,10 +6,10 @@
    6|     | \
    7|    1| fn cond_reduce(thresh: u32, x: u32) -> u32 {\
    8|    1|     if x > thresh { x - 50 } else { ```x''' }\
-   9|     | }\
+   9|    1| }\
   10|     | \
   11|     | #[kani::proof]\
   12|    1| fn main() {\
   13|    1|     cond_reduce(60, 70);\
   14|    1|     cond_reduce(40, 42);\
-  15|     | }\
+  15|    1| }

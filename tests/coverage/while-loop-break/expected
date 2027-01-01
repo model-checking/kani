@@ -13,11 +13,11 @@
   13|    1|         index += 1;\
   14|     |     }\
   15|    0|     ```None'''\
-  16|     | }\
+  16|    1| }\
   17|     | \
   18|     | #[kani::proof]\
   19|    1| fn main() {\
   20|    1|     let numbers = [1, 2, -3, 4, -5];\
   21|    1|     let result = find_first_negative(&numbers);\
   22|    1|     assert_eq!(result, Some(-3));\
-  23|     | }\
+  23|    1| }

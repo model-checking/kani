@@ -12,4 +12,4 @@
   12|    1|         debug_assert!(i > 0, "This should fail and stop the execution");\
   13|    0|         ```assert!(i == 0''', "This should be unreachable");\
   14|     |     }\
-  15|     | }\
+  15|    0| ```}'''

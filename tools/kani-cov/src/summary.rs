@@ -145,7 +145,7 @@ pub fn line_coverage_results(
             region.start.0 <= line && region.end.0 >= line
         }
 
-        for line in start_line..end_line {
+        for line in start_line..=end_line {
             // Filter results which are relevant to the current line
             let line_results: Vec<crate::coverage::CovResult> = cur_results
                 .iter()
@@ -297,4 +297,74 @@ fn print_coverage_markdown_info(info: &Vec<FileCoverageInfo>) {
     }
 
     println!("{}", table_rows.join("\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coverage::ColumnNumber;
+
+    fn fn_info(start_line: LineNumber, end_line: LineNumber) -> FunctionInfo {
+        FunctionInfo { name: "f".to_string(), start: (start_line, 1), end: (end_line, 2) }
+    }
+
+    fn cov_res(
+        start: (LineNumber, ColumnNumber),
+        end: (LineNumber, ColumnNumber),
+        times_covered: usize,
+    ) -> CovResult {
+        CovResult {
+            function: "f".to_string(),
+            region: CoverageRegion { file: "test.rs".to_string(), start, end },
+            times_covered,
+            total_times: 1,
+        }
+    }
+
+    #[test]
+    fn line_coverage_results_includes_single_line_function() {
+        let info = fn_info(1, 1);
+        let results = Some(("f".to_string(), vec![cov_res((1, 1), (1, 10), 1)]));
+        let status = line_coverage_results(&info, &results);
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].as_ref().map(|(count, _)| *count), Some(1));
+        assert_eq!(line_coverage_info(&info, &results), (1, 1));
+    }
+
+    #[test]
+    fn line_coverage_results_includes_last_line_markers() {
+        let info = fn_info(1, 3);
+        let results = Some((
+            "f".to_string(),
+            vec![
+                cov_res((1, 1), (1, 10), 1),
+                cov_res((2, 1), (2, 10), 0),
+                cov_res((3, 32), (3, 33), 0),
+            ],
+        ));
+        let status = line_coverage_results(&info, &results);
+        assert_eq!(status.len(), 3);
+        let (count, marker) = status[2].as_ref().expect("last line should have coverage status");
+        assert_eq!(*count, 0);
+        match marker {
+            MarkerInfo::Markers(markers) => {
+                assert_eq!(markers.len(), 1);
+                assert_eq!(markers[0].region.start, (3, 32));
+                assert_eq!(markers[0].region.end, (3, 33));
+                assert_eq!(markers[0].times_covered, 0);
+            }
+            MarkerInfo::FullLine => panic!("expected region markers for last line"),
+        }
+        assert_eq!(line_coverage_info(&info, &results), (1, 3));
+    }
+
+    #[test]
+    fn line_coverage_results_pushes_none_when_last_line_has_no_region() {
+        let info = fn_info(1, 3);
+        let results = Some(("f".to_string(), vec![cov_res((1, 1), (2, 10), 1)]));
+        let status = line_coverage_results(&info, &results);
+        assert_eq!(status.len(), 3);
+        assert!(status[2].is_none());
+        assert_eq!(line_coverage_info(&info, &results), (2, 2));
+    }
 }
