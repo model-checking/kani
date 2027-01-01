@@ -1,0 +1,20 @@
+Checking harness direct_link_name_and_alloc_still_resolve...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness link_name_clash_with_alloc_shim_fails...
+Failed Checks: call to foreign "C" function `real_custom_alloc` is not currently supported by Kani
+VERIFICATION:- FAILED
+
+Checking harness link_name_clash_with_builtin_fails...
+Failed Checks: call to foreign "C" function `real_fabs` is not currently supported by Kani
+VERIFICATION:- FAILED
+
+Checking harness link_name_clash_with_no_mangle_fails...
+Failed Checks: call to foreign "C" function `real_foo` is not currently supported by Kani
+VERIFICATION:- FAILED
+
+Summary:\
+Verification failed for - link_name_clash_with_alloc_shim_fails\
+Verification failed for - link_name_clash_with_builtin_fails\
+Verification failed for - link_name_clash_with_no_mangle_fails\
+Complete - 1 successfully verified harnesses, 3 failures, 4 total.
