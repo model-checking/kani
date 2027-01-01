@@ -152,11 +152,13 @@ pub fn build_ensures(data: &ExprClosure) -> (TokenStream2, Expr) {
 
     let remembers_stmts: TokenStream2 =
         remembers_exprs.iter().fold(quote!(), |collect, (ident, expr)| {
+            let reject_moves =
+                crate::sysroot::contracts::helpers::reject_moves(quote!((#expr).clone()));
             let bracketed =
                 crate::sysroot::contracts::helpers::bracket_clause_expr(quote!((#expr).clone()));
             // The program does not have the saved value, so it is never dropped, also when a
             // `move` postcondition closure takes it.
-            quote!(let #ident = kani::internal::keep_saved_value(#bracketed); #collect)
+            quote!(#reject_moves let #ident = kani::internal::keep_saved_value(#bracketed); #collect)
         });
 
     let result: Ident = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());

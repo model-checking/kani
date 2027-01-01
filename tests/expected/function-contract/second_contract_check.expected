@@ -2,7 +2,7 @@ f::<B>.safety_check\
 - Status: FAILURE\
 - Description: "The harness calls `f` again after the contract check of an earlier call ended, directly or through a function pointer or a trait object. Kani checks the contract of only one call to `f` per harness, and it may not check the `modifies` clause of another call"
 
-f::<B>::{closure#1}::{closure#1}.assigns\
+f::<B>::{closure#1}::{closure#2}.assigns\
 - Status: FAILURE\
 - Description: "Check that *var_5 is assignable"
 

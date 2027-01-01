@@ -145,8 +145,10 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::Requires { attr } => {
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
-                let assert_bracketed =
-                    bracket_clause_stmt(quote!(kani::assert(#attr, stringify!(#attr_copy));));
+                let assert_bracketed = bracket_clause_stmt(
+                    quote!(#attr),
+                    quote!(kani::assert(#attr, stringify!(#attr_copy));),
+                );
                 quote!({
                     #assert_bracketed
                     #(#before)*
@@ -161,11 +163,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 // contract.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let reject_moves = reject_moves(quote!(#attr));
                 let cond = bracket_clause_expr(quote!(#attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({
                     #(#asserts)*
+                    #reject_moves
                     if #cond && kani::any::<bool>() {
                         kani::panic(concat!(
                             "`", stringify!(#fn_name), "` may panic: `panics_only_if(",
@@ -182,11 +186,13 @@ impl<'a> ContractConditionsHandler<'a> {
                 // After checking the preconditions, the replacement panics if the condition holds.
                 let Self { attr_copy, .. } = self;
                 let result = Ident::new(INTERNAL_RESULT_IDENT, Span::call_site());
+                let reject_moves = reject_moves(quote!(#attr));
                 let cond = bracket_clause_expr(quote!(#attr));
                 let fn_name = &self.annotated_fn.sig.ident;
                 let (asserts, rest_of_before) = split_for_remembers(before, ContractMode::Replace);
                 quote!({
                     #(#asserts)*
+                    #reject_moves
                     if #cond {
                         kani::panic(concat!(
                             "`", stringify!(#fn_name), "` panics: `panics_if(",
@@ -240,9 +246,12 @@ impl<'a> ContractConditionsHandler<'a> {
                     })
                     .collect();
                 let target_stmts = attr.iter().zip(&targets).map(|(attr, target)| {
+                    let reject_moves =
+                        reject_moves(quote!(kani::internal::untracked_deref(&#attr)));
                     let bracketed =
                         bracket_clause_expr(quote!(kani::internal::untracked_deref(&#attr)));
                     quote!(
+                        #reject_moves
                         let #target = unsafe { kani::internal::Pointer::assignable(#bracketed) };
                     )
                 });

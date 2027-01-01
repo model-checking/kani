@@ -197,6 +197,23 @@ macro_rules! assert_spanned_err {
     };
 }
 
+/// A statement that type-checks `expr` as the body of an `FnMut` closure, in a branch that never
+/// runs, so that the borrow checker rejects a move out of a captured variable (such as `self`),
+/// which would suppress the variable's destructor when the contract runs as a replacement.
+///
+/// `FnMut` rather than `Fn` is used so that clauses may still mutably borrow `&mut` parameters
+/// (e.g. `modifies` targets like `slice.as_mut_ptr()` or preconditions calling `&mut self`
+/// helpers), while moving a captured value still fails with E0507.
+pub fn reject_moves(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    quote::quote!(
+        if false {
+            let _: &mut dyn FnMut() = &mut || {
+                let _ = #expr;
+            };
+        }
+    )
+}
+
 /// Wrap the evaluation of a contract clause expression so that the
 /// kani_core clause-depth counter is incremented around it and its value is
 /// returned.
@@ -205,7 +222,7 @@ macro_rules! assert_spanned_err {
 /// evaluation left the memory of the program unchanged (see `clause_effects_enter` in
 /// `kani_core`) and returns the value. It comes after the clause's temporaries are dropped, so
 /// that a write that their destructor undoes (e.g. the borrow flag of a `RefCell`) is not an
-/// effect.
+/// effect, and a persistent write by a temporary's destructor is caught.
 ///
 /// While a clause is being evaluated, calls to the function whose contract is
 /// currently under verification are dispatched to its *original body* instead
@@ -219,20 +236,17 @@ macro_rules! assert_spanned_err {
 /// dispatch subsequent calls. The guard's `Drop` runs when the block scope
 /// ends, i.e. after `#expr` has been fully evaluated.
 ///
-/// `#expr` is bound with a `let` (expression position) rather than left as a
-/// block tail expression, so a clause that begins with a block-like construct
-/// followed by an operator (e.g. `#[kani::modifies({ .. } as *const _)]` or
-/// `#[kani::requires(unsafe { .. } < 100)]`) still parses. Because this moves
-/// the whole clause value behind the wrapper block, callers that need the
-/// clause value's *span* preserved for diagnostics (i.e. `requires`) instead
-/// use [`bracket_clause_stmt`], which keeps the clause expression as a direct
-/// argument to `assume`/`assert`.
+/// `#expr` is bound with an assignment rather than a `let` initializer or tail
+/// expression: an assignment parses block-like expressions followed by an operator
+/// (e.g. `#[kani::modifies({ .. } as *const _)]`) and does not extend the lifetime
+/// of temporaries in `#expr`, so they drop before `clause_effects_check`.
 pub fn bracket_clause_expr(expr: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let guard = clause_local("__kani_clause_guard");
     let value = clause_local("__kani_clause_value");
     quote::quote!({
         let mut #guard = kani::internal::enter_contract_clause_guard();
-        let #value = #expr;
+        let #value;
+        #value = #expr;
         let #value = kani::internal::clause_effects_check(#value);
         #guard.done = true;
         #value
@@ -258,12 +272,47 @@ pub fn clause_local(name: &str) -> Ident {
 /// wrapper (see tests/ui/function-contracts/non_bool_contracts.rs and
 /// https://github.com/model-checking/kani/issues/3009). The guard is still
 /// dropped on all exits from the scope, including unwinding.
-pub fn bracket_clause_stmt(stmt: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+pub fn bracket_clause_stmt(
+    expr: proc_macro2::TokenStream,
+    stmt: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
     let guard = clause_local("__kani_clause_guard");
+    let reject_moves = reject_moves(expr);
     quote::quote!({
+        #reject_moves
         let mut #guard = kani::internal::enter_contract_clause_guard();
         #stmt
         kani::internal::clause_effects_check(());
         #guard.done = true;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `bracket_clause_expr` assigns the expression before calling `clause_effects_check`, so
+    /// temporaries created while evaluating the clause drop before the side-effect check runs.
+    #[test]
+    fn bracket_clause_expr_assigns_before_effects_check() {
+        let bracketed = bracket_clause_expr(quote::quote!(&*Guard as *const u8)).to_string();
+        let assign_pos = bracketed.find('=').expect("assignment should be present");
+        let check_pos =
+            bracketed.find("clause_effects_check").expect("clause_effects_check should be present");
+        assert!(assign_pos < check_pos, "expected assignment before clause_effects_check");
+        assert!(
+            bracketed.contains("let __kani_clause_value ; __kani_clause_value ="),
+            "expected uninitialized local followed by assignment, got: {bracketed}"
+        );
+    }
+
+    /// `reject_moves` checks clause expressions in a dead `FnMut` closure so moving captured
+    /// variables such as `self` fails borrow checking without rejecting mutable borrows.
+    #[test]
+    fn reject_moves_uses_dead_fn_mut_closure() {
+        let stmt = reject_moves(quote::quote!(self.into_raw() != 0)).to_string();
+        assert!(stmt.contains("if false"), "got: {stmt}");
+        assert!(stmt.contains("& mut dyn FnMut ()"), "got: {stmt}");
+        assert!(stmt.contains("self . into_raw () != 0"), "got: {stmt}");
+    }
 }
