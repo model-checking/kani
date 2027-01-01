@@ -1240,7 +1240,7 @@ impl GotocCtx<'_, '_> {
         // For very large integer types (i128, u128), the float conversion may lose precision,
         // but this is acceptable because:
         // 1. Any float value that's truly larger than MAX_INT will still compare as >= MAX_INT
-        // 2. Any float value that's truly smaller than MIN_INT will still compare as < MIN_INT
+        // 2. Any float value that's truly smaller than MIN_INT will still compare as <= MIN_INT
         let int_min_as_float = self.int_bounds_as_float(dst_ty, false, src_ty);
         let int_max_as_float = self.int_bounds_as_float(dst_ty, true, src_ty);
 
@@ -1250,7 +1250,7 @@ impl GotocCtx<'_, '_> {
         // Check for special cases:
         // 1. isnan(src) -> result is 0
         // 2. src >= int_max -> result is MAX
-        // 3. src < int_min -> result is MIN (or 0 for unsigned)
+        // 3. src <= int_min -> result is MIN (or 0 for unsigned)
         // 4. Otherwise -> truncate toward zero
         let is_nan = src_expr.clone().is_nan();
         let above_max = src_expr.clone().ge(int_max_as_float.clone());
@@ -1265,7 +1265,8 @@ impl GotocCtx<'_, '_> {
         let min_value = if dst_is_signed { int_min } else { int_zero.clone() };
 
         // Note: For positive infinity, above_max will be true.
-        // For negative infinity, below_min will be true.
+        // For negative infinity, below_min will be true, even if int_min itself rounds to negative
+        // infinity (e.g. `i32::MIN` as `f16`).
         // So infinity cases are handled by the bounds checks.
         below_min
             .ternary(min_value, above_max.ternary(int_max, is_nan.ternary(int_zero, truncated)))

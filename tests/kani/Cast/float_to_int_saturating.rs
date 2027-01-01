@@ -121,3 +121,42 @@ fn check_f16_to_i32_infinity() {
     let y: i32 = f16::INFINITY as i32;
     assert!(y == i32::MAX);
 }
+
+macro_rules! check_cast_matches_f64 {
+    ($float_ty:ty, $int_ty:ty) => {
+        let x: $float_ty = kani::any();
+        assert!(x as $int_ty == (x as f64) as $int_ty);
+    };
+}
+
+#[kani::proof]
+fn check_f16_to_int_matches_f64() {
+    check_cast_matches_f64!(f16, i8);
+    check_cast_matches_f64!(f16, i16);
+    check_cast_matches_f64!(f16, i32);
+    check_cast_matches_f64!(f16, i64);
+    check_cast_matches_f64!(f16, i128);
+    check_cast_matches_f64!(f16, isize);
+    check_cast_matches_f64!(f16, u8);
+    check_cast_matches_f64!(f16, u16);
+    check_cast_matches_f64!(f16, u32);
+    check_cast_matches_f64!(f16, u64);
+    check_cast_matches_f64!(f16, u128);
+    check_cast_matches_f64!(f16, usize);
+}
+
+#[kani::proof]
+fn check_f32_to_int_matches_f64() {
+    check_cast_matches_f64!(f32, i8);
+    check_cast_matches_f64!(f32, i16);
+    check_cast_matches_f64!(f32, i32);
+    check_cast_matches_f64!(f32, i64);
+    check_cast_matches_f64!(f32, i128);
+    check_cast_matches_f64!(f32, isize);
+    check_cast_matches_f64!(f32, u8);
+    check_cast_matches_f64!(f32, u16);
+    check_cast_matches_f64!(f32, u32);
+    check_cast_matches_f64!(f32, u64);
+    check_cast_matches_f64!(f32, u128);
+    check_cast_matches_f64!(f32, usize);
+}
