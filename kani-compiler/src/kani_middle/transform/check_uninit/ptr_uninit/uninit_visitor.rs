@@ -22,19 +22,19 @@ use crate::{
     },
 };
 use rustc_middle::ty::TyCtxt;
-use rustc_public::{CrateDefType, rustc_internal};
+use rustc_public::{CrateDefType, CrateItem, rustc_internal};
 use rustc_public::{
     mir::{
-        AggregateKind, BorrowKind, CastKind, Local, LocalDecl, MirVisitor, NonDivergingIntrinsic,
-        Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue, Statement,
-        StatementKind, Terminator, TerminatorKind,
+        AggregateKind, BasicBlockIdx, BorrowKind, CastKind, Local, LocalDecl, MirVisitor,
+        NonDivergingIntrinsic, Operand, Place, PointerCoercion, ProjectionElem, RawPtrKind, Rvalue,
+        Statement, StatementKind, Terminator, TerminatorKind, UnwindAction,
         alloc::GlobalAlloc,
-        mono::{Instance, InstanceKind},
+        mono::{Instance, InstanceKind, StaticDef},
         visit::{Location, PlaceContext},
     },
     ty::{AdtKind, ConstantKind, RigidTy, Ty, TyConstKind, TyKind},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub struct CheckUninitVisitor<'tcx> {
     tcx: TyCtxt<'tcx>,
@@ -42,6 +42,10 @@ pub struct CheckUninitVisitor<'tcx> {
     locals: Vec<LocalDecl>,
     /// Locals that only ever hold a pointer read out of a `Box` (see `box_pointer_locals`).
     box_pointers: HashSet<Local>,
+    /// `(bb_idx, stmt_idx)` coordinates of `Rvalue::ThreadLocalRef` statements that occur before
+    /// any write to the same thread-local static in this body, so initial shadow-memory state is
+    /// applied on unmodified paths without overwriting subsequent writes or deinitializations.
+    thread_local_init_locs: HashSet<(usize, usize)>,
     /// All target instructions in the body.
     targets: Vec<InitRelevantInstruction>,
     /// Current analysis target, eventually needs to be added to a list of all targets.
@@ -59,6 +63,7 @@ impl TargetFinder for CheckUninitVisitor<'_> {
     fn find_all(mut self, body: &MutableBody) -> Vec<InitRelevantInstruction> {
         self.locals = body.locals().to_vec();
         self.box_pointers = box_pointer_locals(body, &self.locals);
+        self.thread_local_init_locs = thread_local_init_locations(body);
         for (bb_idx, bb) in body.blocks().iter().enumerate() {
             // Set the first target to start iterating from.
             self.current_target = if !bb.statements.is_empty() {
@@ -117,6 +122,7 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
             instance,
             locals: vec![],
             box_pointers: HashSet::new(),
+            thread_local_init_locs: HashSet::new(),
             targets: vec![],
             address_only_from: None,
             current_target: InitRelevantInstruction {
@@ -275,6 +281,57 @@ impl<'tcx> CheckUninitVisitor<'tcx> {
         match src {
             Operand::Constant(_) => self.set_from_constant(&lvalue, src),
             _ => self.push_target(MemoryInitOp::AssignUnion { lvalue, rvalue: src.clone() }),
+        }
+    }
+
+    /// Mark the initialized bytes of a thread-local static in shadow memory on its first
+    /// `Rvalue::ThreadLocalRef` in the current body.
+    ///
+    /// When the static's compile-time initializer is available, its byte mask records exact
+    /// initialized vs. uninitialized (padding / `MaybeUninit::uninit()`) bytes; if all bytes are
+    /// uninitialized or zero-sized, no shadow update is needed (and skipping avoids clobbering a
+    /// write made in a caller). For extern thread-locals with no initializer, fall back to marking
+    /// the pointee's data bytes initialized.
+    fn instrument_thread_local_init(&mut self, place: &Place, static_def: StaticDef) {
+        let place_ty = place.ty(&self.locals).unwrap();
+        let is_raw_ptr = place_ty.kind().is_raw_ptr();
+        let ref_pointee = match place_ty.kind() {
+            TyKind::RigidTy(RigidTy::Ref(_, pointee_ty, _)) => Some(pointee_ty),
+            _ => None,
+        };
+        if !is_raw_ptr && ref_pointee.is_none() {
+            return;
+        }
+        if let Ok(alloc) = static_def.eval_initializer() {
+            let mask: Vec<bool> = alloc.bytes.iter().map(Option::is_some).collect();
+            if !mask.iter().any(|&init| init) {
+                return;
+            }
+            if is_raw_ptr {
+                self.push_target(MemoryInitOp::SetPtrMasked {
+                    operand: Operand::Copy(place.clone()),
+                    mask,
+                });
+            } else if let Some(pointee_ty) = ref_pointee {
+                self.push_target(MemoryInitOp::SetAsMasked {
+                    operand: Operand::Copy(place.clone()),
+                    pointee_ty,
+                    mask,
+                });
+            }
+        } else if is_raw_ptr {
+            self.push_target(MemoryInitOp::Set {
+                operand: Operand::Copy(place.clone()),
+                value: true,
+                position: InsertPosition::After,
+            });
+        } else if let Some(pointee_ty) = ref_pointee {
+            self.push_target(MemoryInitOp::SetAs {
+                operand: Operand::Copy(place.clone()),
+                pointee_ty,
+                value: true,
+                position: InsertPosition::After,
+            });
         }
     }
 
@@ -441,6 +498,17 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             StatementKind::Assign(place, rvalue) => {
                 // First check rvalue.
                 self.visit_rvalue(rvalue, location);
+
+                // A thread-local reference does not go through `Operand::Constant(GlobalAlloc::Static)`,
+                // so mark its initialized bytes in shadow memory unless the thread-local may already
+                // have been written earlier in this body.
+                if let Rvalue::ThreadLocalRef(item) = rvalue
+                    && let SourceInstruction::Statement { idx, bb } = self.current_target.source
+                    && self.thread_local_init_locs.remove(&(bb, idx))
+                    && let Ok(static_def) = StaticDef::try_from(*item)
+                {
+                    self.instrument_thread_local_init(place, static_def);
+                }
 
                 // Reading the metadata of a pointer to a trait object gives access to its vtable,
                 // e.g. to read its size and alignment. The vtable is constant data that the code
@@ -1240,6 +1308,185 @@ fn is_inside_box(place: &Place, locals: &[LocalDecl]) -> bool {
         let prefix = Place { local: place.local, projection: place.projection[..len].to_vec() };
         prefix.ty(locals).unwrap().kind().is_box()
     })
+}
+
+/// `(bb_idx, stmt_idx)` coordinates of `Rvalue::ThreadLocalRef` statements that are reachable
+/// from the entry block before any write (or potentially-mutating call) to the same thread-local
+/// static.
+///
+/// Walking in CFG order from block 0 is necessary because `inject_memory_init_setup` splits the
+/// entry block and appends its remainder at the end of `body.blocks()`, so raw block indices can
+/// visit later blocks before the original entry block. Tracking per-static dirty state across
+/// control-flow joins avoids both false positives on branching reads and false negatives where a
+/// repeated `ThreadLocalRef` would otherwise overwrite a prior deinitialization (e.g.
+/// `MaybeUninit::uninit()`).
+fn thread_local_init_locations(body: &MutableBody) -> HashSet<(usize, usize)> {
+    let blocks = body.blocks();
+    if blocks.is_empty() {
+        return HashSet::new();
+    }
+
+    #[derive(Clone, Default)]
+    struct BlockState {
+        tl_locals: HashMap<Local, CrateItem>,
+        dirty: HashSet<CrateItem>,
+    }
+
+    impl BlockState {
+        /// Merge `other` into `self`, returning newly discovered dirty thread-local items.
+        fn join_with(&mut self, other: &BlockState) -> Vec<CrateItem> {
+            let mut newly_dirty = Vec::new();
+            for (&local, &item) in &other.tl_locals {
+                self.tl_locals.entry(local).or_insert(item);
+            }
+            for &item in &other.dirty {
+                if self.dirty.insert(item) {
+                    newly_dirty.push(item);
+                }
+            }
+            newly_dirty
+        }
+
+        fn operand_tl(&self, operand: &Operand) -> Option<CrateItem> {
+            let (Operand::Copy(place) | Operand::Move(place)) = operand else { return None };
+            self.tl_locals.get(&place.local).copied()
+        }
+
+        fn mark_operand_dirty(&mut self, operand: &Operand) {
+            if let Some(item) = self.operand_tl(operand) {
+                self.dirty.insert(item);
+            }
+        }
+    }
+
+    let mut init_locs = HashSet::new();
+    let mut visited_init_locs = HashSet::new();
+    let mut in_states: Vec<Option<BlockState>> = vec![None; blocks.len()];
+    in_states[0] = Some(BlockState::default());
+    let mut worklist = VecDeque::from([0usize]);
+
+    while let Some(bb_idx) = worklist.pop_front() {
+        let Some(mut state) = in_states[bb_idx].clone() else { continue };
+        let bb = &blocks[bb_idx];
+
+        for (stmt_idx, stmt) in bb.statements.iter().enumerate() {
+            match &stmt.kind {
+                StatementKind::Assign(place, rvalue) => {
+                    // Check whether this statement writes through a pointer/reference aliasing a
+                    // thread-local (e.g. `*ptr = ...` or `(*ptr).field = ...`).
+                    if let Some(deref_pos) =
+                        place.projection.iter().position(|e| *e == ProjectionElem::Deref)
+                    {
+                        let ptr_place = Place {
+                            local: place.local,
+                            projection: place.projection[..deref_pos].to_vec(),
+                        };
+                        if let Some(&item) = state.tl_locals.get(&ptr_place.local) {
+                            state.dirty.insert(item);
+                        }
+                    }
+
+                    // Propagate thread-local alias tracking and record unmodified ThreadLocalRefs.
+                    let mut alias: Option<CrateItem> = None;
+                    match rvalue {
+                        Rvalue::ThreadLocalRef(item) => {
+                            alias = Some(*item);
+                            let loc = (bb_idx, stmt_idx);
+                            if !state.dirty.contains(item) && visited_init_locs.insert(loc) {
+                                init_locs.insert(loc);
+                            }
+                        }
+                        Rvalue::Use(operand, _) | Rvalue::Cast(_, operand, _) => {
+                            alias = state.operand_tl(operand);
+                        }
+                        Rvalue::Ref(_, _, borrowed) | Rvalue::AddressOf(_, borrowed) => {
+                            alias = state.tl_locals.get(&borrowed.local).copied();
+                        }
+                        _ => {}
+                    }
+                    if place.projection.is_empty() {
+                        if let Some(item) = alias {
+                            state.tl_locals.insert(place.local, item);
+                        } else {
+                            state.tl_locals.remove(&place.local);
+                        }
+                    }
+                }
+                StatementKind::Intrinsic(NonDivergingIntrinsic::CopyNonOverlapping(copy)) => {
+                    state.mark_operand_dirty(&copy.dst);
+                }
+                _ => {}
+            }
+        }
+
+        // Conservatively mark any thread-local passed to a call, dropped, or across inline asm
+        // as potentially modified.
+        match &bb.terminator.kind {
+            TerminatorKind::Call { args, destination, .. } => {
+                for arg in args {
+                    state.mark_operand_dirty(arg);
+                }
+                if destination.projection.is_empty() {
+                    state.tl_locals.remove(&destination.local);
+                }
+            }
+            TerminatorKind::Drop { place, .. } => {
+                if let Some(&item) = state.tl_locals.get(&place.local) {
+                    state.dirty.insert(item);
+                }
+            }
+            TerminatorKind::InlineAsm { .. } => {
+                state.dirty.extend(state.tl_locals.values().copied());
+            }
+            _ => {}
+        }
+
+        for succ in terminator_successors(&bb.terminator) {
+            let succ_idx = succ;
+            if let Some(existing) = in_states[succ_idx].as_mut() {
+                let newly_dirty = existing.join_with(&state);
+                if !newly_dirty.is_empty() {
+                    for (stmt_idx, stmt) in blocks[succ_idx].statements.iter().enumerate() {
+                        if let StatementKind::Assign(_, Rvalue::ThreadLocalRef(item)) = &stmt.kind
+                            && newly_dirty.contains(item)
+                        {
+                            init_locs.remove(&(succ_idx, stmt_idx));
+                        }
+                    }
+                    worklist.push_back(succ_idx);
+                }
+            } else {
+                in_states[succ_idx] = Some(state.clone());
+                worklist.push_back(succ_idx);
+            }
+        }
+    }
+
+    init_locs
+}
+
+fn terminator_successors(terminator: &Terminator) -> Vec<BasicBlockIdx> {
+    match &terminator.kind {
+        TerminatorKind::Goto { target } => vec![*target],
+        TerminatorKind::SwitchInt { targets, .. } => targets.all_targets(),
+        TerminatorKind::Drop { target, unwind, .. }
+        | TerminatorKind::Assert { target, unwind, .. }
+        | TerminatorKind::Call { target: Some(target), unwind, .. } => {
+            let mut out = vec![*target];
+            if let UnwindAction::Cleanup(unwind_bb) = unwind {
+                out.push(*unwind_bb);
+            }
+            out
+        }
+        TerminatorKind::Call { target: None, unwind, .. }
+        | TerminatorKind::InlineAsm { unwind, .. } => {
+            if let UnwindAction::Cleanup(unwind_bb) = unwind { vec![*unwind_bb] } else { vec![] }
+        }
+        TerminatorKind::Resume
+        | TerminatorKind::Abort
+        | TerminatorKind::Return
+        | TerminatorKind::Unreachable => vec![],
+    }
 }
 
 /// Locals of `body` that only ever hold a pointer read out of a `Box`: every assignment to them

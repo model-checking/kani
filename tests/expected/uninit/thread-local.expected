@@ -1,0 +1,22 @@
+Checking harness check_conditional_overwrite_uninit_then_read_fails...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u32`
+
+Checking harness check_overwrite_with_uninit_then_read_fails...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u32`
+
+Checking harness check_read_uninit_thread_local_fails...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const u32`
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u32`
+
+Checking harness check_read_padded_thread_local_padding_fails...
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `*const [u8; 4]`
+Failed Checks: Undefined Behavior: Reading from an uninitialized pointer of type `u8`
+
+Summary:
+Verification failed for - check_conditional_overwrite_uninit_then_read_fails
+Verification failed for - check_overwrite_with_uninit_then_read_fails
+Verification failed for - check_read_uninit_thread_local_fails
+Verification failed for - check_read_padded_thread_local_padding_fails
+Complete - 5 successfully verified harnesses, 4 failures, 9 total.

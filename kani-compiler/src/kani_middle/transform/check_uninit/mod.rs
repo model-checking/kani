@@ -208,8 +208,10 @@ impl<'a> UninitInstrumenter<'a> {
                     )
                 };
             // Calculate pointee layout for byte-by-byte memory initialization checks.
-            if let MemoryInitOp::CheckMasked { mask, .. } | MemoryInitOp::SetMasked { mask, .. } =
-                &operation
+            if let MemoryInitOp::CheckMasked { mask, .. }
+            | MemoryInitOp::SetMasked { mask, .. }
+            | MemoryInitOp::SetPtrMasked { mask, .. }
+            | MemoryInitOp::SetAsMasked { mask, .. } = &operation
             {
                 PointeeInfo::with_mask(pointee_ty, mask.clone())
             } else {
@@ -239,7 +241,9 @@ impl<'a> UninitInstrumenter<'a> {
             | MemoryInitOp::SetRef { .. }
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::SetAs { .. }
+            | MemoryInitOp::SetAsMasked { .. }
             | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::SetPtrMasked { .. }
             | MemoryInitOp::CreateUnion { .. } => {
                 self.build_set(body, source, operation, pointee_info)
             }
@@ -436,7 +440,9 @@ impl<'a> UninitInstrumenter<'a> {
                     | MemoryInitOp::SetRef { .. }
                     | MemoryInitOp::SetVtable { .. }
                     | MemoryInitOp::SetAs { .. }
-                    | MemoryInitOp::SetMasked { .. } => match keep_operand {
+                    | MemoryInitOp::SetAsMasked { .. }
+                    | MemoryInitOp::SetMasked { .. }
+                    | MemoryInitOp::SetPtrMasked { .. } => match keep_operand {
                         Some(keep_operand) => (
                             KANI_SET_PTR_INITIALIZED_KEEP,
                             vec![ptr_operand, layout_operand, keep_operand, value_operand],
