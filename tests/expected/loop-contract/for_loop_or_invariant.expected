@@ -1,0 +1,15 @@
+Checking harness for_loop_if_else_invariant_pass...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness for_loop_multiple_invariants_with_or_pass...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness for_loop_or_invariant_false_fails...
+VERIFICATION:- FAILED
+
+Checking harness for_loop_or_invariant_pass...
+VERIFICATION:- SUCCESSFUL
+
+Summary:\
+Verification failed for - for_loop_or_invariant_false_fails\
+Complete - 3 successfully verified harnesses, 1 failures, 4 total.
