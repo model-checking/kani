@@ -20,6 +20,7 @@ use rustc_public::CrateDef;
 use rustc_public::abi::{CallConvention, PassMode};
 use rustc_public::mir::Place;
 use rustc_public::mir::mono::Instance;
+use rustc_public::rustc_internal;
 use rustc_public::ty::{RigidTy, Ty, TyKind};
 use tracing::{debug, trace};
 
@@ -60,15 +61,16 @@ impl GotocCtx<'_, '_> {
         let trimmed_fn_name = instance.trimmed_name().intern();
         let mangled_fn_name = instance.mangled_name().intern();
         let loc = self.codegen_span_stable(instance.def.span());
+        let def_id = rustc_internal::internal(self.tcx, instance.def.def_id());
+        let has_link_name = rustc_attr_ir::find_attr!(self.tcx, def_id, LinkName { .. });
         if self.symbol_table.contains(mangled_fn_name) {
-            // Symbol has been added (a built-in CBMC function)
+            // Symbol has been added (a built-in CBMC function or defined Rust symbol)
             self.symbol_table.lookup(mangled_fn_name).unwrap()
-        } else if self.symbol_table.contains(trimmed_fn_name) {
-            // Symbol has been added (a Rust allocation function)
-            self.symbol_table.lookup(trimmed_fn_name).unwrap()
-        } else if RUST_ALLOC_FNS.contains(&trimmed_fn_name) {
+        } else if !has_link_name && RUST_ALLOC_FNS.contains(&trimmed_fn_name) {
             // Add a Rust alloc lib function as is declared by core.
-            // We use the trimmed name to ensure that it matches the function names in kani_lib.c
+            // We use the trimmed name to ensure that it matches the function names in kani_lib.c.
+            // Skip declarations that specify `#[link_name]` so they are not silently resolved to an
+            // allocator shim.
             self.ensure(trimmed_fn_name, |gcx, _| {
                 let typ = gcx.codegen_ffi_type(instance);
                 Symbol::function(trimmed_fn_name, typ, None, instance.name(), loc)
