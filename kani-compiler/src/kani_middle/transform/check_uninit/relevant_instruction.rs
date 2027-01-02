@@ -52,6 +52,13 @@ pub enum MemoryInitOp {
     /// Set memory initialization state of the data bytes of a `pointee_ty` at the thin pointer or
     /// reference `operand`, e.g. the value behind a pointer that is unsized to a trait object.
     SetAs { operand: Operand, pointee_ty: Ty, value: bool, position: InsertPosition },
+    /// Set the initialization state of the bytes at the raw pointer `operand` to `mask`, e.g. to
+    /// the known initial bytes of a thread-local static.
+    SetPtrMasked { operand: Operand, mask: Vec<bool> },
+    /// Set the initialization state of the bytes of `pointee_ty` at the thin pointer or reference
+    /// `operand` to `mask`, e.g. when a thread-local reference is assigned directly under MIR
+    /// move elimination.
+    SetAsMasked { operand: Operand, pointee_ty: Ty, mask: Vec<bool> },
     /// Unsupported memory initialization operation.
     Unsupported { reason: String },
     /// Operation that trivially accesses uninitialized memory, results in injecting `assert!(false)`.
@@ -89,6 +96,7 @@ impl MemoryInitOp {
         match self {
             MemoryInitOp::Check { operand, .. }
             | MemoryInitOp::Set { operand, .. }
+            | MemoryInitOp::SetPtrMasked { operand, .. }
             | MemoryInitOp::CheckSliceChunk { operand, .. }
             | MemoryInitOp::SetSliceChunk { operand, .. } => operand.clone(),
             MemoryInitOp::CheckAs { operand, pointee_ty } => {
@@ -109,7 +117,8 @@ impl MemoryInitOp {
             MemoryInitOp::SetVtable { metadata } => {
                 mk_transmute(metadata, vtable_header_ptr_ty(), body, statements, source)
             }
-            MemoryInitOp::SetAs { operand, pointee_ty, .. } => mk_transmute(
+            MemoryInitOp::SetAs { operand, pointee_ty, .. }
+            | MemoryInitOp::SetAsMasked { operand, pointee_ty, .. } => mk_transmute(
                 operand,
                 Ty::new_ptr(*pointee_ty, Mutability::Not),
                 body,
@@ -164,11 +173,15 @@ impl MemoryInitOp {
         match self {
             MemoryInitOp::Check { operand, .. }
             | MemoryInitOp::Set { operand, .. }
+            | MemoryInitOp::SetPtrMasked { operand, .. }
             | MemoryInitOp::CheckSliceChunk { operand, .. }
             | MemoryInitOp::SetSliceChunk { operand, .. } => operand.ty(body.locals()).unwrap(),
             MemoryInitOp::CheckAs { pointee_ty, .. } => Ty::new_ptr(*pointee_ty, Mutability::Not),
             MemoryInitOp::SetVtable { .. } => vtable_header_ptr_ty(),
-            MemoryInitOp::SetAs { pointee_ty, .. } => Ty::new_ptr(*pointee_ty, Mutability::Not),
+            MemoryInitOp::SetAs { pointee_ty, .. }
+            | MemoryInitOp::SetAsMasked { pointee_ty, .. } => {
+                Ty::new_ptr(*pointee_ty, Mutability::Not)
+            }
             MemoryInitOp::SetRef { operand, .. }
             | MemoryInitOp::CheckRef { operand, .. }
             | MemoryInitOp::CreateUnion { operand, .. }
@@ -220,8 +233,10 @@ impl MemoryInitOp {
             | MemoryInitOp::CheckAs { .. }
             | MemoryInitOp::CheckMasked { .. }
             | MemoryInitOp::Set { .. }
+            | MemoryInitOp::SetPtrMasked { .. }
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::SetAs { .. }
+            | MemoryInitOp::SetAsMasked { .. }
             | MemoryInitOp::CheckRef { .. }
             | MemoryInitOp::SetRef { .. }
             | MemoryInitOp::CreateUnion { .. }
@@ -243,7 +258,9 @@ impl MemoryInitOp {
             | MemoryInitOp::SetAs { value, .. } => *value,
             MemoryInitOp::CreateUnion { .. }
             | MemoryInitOp::SetVtable { .. }
-            | MemoryInitOp::SetMasked { .. } => true,
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::SetPtrMasked { .. }
+            | MemoryInitOp::SetAsMasked { .. } => true,
             MemoryInitOp::Check { .. }
             | MemoryInitOp::CheckAs { .. }
             | MemoryInitOp::CheckMasked { .. }
@@ -272,6 +289,7 @@ impl MemoryInitOp {
             | MemoryInitOp::SetRef { .. }
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::SetAs { .. }
+            | MemoryInitOp::SetAsMasked { .. }
             | MemoryInitOp::Unsupported { .. }
             | MemoryInitOp::TriviallyUnsafe { .. }
             | MemoryInitOp::Copy { .. }
@@ -279,7 +297,8 @@ impl MemoryInitOp {
             | MemoryInitOp::StoreArgument { .. }
             | MemoryInitOp::LoadArgument { .. }
             | MemoryInitOp::LoadReturnValue { .. }
-            | MemoryInitOp::SetMasked { .. } => None,
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::SetPtrMasked { .. } => None,
         }
     }
 
@@ -303,7 +322,9 @@ impl MemoryInitOp {
             | MemoryInitOp::CreateUnion { .. }
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::LoadReturnValue { .. }
-            | MemoryInitOp::SetMasked { .. } => InsertPosition::After,
+            | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::SetPtrMasked { .. }
+            | MemoryInitOp::SetAsMasked { .. } => InsertPosition::After,
         }
     }
 
