@@ -942,6 +942,7 @@ fn skip_body(kani: &KaniLibrary, instance: Instance) -> bool {
             | KaniModel::CheckBinaryFmt
             | KaniModel::CheckDebugFmt
             | KaniModel::CheckDisplayFmt
+            | KaniModel::CheckLayout
             | KaniModel::CheckLowerExpFmt
             | KaniModel::CheckLowerHexFmt
             | KaniModel::CheckOctalFmt

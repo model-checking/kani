@@ -1,0 +1,8 @@
+Checking harness constructor_is_stubbed...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness stubbed_by_constructor...
+Failed Checks: Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment
+VERIFICATION:- FAILED
+
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

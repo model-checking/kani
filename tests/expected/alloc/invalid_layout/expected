@@ -1,0 +1,29 @@
+Checking harness system_alloc_too_large...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness unused_too_large...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness unused_rounded_up_too_large...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness unused_align_not_power_of_two...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness unused_alignment_too_large...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+
+Checking harness invalid_layout_is_not_a_panic...
+Status: FAILURE\
+Description: "Layout must have an alignment that is a power of two, and a size at most isize::MAX when rounded up to the alignment"
+VERIFICATION:- FAILED (encountered failures other than panics, which were unexpected)
+
+Checking harness any_valid_layout...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 1 successfully verified harnesses, 6 failures, 7 total.
