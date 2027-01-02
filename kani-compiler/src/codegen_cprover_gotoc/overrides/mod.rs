@@ -12,4 +12,5 @@ pub use hooks::{GotocHooks, fn_hooks};
 
 pub(crate) use hooks::{
     CLAUSE_DEPTH_SYMBOL, QUANTIFIER_SAFETY_CHECK_ERROR, has_quantifier_safety_check,
+    quantifier_callees,
 };

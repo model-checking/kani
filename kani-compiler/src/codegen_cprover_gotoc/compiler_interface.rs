@@ -12,7 +12,7 @@ use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_order::{MostReachableItems, order_harnesses};
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
-use crate::kani_middle::kani_functions::KaniFunction;
+use crate::kani_middle::kani_functions::{KaniFunction, KaniModel};
 use crate::kani_middle::provide;
 use crate::kani_middle::reachability::{
     CallGraph, Reach, collect_reachable_items, filter_crate_items,
@@ -229,6 +229,20 @@ impl GotocCodegenBackend {
         // flattening, overflow simplification), but user-defined function calls
         // (e.g., comp(x, y)) require this post-pass because the called functions
         // may not be in the symbol table when the quantifier hook runs.
+        // Identify the actual offset model by definition. Pointer addition scales by the
+        // element size, which can be wrong for zero-sized types on SMT backends.
+        if !gcx.quantifier_spans.is_empty()
+            && let Some(offset) = kani_functions.get(&KaniModel::Offset.into())
+        {
+            for item in &items {
+                if let MonoItem::Fn(instance) = item
+                    && instance.def.def_id() == offset.def_id()
+                {
+                    let is_zst = gcx.is_zst_stable(*instance.args().0[0].expect_ty());
+                    gcx.quantifier_offsets.insert(instance.mangled_name().into(), is_zst);
+                }
+            }
+        }
         gcx.handle_quantifiers();
 
         // Split ownership of the context so that the majority of fields can be saved to our results,

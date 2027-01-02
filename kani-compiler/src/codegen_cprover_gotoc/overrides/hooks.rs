@@ -28,6 +28,7 @@ use rustc_public::ty::RigidTy;
 use rustc_public::ty::TyKind;
 use rustc_public::{CrateDef, ty::Span};
 use rustc_span::def_id::DefId;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tracing::debug;
@@ -1931,18 +1932,46 @@ const QUANTIFIER_EXISTS_FALLBACK_ERROR: &str =
 
 pub(crate) const QUANTIFIER_SAFETY_CHECK_ERROR: &str = "quantifier predicates containing safety checks are not supported with -Z valid-value-checks or -Z uninit-checks";
 
-// Walk local syntax, including statements embedded in expressions. Callee bodies are
-// checked separately when the quantifier post-pass inlines them.
+// Walk local syntax, including statements embedded in expressions. The quantifier
+// post-pass checks callee bodies separately, even when it skips inlining them.
 pub(crate) fn has_quantifier_safety_check(stmt: &Stmt) -> bool {
     scan_quantifier_statement(stmt, QuantifierScan::Safety)
 }
 
+/// Collect direct calls in this body, visiting arguments before their callee.
+pub(crate) fn quantifier_callees(stmt: &Stmt) -> Vec<InternedString> {
+    let callees = RefCell::new(Vec::new());
+    scan_quantifier_statement(stmt, QuantifierScan::Callees(&callees));
+    callees.into_inner()
+}
+
 #[derive(Clone, Copy)]
 enum QuantifierScan<'a> {
-    Safety,
+    /// Every scan arm must return false in this mode so `||` and `.any()` collect all calls.
+    Callees(&'a RefCell<Vec<InternedString>>),
     CallsOrSafety,
     MayDiscard,
-    Nested { checked_variables: &'a HashSet<InternedString>, parent_has_checks: bool },
+    Nested {
+        checked_variables: &'a HashSet<InternedString>,
+        parent_has_checks: bool,
+    },
+    Safety,
+}
+
+impl QuantifierScan<'_> {
+    fn scan_call(self, function: &Expr, arguments: &[Expr]) -> bool {
+        if matches!(self, Self::CallsOrSafety | Self::MayDiscard) {
+            return true;
+        }
+        let found = scan_quantifier_expr(function, self)
+            || arguments.iter().any(|arg| scan_quantifier_expr(arg, self));
+        if let Self::Callees(callees) = self
+            && let ExprValue::Symbol { identifier } = function.value()
+        {
+            callees.borrow_mut().push(*identifier);
+        }
+        found
+    }
 }
 
 fn scan_quantifier_statement(stmt: &Stmt, scan: QuantifierScan<'_>) -> bool {
@@ -1951,7 +1980,7 @@ fn scan_quantifier_statement(stmt: &Stmt, scan: QuantifierScan<'_>) -> bool {
     match stmt.body() {
         StmtBody::Assert { cond, property_class, .. } => {
             let matches_class = match scan {
-                QuantifierScan::Nested { .. } => false,
+                QuantifierScan::Callees(_) | QuantifierScan::Nested { .. } => false,
                 QuantifierScan::MayDiscard => {
                     *property_class != PropertyClass::ReachabilityCheck.as_str()
                         && *property_class != PropertyClass::CodeCoverage.as_str()
@@ -1981,10 +2010,7 @@ fn scan_quantifier_statement(stmt: &Stmt, scan: QuantifierScan<'_>) -> bool {
             has_expr(cond) || [init, update, body].into_iter().any(has_stmt)
         }
         StmtBody::FunctionCall { lhs, function, arguments } => {
-            matches!(scan, QuantifierScan::CallsOrSafety | QuantifierScan::MayDiscard)
-                || lhs.as_ref().is_some_and(has_expr)
-                || has_expr(function)
-                || arguments.iter().any(has_expr)
+            lhs.as_ref().is_some_and(has_expr) || scan.scan_call(function, arguments)
         }
         StmtBody::Goto { loop_invariants, loop_modifies, loop_decreases, .. } => {
             loop_invariants.as_ref().is_some_and(has_expr)
@@ -2034,11 +2060,7 @@ fn scan_quantifier_expr(expr: &Expr, scan: QuantifierScan<'_>) -> bool {
             nested_check || has_expr(variable) || has_expr(domain)
         }
         If { c, t, e } => has_expr(c) || has_expr(t) || has_expr(e),
-        FunctionCall { function, arguments } => {
-            matches!(scan, QuantifierScan::CallsOrSafety | QuantifierScan::MayDiscard)
-                || has_expr(function)
-                || arguments.iter().any(has_expr)
-        }
+        FunctionCall { function, arguments } => scan.scan_call(function, arguments),
         ShuffleVector { vector1, vector2, indexes } => {
             has_expr(vector1) || has_expr(vector2) || indexes.iter().any(has_expr)
         }
