@@ -53,6 +53,22 @@ pub struct LoopContractPass {
     /// [BodyTransformation](super::BodyTransformation) after each transformation, which keys
     /// them by the instance of the body as well. See [LoopContractPass::find_loop_modifies_bindings].
     loop_modifies_bindings: Vec<(Local, Instance)>,
+    /// The loops with a contract of the body being transformed, from its control flow graph
+    /// before the transformation. See [LoopContractPass::contract_loops].
+    contract_loops: Vec<ContractLoop>,
+}
+
+/// A loop with a contract, from the control flow graph of a body.
+#[derive(Debug, Clone)]
+struct ContractLoop {
+    /// The loop head: the block that ends with the call to the register function of the loop.
+    head: usize,
+    /// The blocks that jump back to the head with a `goto`, which the head dominates.
+    latches: Vec<usize>,
+    /// The blocks of the loop other than the head: the blocks that the head dominates and from
+    /// which a back edge to the head is reachable without going through the head (the natural
+    /// loop of the head, which is also how CBMC sees the loop).
+    blocks: HashSet<usize>,
 }
 
 impl TransformPass for LoopContractPass {
@@ -120,6 +136,7 @@ impl TransformPass for LoopContractPass {
         self.generated_loop_locals = HashMap::new();
         self.generated_loop_modifies = Vec::new();
         self.loop_modifies_bindings = Vec::new();
+        self.contract_loops = Vec::new();
         match instance.ty().kind().rigid().unwrap() {
             RigidTy::FnDef(_func, args) => {
                 if KaniAttributes::for_instance(tcx, instance).fn_marker()
@@ -205,6 +222,7 @@ impl LoopContractPass {
                 generated_loop_locals: HashMap::new(),
                 generated_loop_modifies: Vec::new(),
                 loop_modifies_bindings: Vec::new(),
+                contract_loops: Vec::new(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -763,48 +781,84 @@ impl LoopContractPass {
         }
     }
 
-    //Get all loop-positions: (loop_head_id, loop_latch_id) in the body
-    fn get_loop_positions(&self, body: &MutableBody, tcx: TyCtxt) -> Vec<(usize, usize)> {
-        let mut loop_pos: Vec<(usize, usize)> = Vec::new();
-        for (block_idx, _) in body.blocks().iter().enumerate() {
-            if self.is_loop_head(body, tcx, block_idx) {
-                let loop_latch_id = self.get_last_loop_latch_id(body, block_idx);
-                loop_pos.push((block_idx, loop_latch_id));
+    /// The loops with a contract of `body`, from its control flow graph (see [ContractLoop]). The
+    /// order of the blocks in the body does not matter: another pass may have split a block before
+    /// a loop and put its remainder after the blocks of the loop, and such a block, which jumps to
+    /// the head, is not a latch, nor a block of the loop.
+    fn contract_loops(&self, body: &MutableBody, tcx: TyCtxt) -> Vec<ContractLoop> {
+        let (idom, _) = Self::immediate_dominators(body);
+        let dominates = |head: usize, mut block: usize| {
+            loop {
+                if block == head {
+                    return true;
+                }
+                match idom[block] {
+                    Some(parent) => block = parent,
+                    None => return false,
+                }
+            }
+        };
+        let num_blocks = body.blocks().len();
+        let mut predecessors = vec![Vec::new(); num_blocks];
+        for (block, data) in body.blocks().iter().enumerate() {
+            for successor in data.terminator.successors() {
+                predecessors[successor].push(block);
             }
         }
-        loop_pos
+        (0..num_blocks)
+            .filter(|block| self.is_loop_head(body, tcx, *block))
+            .map(|head| {
+                // The blocks that jump back to the head.
+                let back_edges: Vec<usize> = predecessors[head]
+                    .iter()
+                    .copied()
+                    .filter(|pred| dominates(head, *pred))
+                    .collect();
+                let latches = back_edges
+                    .iter()
+                    .copied()
+                    .filter(|block| {
+                        matches!(body.blocks()[*block].terminator.kind,
+                            TerminatorKind::Goto { target } if target == head)
+                    })
+                    .collect();
+                let mut blocks = HashSet::new();
+                let mut stack: Vec<usize> =
+                    back_edges.into_iter().filter(|block| *block != head).collect();
+                while let Some(block) = stack.pop() {
+                    if blocks.insert(block) {
+                        stack.extend(
+                            predecessors[block]
+                                .iter()
+                                .copied()
+                                .filter(|pred| *pred != head && dominates(head, *pred)),
+                        );
+                    }
+                }
+                ContractLoop { head, latches, blocks }
+            })
+            .collect()
     }
 
-    //Get the associated loop-head of a block_id
-    fn get_associated_loop_head(
-        &self,
-        block_idx: usize,
-        loop_positions: &Vec<(usize, usize)>,
-    ) -> Option<usize> {
-        let mut current_loop_head: Option<usize> = None;
-        for (loop_head_idx, loop_latch_idx) in loop_positions {
-            if block_idx > *loop_head_idx && block_idx <= *loop_latch_idx {
-                current_loop_head = Some(*loop_head_idx);
+    /// The map from each block of a loop with a contract to the head of the innermost such loop
+    /// that contains it (see [LoopContractPass::contract_loops]).
+    fn get_associated_loop_head_hashmap(&self) -> HashMap<usize, usize> {
+        let mut innermost: HashMap<usize, &ContractLoop> = HashMap::new();
+        for contract_loop in &self.contract_loops {
+            for block in &contract_loop.blocks {
+                let entry = innermost.entry(*block).or_insert(contract_loop);
+                // Of two loops that contain a block, one contains the other.
+                if contract_loop.blocks.len() < entry.blocks.len() {
+                    *entry = contract_loop;
+                }
             }
         }
-        current_loop_head
+        innermost.into_iter().map(|(block, contract_loop)| (block, contract_loop.head)).collect()
     }
 
-    //Create a Hashmap for a block_id and its associated loop-head
-    fn get_associated_loop_head_hashmap(
-        &self,
-        body: &MutableBody,
-        tcx: TyCtxt,
-    ) -> HashMap<usize, usize> {
-        let loop_positions = self.get_loop_positions(body, tcx);
-        let mut loop_head_map: HashMap<usize, usize> = HashMap::new();
-        for (block_idx, _) in body.blocks().iter().enumerate() {
-            let loop_head = self.get_associated_loop_head(block_idx, &loop_positions);
-            if let Some(loop_head) = loop_head {
-                loop_head_map.insert(block_idx, loop_head);
-            }
-        }
-        loop_head_map
+    /// The loop with a contract whose head is `head`.
+    fn contract_loop(&self, head: usize) -> Option<&ContractLoop> {
+        self.contract_loops.iter().find(|contract_loop| contract_loop.head == head)
     }
 
     ///In case of nested loop, if a variable is declared and initiated inside a loop body, and assigned inside an inner-loop,
@@ -1104,10 +1158,11 @@ impl LoopContractPass {
         // after adding the same one at loop head
         for block_idx in kaniiter_blocks {
             let span = body.blocks()[block_idx].terminator.source_info.span;
+            let Some(target) = Self::call_target(body, block_idx) else { continue };
             body.replace_terminator(
                 &SourceInstruction::Terminator { bb: block_idx },
                 Terminator {
-                    kind: TerminatorKind::Goto { target: block_idx + 1 },
+                    kind: TerminatorKind::Goto { target },
                     source_info: synthetic_source_info(span),
                 },
             );
@@ -1144,38 +1199,6 @@ impl LoopContractPass {
         body.replace_statements(&SourceInstruction::Terminator { bb: dst_block_idx }, new_stmts);
     }
 
-    //Get the associated final loop-latch-id of a loop-head-id
-    fn get_last_loop_latch_id(&self, body: &MutableBody, loop_head_id: usize) -> usize {
-        let mut loop_latch_id = loop_head_id;
-        for (bb_idx, block) in body.blocks().iter().enumerate() {
-            match block.terminator.kind {
-                TerminatorKind::Goto { target }
-                    if (target == loop_head_id && bb_idx > loop_head_id) =>
-                {
-                    loop_latch_id = bb_idx;
-                }
-                _ => (),
-            }
-        }
-        loop_latch_id
-    }
-
-    //Get the all associated loop-latch-ids of a loop-head-id
-    fn get_all_loop_latch_ids(&self, body: &MutableBody, loop_head_id: usize) -> Vec<usize> {
-        let mut loop_latch_ids = Vec::new();
-        for (bb_idx, block) in body.blocks().iter().enumerate() {
-            match block.terminator.kind {
-                TerminatorKind::Goto { target }
-                    if (target == loop_head_id && bb_idx > loop_head_id) =>
-                {
-                    loop_latch_ids.push(bb_idx);
-                }
-                _ => (),
-            }
-        }
-        loop_latch_ids
-    }
-
     /// We only support closure arguments that are either `copy`` or `move`` of reference of user variables.
     fn is_supported_argument_of_closure(&self, rv: &Rvalue, body: &MutableBody) -> bool {
         let var_debug_info = &body.var_debug_info();
@@ -1193,11 +1216,12 @@ impl LoopContractPass {
             // An error has been emitted, so compilation fails. Do not transform the loops.
             return (false, new_body.into());
         }
-        // The original loop positions, before new blocks are added to the body.
-        let loop_positions = self.get_loop_positions(&new_body, tcx);
-        self.loop_modifies_bindings =
-            self.find_loop_modifies_bindings(&new_body, tcx, &loop_positions);
-        let loop_head_map = self.get_associated_loop_head_hashmap(&new_body, tcx);
+        // The original loops, before new blocks are added to the body.
+        self.contract_loops = self.contract_loops(&new_body, tcx);
+        let loop_heads: Vec<usize> =
+            self.contract_loops.iter().map(|contract_loop| contract_loop.head).collect();
+        self.loop_modifies_bindings = self.find_loop_modifies_bindings(&new_body, tcx, &loop_heads);
+        let loop_head_map = self.get_associated_loop_head_hashmap();
         let found_local_list =
             self.move_storagelive_assign_to_loophead(&mut new_body, &loop_head_map);
         let mut contain_loop_contracts: bool = false;
@@ -1230,7 +1254,7 @@ impl LoopContractPass {
             }
         }
         self.move_storagelive_call_to_loophead(&mut new_body, &loop_head_map, found_local_list);
-        self.add_generated_loop_modifies(&new_body, tcx, &loop_positions);
+        self.add_generated_loop_modifies(&new_body, tcx);
         (contain_loop_contracts, new_body.into())
     }
 
@@ -1253,7 +1277,7 @@ impl LoopContractPass {
         &self,
         body: &MutableBody,
         tcx: TyCtxt,
-        loop_positions: &[(usize, usize)],
+        loop_heads: &[usize],
     ) -> Vec<(Local, Instance)> {
         let binding_locals: HashSet<usize> = body
             .var_debug_info()
@@ -1265,7 +1289,7 @@ impl LoopContractPass {
             return Vec::new();
         }
         let (immediate_dominators, rpo_number) = Self::immediate_dominators(body);
-        let mut loop_heads: Vec<usize> = loop_positions.iter().map(|(head, _)| *head).collect();
+        let mut loop_heads: Vec<usize> = loop_heads.to_vec();
         loop_heads.sort_by_key(|head| rpo_number[*head]);
 
         // The bindings found so far, by their position (block, statement index).
@@ -1388,25 +1412,21 @@ impl LoopContractPass {
     /// instance of the body (in case MIR inlining copies the loop into another body). This needs
     /// no change to the body, so later passes do not instrument anything for it, and it does not
     /// depend on the name of a local that MIR optimizations could remove.
-    fn add_generated_loop_modifies(
-        &mut self,
-        body: &MutableBody,
-        tcx: TyCtxt,
-        loop_positions: &[(usize, usize)],
-    ) {
+    fn add_generated_loop_modifies(&mut self, body: &MutableBody, tcx: TyCtxt) {
         let mut new_latches: Vec<(usize, usize)> =
             self.new_loop_latches.iter().map(|(head, latch)| (*head, *latch)).collect();
         new_latches.sort();
-        // The loops with a contract: their head, latch, register function and id.
-        let loops: Vec<(usize, usize, Instance, String, usize)> = new_latches
+        // The loops with a contract: their head, blocks, register function, id and new latch.
+        let loops: Vec<(usize, &HashSet<usize>, Instance, String, usize)> = new_latches
             .iter()
             .filter_map(|(loop_head, new_latch)| {
                 let (register_fn, loop_id) = self.register_fn(body, tcx, *new_latch)?;
-                let (_, loop_latch) = loop_positions.iter().find(|(head, _)| head == loop_head)?;
-                Some((*loop_head, *loop_latch, register_fn, loop_id, *new_latch))
+                let blocks = &self.contract_loop(*loop_head)?.blocks;
+                Some((*loop_head, blocks, register_fn, loop_id, *new_latch))
             })
             .collect();
-        for (loop_head, loop_latch, register_fn, loop_id, _) in &loops {
+        let mut generated_loop_modifies = Vec::new();
+        for (loop_head, loop_blocks, register_fn, loop_id, _) in &loops {
             // The variables generated by `#[kani::loop_invariant]` for this loop that are
             // assigned before the loop and in each iteration: the index of a `for` loop, and the
             // variables for `prev`. Their names start with the loop id, which is unique to the
@@ -1427,15 +1447,15 @@ impl LoopContractPass {
             // The locals that the loop contract transformation generates for the loops nested
             // in this one, which this loop writes when it enters them: e.g. the loop invariant
             // closure of an inner loop, or the length of the iterator of an inner `for` loop.
-            for (inner_head, inner_end, _, inner_id, inner_latch) in &loops {
-                if inner_head == loop_head || !(*loop_head + 1..=*loop_latch).contains(inner_head) {
+            for (inner_head, inner_blocks, _, inner_id, inner_latch) in &loops {
+                if inner_head == loop_head || !loop_blocks.contains(inner_head) {
                     continue;
                 }
                 candidates.extend(self.generated_locals_of_loop(
                     body,
                     inner_id,
                     *inner_latch,
-                    *inner_head + 1..=*inner_end,
+                    inner_blocks,
                 ));
                 if let Some(locals) = self.generated_loop_locals.get(inner_head) {
                     candidates.extend(locals.iter().copied());
@@ -1443,7 +1463,7 @@ impl LoopContractPass {
             }
             // Only keep the locals that the loop writes to, e.g., not a `kaniiter` whose
             // initialization was moved to the head of an outer loop.
-            let written = Self::locals_written_in(body, *loop_head + 1..=*loop_latch);
+            let written = Self::locals_written_in(body, loop_blocks);
             let mut generated: Vec<usize> = candidates
                 .into_iter()
                 .filter(|local| written.contains(local))
@@ -1458,9 +1478,10 @@ impl LoopContractPass {
             generated.sort();
             generated.dedup();
             if !generated.is_empty() {
-                self.generated_loop_modifies.push((*register_fn, generated));
+                generated_loop_modifies.push((*register_fn, generated));
             }
         }
+        self.generated_loop_modifies.extend(generated_loop_modifies);
     }
 
     /// The locals that `#[kani::loop_invariant]` and this pass generate for the loop with id
@@ -1478,7 +1499,7 @@ impl LoopContractPass {
         body: &MutableBody,
         loop_id: &str,
         new_latch: usize,
-        loop_body: std::ops::RangeInclusive<usize>,
+        loop_body: &HashSet<usize>,
     ) -> Vec<usize> {
         let names: HashMap<usize, &str> = body
             .var_debug_info()
@@ -1571,13 +1592,10 @@ impl LoopContractPass {
     /// The locals that are assigned (as the root of the assigned place, or as the destination
     /// of a call) in the given blocks. A write through a pointer, e.g. `(*p).f = ..`, counts as
     /// a write to `p`, which is fine to filter the candidates of a loop.
-    fn locals_written_in(
-        body: &MutableBody,
-        blocks: std::ops::RangeInclusive<usize>,
-    ) -> HashSet<usize> {
+    fn locals_written_in(body: &MutableBody, blocks: &HashSet<usize>) -> HashSet<usize> {
         let mut written = HashSet::new();
         for block in blocks {
-            let Some(block) = body.blocks().get(block) else { continue };
+            let Some(block) = body.blocks().get(*block) else { continue };
             for stmt in &block.statements {
                 if let StatementKind::Assign(place, _) = &stmt.kind {
                     written.insert(place.local);
@@ -1702,7 +1720,10 @@ impl LoopContractPass {
                     .successors()
                     .first()
                     .unwrap();
-                let loop_latch_ids = self.get_all_loop_latch_ids(new_body, bb_idx);
+                let loop_latch_ids = self
+                    .contract_loop(bb_idx)
+                    .map(|contract_loop| contract_loop.latches.clone())
+                    .unwrap_or_default();
                 for loop_latch_id in loop_latch_ids {
                     self.move_storagedead(new_body, loop_latch_id, loop_termination_block_id);
                 }

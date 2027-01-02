@@ -1,0 +1,18 @@
+Checking harness null_store_kept...
+Status: FAILURE\
+Description: "null pointer dereference occurred"
+VERIFICATION:- FAILED
+
+Checking harness first_value_is_gone...
+Status: FAILURE\
+Description: "v has its first value"
+VERIFICATION:- FAILED
+
+Checking harness keeps_last_value...
+Status: SUCCESS\
+Description: "v keeps its last value"
+VERIFICATION:- SUCCESSFUL
+
+Verification failed for - null_store_kept
+Verification failed for - first_value_is_gone
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.
