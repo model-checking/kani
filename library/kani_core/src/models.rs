@@ -185,6 +185,36 @@ macro_rules! generate_models {
                 offset as usize
             }
 
+            /// The safety conditions of `ptr::swap_nonoverlapping::<T>(x, y, count)`, which the
+            /// standard library only checks with its UB checks, which Kani turns off: both pointers
+            /// must be aligned, they must be non-null unless no byte is swapped, and the two regions
+            /// of `count * size_of::<T>()` bytes must not overlap. `typed_swap_nonoverlapping`, and
+            /// so `mem::swap`, swaps through it. Kani inserts a call of this check before each call
+            /// of `ptr::swap_nonoverlapping`; the swap itself stays the standard library's.
+            #[kanitool::fn_marker = "SwapNonOverlappingCheckModel"]
+            pub fn swap_nonoverlapping_check<T>(x: *const T, y: *const T, count: usize) {
+                let align = align_of::<T>();
+                kani::safety_check(
+                    x.addr() % align == 0 && y.addr() % align == 0,
+                    "`ptr::swap_nonoverlapping` requires that both pointers are aligned",
+                );
+                let Some(bytes) = size_of::<T>().checked_mul(count) else {
+                    kani::safety_check(
+                        false,
+                        "`ptr::swap_nonoverlapping`: `size_of::<T>() * count` overflows a usize",
+                    );
+                    return;
+                };
+                kani::safety_check(
+                    bytes == 0 || (!x.is_null() && !y.is_null()),
+                    "`ptr::swap_nonoverlapping` requires that both pointers are non-null",
+                );
+                kani::safety_check(
+                    x.addr().abs_diff(y.addr()) >= bytes,
+                    "`ptr::swap_nonoverlapping` requires that the memory regions do not overlap",
+                );
+            }
+
             /// An offset model that checks UB.
             #[kanitool::fn_marker = "OffsetModel"]
             pub fn offset<T, P: Ptr<T>, O: ToISize>(ptr: P, offset: O) -> P {

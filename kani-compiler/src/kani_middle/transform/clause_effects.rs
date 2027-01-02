@@ -951,6 +951,7 @@ fn skip_body(kani: &KaniLibrary, instance: Instance) -> bool {
             | KaniModel::Offset
             | KaniModel::PtrOffsetFrom
             | KaniModel::PtrOffsetFromUnsigned
+            | KaniModel::SwapNonOverlappingCheck
             | KaniModel::PanicStub
             | KaniModel::SizeOfDynObject
             | KaniModel::SizeOfSliceObject
