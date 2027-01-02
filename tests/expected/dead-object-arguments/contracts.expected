@@ -1,0 +1,5 @@
+Status: FAILURE\
+Description: "dereference failure: dead object"\
+in function check_addr_of_param_then_read
+
+Complete - 5 successfully verified harnesses, 1 failures, 6 total.
