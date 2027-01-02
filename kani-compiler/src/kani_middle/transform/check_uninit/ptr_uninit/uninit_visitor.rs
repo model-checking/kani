@@ -942,10 +942,12 @@ impl MirVisitor for CheckUninitVisitor<'_> {
             && let ConstantKind::Allocated(allocation) = constant.const_.kind()
         {
             for (_, prov) in &allocation.provenance.ptrs {
-                if let GlobalAlloc::Static(_) = GlobalAlloc::from(prov.0)
+                if let GlobalAlloc::Static(def) = GlobalAlloc::from(prov.0)
                     && constant.ty().kind().is_raw_ptr()
+                    && self.tcx.is_foreign_item(rustc_internal::internal(self.tcx, def))
                 {
-                    // If a static is a raw pointer, need to mark it as initialized.
+                    // Only extern statics lack a Rust initializer. Other statics are
+                    // initialized once at harness entry, so a later read cannot undo a write.
                     self.push_target(MemoryInitOp::Set {
                         operand: Operand::Constant(constant.clone()),
                         value: true,
