@@ -39,8 +39,10 @@ use rustc_public::mir::{
 };
 use rustc_public::rustc_internal;
 use rustc_public::target::{MachineInfo, MachineSize};
-use rustc_public::ty::{AdtKind, GenericArgs, RigidTy, Span, Ty, TyKind, UintTy, VariantDef};
-use rustc_public::ty::{FnDef, GenericArgKind, MirConst};
+use rustc_public::ty::{
+    AdtDef, AdtKind, FnDef, GenericArgKind, GenericArgs, MirConst, RigidTy, Span, Ty, TyKind,
+    UintTy, VariantDef, VariantIdx,
+};
 use rustc_public_bridge::IndexedVal;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
@@ -405,6 +407,8 @@ enum ValidityRange {
     /// Currently, this is only the case for `char`, which has two ranges.
     /// If more cases come up, we could turn this into a vector instead.
     Multiple([WrappingRange; 2]),
+    /// No value is valid, because the type is uninhabited.
+    Empty,
 }
 
 // TODO: Optimize checks by merging requirements whenever possible.
@@ -490,6 +494,8 @@ impl ValidValueReq {
                 );
                 contains
             }
+            (_, ValidityRange::Empty) => true,
+            (ValidityRange::Empty, _) => false,
         }
     }
 }
@@ -992,25 +998,31 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                         let validity =
                             ty_validity_per_offset(self.tcx, &self.machine, target_ty, 0);
                         match validity {
-                            Ok(ranges) if !ranges.is_empty() => {
-                                self.push_target(SourceOp::DerefValidity {
-                                    pointee_ty: target_ty,
-                                    rvalue: Rvalue::Use(
-                                        Operand::Copy(Place {
-                                            local: place_ref.local,
-                                            projection: place_ref.projection.to_vec(),
-                                        })
-                                        .clone(),
-                                        WithRetag::No,
-                                    ),
-                                    ranges,
-                                })
+                            Ok(mut ranges) => {
+                                // This conservative path checks the whole pointee even when a
+                                // further projection (e.g. `Index`, `ConstantIndex`, `Subslice`,
+                                // `Downcast`) reads no value of an uninhabited type; skip `Empty`
+                                // here while keeping it on the precise path.
+                                ranges.retain(|req| req.valid_range != ValidityRange::Empty);
+                                if !ranges.is_empty() {
+                                    self.push_target(SourceOp::DerefValidity {
+                                        pointee_ty: target_ty,
+                                        rvalue: Rvalue::Use(
+                                            Operand::Copy(Place {
+                                                local: place_ref.local,
+                                                projection: place_ref.projection.to_vec(),
+                                            })
+                                            .clone(),
+                                            WithRetag::No,
+                                        ),
+                                        ranges,
+                                    })
+                                }
                             }
                             Err(_msg) => self.push_target(SourceOp::UnsupportedCheck {
                                 check: "raw pointer dereference".to_string(),
                                 ty: target_ty,
                             }),
-                            _ => {}
                         }
                     }
                 }
@@ -1090,10 +1102,11 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
 
                     // Writes through a pointer to a type without validity requirements are
                     // recorded as untyped (see `record_store`), and the reads that cover them
-                    // are checked.
+                    // are checked. No value of an uninhabited type can be written, so a pointer to
+                    // one, such as a pointer to an opaque `enum Opaque {}`, needs no check either.
                     if matches!(
                         ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0),
-                        Ok(ranges) if ranges.is_empty()
+                        Ok(ranges) if is_unrestricted_or_uninhabited(&ranges)
                     ) {
                         return;
                     }
@@ -1110,7 +1123,8 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                     if let Ok(src_validity) =
                         ty_validity_per_offset(self.tcx, &self.machine, src_pointee_ty, 0)
                     {
-                        if !src_validity.is_empty() {
+                        // Likewise, a pointer to an uninhabited type points to no value of it.
+                        if !is_unrestricted_or_uninhabited(&src_validity) {
                             if let Ok(dest_validity) =
                                 ty_validity_per_offset(self.tcx, &self.machine, dest_pointee_ty, 0)
                             {
@@ -1346,6 +1360,14 @@ pub fn build_limits(
 ) -> Local {
     let span = source.span(body.blocks());
     debug!(?req, ?rvalue_ptr, ?span, "build_limits");
+    if req.valid_range == ValidityRange::Empty {
+        // No bytes make a valid value.
+        return body.insert_assignment(
+            Rvalue::Use(bool_operand(false, span), WithRetag::No),
+            source,
+            InsertPosition::Before,
+        );
+    }
     let primitive_ty = uint_ty(req.size.bytes());
     let orig_ptr = if req.offset != 0 {
         let start_ptr =
@@ -1382,6 +1404,7 @@ pub fn build_limits(
     );
     let value = Operand::Copy(Place { local: value_ptr, projection: vec![ProjectionElem::Deref] });
     match &req.valid_range {
+        ValidityRange::Empty => unreachable!("handled above"),
         ValidityRange::Single(range) => {
             build_single_limit(body, range, source, span, primitive_ty, value)
         }
@@ -1462,9 +1485,61 @@ fn niche_payload_is_single_range(
 ) -> bool {
     variant.fields().iter().all(|field| {
         ty_validity_per_offset(tcx, machine_info, field.ty_with_args(args), 0).is_ok_and(|reqs| {
-            reqs.iter().all(|req| matches!(req.valid_range, ValidityRange::Single(_)))
+            reqs.iter().all(|req| {
+                matches!(req.valid_range, ValidityRange::Single(_) | ValidityRange::Empty)
+            })
         })
     })
+}
+
+/// Whether `ranges` imposes no byte-value constraints: `true` for an empty list (a type with no
+/// validity requirements) as well as when every requirement is `ValidityRange::Empty` (an
+/// uninhabited type).
+fn is_unrestricted_or_uninhabited(ranges: &[ValidValueReq]) -> bool {
+    ranges.iter().all(|req| req.valid_range == ValidityRange::Empty)
+}
+
+/// Whether `enum_validity` already rejects the direct-encoded discriminant of `variant_idx`.
+fn variant_discr_rejected(
+    def: AdtDef,
+    variant_idx: usize,
+    enum_validity: &[ValidValueReq],
+    tag: Scalar,
+    tag_offset: usize,
+    current_offset: usize,
+    machine_info: &MachineInfo,
+) -> bool {
+    let [ValidValueReq { offset, size, valid_range: ValidityRange::Single(range) }] = enum_validity
+    else {
+        return false;
+    };
+    let Scalar::Initialized { value: tag_prim, valid_range: tag_range } = tag else {
+        return false;
+    };
+    if *offset != current_offset
+        || tag_offset != 0
+        || *size != primitive_size(tag_prim, machine_info)
+        || *range != tag_range
+    {
+        return false;
+    }
+    let discr = def.discriminant_for_variant(VariantIdx::to_val(variant_idx));
+    let bits = size.bits();
+    let val = if bits < 128 { discr.val & ((1u128 << bits) - 1) } else { discr.val };
+    let in_range = if range.wraps_around() {
+        val >= range.start || val <= range.end
+    } else {
+        val >= range.start && val <= range.end
+    };
+    !in_range
+}
+
+/// Whether `ty` has no valid value, such as `!`, an empty enum, or a struct or tuple with a field
+/// of such a type.
+fn is_uninhabited(tcx: TyCtxt, ty: Ty) -> bool {
+    let internal_ty = rustc_internal::internal(tcx, ty);
+    tcx.layout_of(rustc_middle::ty::TypingEnv::fully_monomorphized().as_query_input(internal_ty))
+        .is_ok_and(|layout| layout.is_uninhabited())
 }
 
 /// Not all values are currently supported. For those not supported, we return Error.
@@ -1474,6 +1549,14 @@ pub fn ty_validity_per_offset(
     ty: Ty,
     current_offset: usize,
 ) -> Result<Vec<ValidValueReq>, String> {
+    if is_uninhabited(tcx, ty) {
+        // No value meets this requirement, so a check of it fails without reading any bytes.
+        return Ok(vec![ValidValueReq {
+            offset: current_offset,
+            size: MachineSize::from_bits(0),
+            valid_range: ValidityRange::Empty,
+        }]);
+    }
     let layout = ty.layout().unwrap().shape();
     let ty_req = || {
         if let Some(mut req) = ValidValueReq::try_from_ty(tcx, machine_info, ty)
@@ -1592,20 +1675,54 @@ pub fn ty_validity_per_offset(
                                 } => {
                                     Err(format!("Unsupported Enum `{}` check", def.trimmed_name()))?
                                 }
-                                VariantsShape::Multiple { variants, .. } => {
+                                VariantsShape::Multiple {
+                                    variants,
+                                    tag,
+                                    tag_field,
+                                    tag_encoding: TagEncoding::Direct,
+                                } => {
                                     let enum_validity = ty_req();
                                     let mut fields_validity = vec![];
                                     for (index, variant) in variants.iter().enumerate() {
                                         let fields = ty_variants[index].fields();
+                                        let mut has_uninhabited_field = false;
                                         for field_idx in variant.fields_by_offset_order() {
                                             let field_offset = variant.offsets[field_idx].bytes();
                                             let field_ty = fields[field_idx].ty_with_args(args);
-                                            fields_validity.append(&mut ty_validity_per_offset(
+                                            for req in ty_validity_per_offset(
                                                 tcx,
                                                 machine_info,
                                                 field_ty,
                                                 field_offset + current_offset,
-                                            )?);
+                                            )? {
+                                                // An uninhabited field only makes its variant
+                                                // unreachable, not the whole enum invalid.
+                                                if req.valid_range == ValidityRange::Empty {
+                                                    has_uninhabited_field = true;
+                                                } else {
+                                                    fields_validity.push(req);
+                                                }
+                                            }
+                                        }
+                                        // Dropping an uninhabited variant's `Empty` requirement is
+                                        // only sound if `enum_validity` already rejects that
+                                        // variant's discriminant; otherwise report unsupported
+                                        // until discriminant checks are added (#5394).
+                                        if has_uninhabited_field
+                                            && !variant_discr_rejected(
+                                                *def,
+                                                index,
+                                                &enum_validity,
+                                                tag,
+                                                offsets[tag_field].bytes(),
+                                                current_offset,
+                                                machine_info,
+                                            )
+                                        {
+                                            return Err(format!(
+                                                "Unsupported Enum `{}` check",
+                                                def.trimmed_name()
+                                            ));
                                         }
                                     }
                                     if fields_validity.is_empty() {
