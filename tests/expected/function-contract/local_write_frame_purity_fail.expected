@@ -1,0 +1,16 @@
+Failed Checks: Check that *var_3 is assignable\
+in illegal_param_write::{closure#1}::{closure#1}
+
+Failed Checks: Check that *var_3 is assignable\
+in illegal_static_write::{closure#1}::{closure#1}
+
+Failed Checks: Check that *var_2 is assignable\
+in write_via_wrap
+
+Failed Checks: Check that *var_2 is assignable\
+in <StaticDropWrap as std::ops::Drop>::drop
+
+Failed Checks: contract clause changes memory that it did not allocate\
+in illegal_clause_write::{closure#1}
+
+VERIFICATION:- FAILED

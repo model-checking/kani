@@ -20,6 +20,7 @@ mod static_var;
 
 // Visible for all codegen module.
 pub mod contract;
+mod contract_frame;
 mod ty_stable;
 pub(super) mod typ;
 

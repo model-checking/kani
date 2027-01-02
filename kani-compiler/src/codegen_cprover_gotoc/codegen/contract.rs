@@ -26,17 +26,20 @@ impl GotocCtx<'_, '_> {
     /// The contract instrumentation no longer has a recursion tracker static to exclude from
     /// `--nondet-static`: the state of the contract check is verifier-internal (see
     /// `kani::internal::contract_check_mode`), so `recursion_tracker` is always `None`.
-    pub fn handle_check_contract(&mut self, checked_instance: Instance) -> AssignsContract {
-        let modify = self.find_modifies(checked_instance).unwrap_or_else(|| {
-            panic!("no modifies wrapper for the checked instance `{}`", checked_instance.name())
-        });
-        self.attach_modifies_contract(modify);
-        AssignsContract { recursion_tracker: None, contracted_function_name: modify.mangled_name() }
+    pub fn handle_check_contract(&mut self, checked_instance: Instance) -> Option<AssignsContract> {
+        let (check_instance, modify) =
+            self.find_contract_closures(checked_instance).unwrap_or_else(|| {
+                panic!("no modifies wrapper for the checked instance `{}`", checked_instance.name())
+            });
+        self.attach_modifies_contract(check_instance, modify).map(|()| AssignsContract {
+            recursion_tracker: None,
+            contracted_function_name: modify.mangled_name(),
+        })
     }
 
-    /// Find the modifies wrapper of the function under contract verification, in its check
-    /// closure. I.e.: check -> modifies.
-    fn find_modifies(&mut self, instance: Instance) -> Option<Instance> {
+    /// Find the check closure and its modifies wrapper for the function under contract
+    /// verification. I.e.: check -> modifies.
+    fn find_contract_closures(&mut self, instance: Instance) -> Option<(Instance, Instance)> {
         let contract_attrs =
             KaniAttributes::for_instance(self.tcx, instance).contract_attributes()?;
         let mut find_closure = |inside: Instance, name: &str| {
@@ -55,7 +58,9 @@ impl GotocCtx<'_, '_> {
             })
         };
         let check_instance = find_closure(instance, contract_attrs.checked_with.as_str())?;
-        find_closure(check_instance, contract_attrs.modifies_wrapper.as_str())
+        let modify_instance =
+            find_closure(check_instance, contract_attrs.modifies_wrapper.as_str())?;
+        Some((check_instance, modify_instance))
     }
 
     /// Convert the Kani level contract into a CBMC level contract by creating a
@@ -65,7 +70,7 @@ impl GotocCtx<'_, '_> {
         goto_annotated_fn_name: &str,
         modifies: Instance,
         loc: Location,
-    ) -> FunctionContract {
+    ) -> (FunctionContract, bool, bool) {
         let goto_annotated_fn_typ = self
             .symbol_table
             .lookup(goto_annotated_fn_name)
@@ -116,6 +121,7 @@ impl GotocCtx<'_, '_> {
             unreachable!("found {:?}", modifies_ty.kind())
         };
 
+        let has_modifies_targets = !modifies_tys.is_empty();
         for ty in &modifies_tys {
             assert!(ty.kind().is_any_ptr(), "Expected pointer, but found {ty}");
         }
@@ -164,29 +170,48 @@ impl GotocCtx<'_, '_> {
                     Lambda::as_contract_for(&goto_annotated_fn_typ, None, ptr.dereference())
                 }
             })
-            .chain(shadow_memory_assign)
+            .chain(shadow_memory_assign.iter().cloned())
             .collect();
 
-        FunctionContract::new(assigns)
+        (FunctionContract::new(assigns), has_modifies_targets, !shadow_memory_assign.is_empty())
     }
 
     /// Convert the contract to a CBMC contract, then attach it to `instance`.
     /// `instance` must have previously been declared.
     ///
+    /// Returns `None` when the function has no `modifies` targets, no shadow-memory writes,
+    /// and static interprocedural MIR analysis proves that all reachable writes stay within the
+    /// checked function's own stack locals (allowing the driver to skip redundant DFCC
+    /// write-set instrumentation).
+    ///
     /// This merges with any previously attached contracts.
-    pub fn attach_modifies_contract(&mut self, instance: Instance) {
+    pub fn attach_modifies_contract(
+        &mut self,
+        check_instance: Instance,
+        instance: Instance,
+    ) -> Option<()> {
         // This should be safe, since the contract is pretty much evaluated as
         // though it was the first (or last) assertion in the function.
         assert!(self.current_fn.is_none());
         let body = self.transformer.body(self.tcx, instance);
         self.set_current_fn(instance, &body);
         let mangled_name = instance.mangled_name();
-        let goto_contract = self.codegen_modifies_contract(
-            &mangled_name,
-            instance,
-            self.codegen_span_stable(instance.def.span()),
-        );
-        self.symbol_table.attach_contract(&mangled_name, goto_contract);
+        let (goto_contract, has_modifies_targets, has_shadow_memory) = self
+            .codegen_modifies_contract(
+                &mangled_name,
+                instance,
+                self.codegen_span_stable(instance.def.span()),
+            );
         self.reset_current_fn();
+
+        if !has_modifies_targets
+            && !has_shadow_memory
+            && self.is_empty_contract_frame_pure(check_instance, instance)
+        {
+            return None;
+        }
+
+        self.symbol_table.attach_contract(&mangled_name, goto_contract);
+        Some(())
     }
 }
