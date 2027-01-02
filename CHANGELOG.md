@@ -4,6 +4,23 @@ This file contains notable changes (e.g. breaking changes, major changes, etc.) 
 
 This file was introduced starting Kani 0.23.0, so it only contains changes from version 0.23.0 onwards.
 
+## [0.70.0]
+
+### What's Changed
+* Check nested clause evaluations and the values that loop contract expressions create by @feliperodri in https://github.com/model-checking/kani/pull/5400
+* Release Kani on the 1st and 15th of each month, and document the releases by @feliperodri in https://github.com/model-checking/kani/pull/5399
+* Autoharness: fix silent 16-element fallback for unbounded slice arguments by @PedroVIOliv in https://github.com/model-checking/kani/pull/5421
+* Check the size limit of `Layout` in the allocation functions by @searchformyusername in https://github.com/model-checking/kani/pull/5422
+* Fix compiler panic on thread locals of type `bool` by @akzarma in https://github.com/model-checking/kani/pull/5425
+* Use one helper for the type of an rvalue in all passes by @akzarma in https://github.com/model-checking/kani/pull/5435
+* Check that place projections through raw pointers stay in bounds by @jinyuanlu in https://github.com/model-checking/kani/pull/5438
+
+### New Contributors
+* @searchformyusername made their first contribution in https://github.com/model-checking/kani/pull/5422
+* @akzarma made their first contribution in https://github.com/model-checking/kani/pull/5425
+
+**Full Changelog**: https://github.com/model-checking/kani/compare/kani-0.69.0...kani-0.70.0
+
 ## [0.69.0]
 
 ### Rust toolchain
