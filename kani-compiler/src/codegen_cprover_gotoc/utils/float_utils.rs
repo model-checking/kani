@@ -10,8 +10,10 @@ use rustc_public::ty::{FloatTy, IntTy, RigidTy, UintTy};
 ///
 /// The expression it generates is in the form:
 ///
-///     `float_expr > lower_bound && float_expr < upper_bound`
+///     `isfinite(float_expr) && float_expr > lower_bound && float_expr < upper_bound`
 ///
+/// omitting the lower/upper comparison when the corresponding bound is `-∞`/`+∞`, since `isfinite`
+/// already guarantees every finite float is strictly greater than `-∞` and strictly less than `+∞`.
 /// i.e., the comparison is performed in terms of floats
 ///
 /// Generally, the lower bound for an integral type is `MIN - 1` and the upper bound is `MAX + 1`.
@@ -53,7 +55,8 @@ pub fn codegen_in_range_expr(
     match float_ty {
         FloatTy::F16 => {
             let (lower, upper) = get_bounds_f16(integral_ty, mm);
-            let mut in_range = Expr::bool_true();
+            // Non-finite values (±∞ and NaN) are never in range of any integer type.
+            let mut in_range = float_expr.clone().is_finite();
             // Avoid unnecessary comparison against -∞ or ∞
             if lower != f16::NEG_INFINITY {
                 in_range = in_range.and(float_expr.clone().gt(Expr::float16_constant(lower)));
@@ -65,7 +68,7 @@ pub fn codegen_in_range_expr(
         }
         FloatTy::F32 => {
             let (lower, upper) = get_bounds_f32(integral_ty, mm);
-            let mut in_range = Expr::bool_true();
+            let mut in_range = float_expr.clone().is_finite();
             // Avoid unnecessary comparison against -∞ or ∞
             if lower != f32::NEG_INFINITY {
                 in_range = in_range.and(float_expr.clone().gt(Expr::float_constant(lower)));
@@ -77,7 +80,7 @@ pub fn codegen_in_range_expr(
         }
         FloatTy::F64 => {
             let (lower, upper) = get_bounds_f64(integral_ty, mm);
-            let mut in_range = Expr::bool_true();
+            let mut in_range = float_expr.clone().is_finite();
             if lower != f64::NEG_INFINITY {
                 in_range = in_range.and(float_expr.clone().gt(Expr::double_constant(lower)));
             }
@@ -88,7 +91,7 @@ pub fn codegen_in_range_expr(
         }
         FloatTy::F128 => {
             let (lower, upper) = get_bounds_f128(integral_ty, mm);
-            let mut in_range = Expr::bool_true();
+            let mut in_range = float_expr.clone().is_finite();
             if lower != f128::NEG_INFINITY {
                 in_range = in_range.and(float_expr.clone().gt(Expr::float128_constant(lower)));
             }
