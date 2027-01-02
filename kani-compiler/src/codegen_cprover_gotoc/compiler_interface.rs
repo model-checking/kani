@@ -80,7 +80,10 @@ impl GotocCodegenBackend {
 
     /// Generate code that is reachable from the given starting points.
     ///
-    /// Invariant: iff `check_contract.is_some()` then `return.2.is_some()`
+    /// Invariant: if `check_contract.is_none()` then `return.2.is_none()`.
+    /// When `check_contract.is_some()`, `return.2` is `Some` whenever DFCC write-set
+    /// instrumentation is required, or `None` when the checked function has an empty `modifies`
+    /// clause proven frame-pure by static MIR analysis.
     #[allow(clippy::too_many_arguments)]
     fn codegen_items<'tcx>(
         &self,
@@ -200,7 +203,7 @@ impl GotocCodegenBackend {
                     }
                 }
 
-                checked_instance.map(|instance| gcx.handle_check_contract(instance))
+                checked_instance.and_then(|instance| gcx.handle_check_contract(instance))
             },
             "codegen",
         );
