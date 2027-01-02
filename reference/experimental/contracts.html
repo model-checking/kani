@@ -1,0 +1,451 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Contracts - The Kani Rust Verifier</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for the Kani Rust Verifier">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-2459343d.css">
+        <link rel="stylesheet" href="../../css/chrome-ae938929.css">
+        <link rel="stylesheet" href="../../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../../searchindex-3df821da.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-1939e3c5.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The Kani Rust Verifier</h1>
+
+                    <div class="right-buttons">
+                        <a href="../../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/model-checking/kani" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/model-checking/kani/edit/main/docs/src/reference/experimental/contracts.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="contracts"><a class="header" href="#contracts">Contracts</a></h1>
+<p>Consider the following example:</p>
+<pre><code class="language-rust">fn gcd(mut max: u8, mut min: u8) -&gt; u8 {
+    if min &gt; max {
+        std::mem::swap(&amp;mut max, &amp;mut min);
+    }
+
+    let rest = max % min;
+    if rest == 0 { min } else { gcd(min, rest) }
+}</code></pre>
+<p>Let’s assume we want to verify some code that calls <code>gcd</code>.
+In the <a href="https://en.wikipedia.org/wiki/Euclidean_algorithm#Worst-case">worst case</a>, the number of steps (recursions) in <code>gcd</code> approaches 1.5 times the number of bits needed to represent the input numbers.
+So, for two large 64-bit numbers, a single call to <code>gcd</code> can take almost 96 iterations.
+It would be very expensive for Kani to unroll each of these iterations and then perform symbolic execution.</p>
+<p>Instead, we can write <em>contracts</em> with guarantees about <code>gcd</code>’s behavior.
+Once Kani verifies that <code>gcd</code>’s contracts are correct, it can replace each invocation of <code>gcd</code> with its contracts, which reduces verification time for <code>gcd</code>’s callers.
+For example, perhaps we want to ensure that the returned <code>result</code> does indeed divide both <code>max</code> and <code>min</code>.
+In that case, we could write contracts like these:</p>
+<pre><code class="language-rust">#[kani::requires(min != 0 &amp;&amp; max != 0)]
+#[kani::ensures(|result| *result != 0 &amp;&amp; max % *result == 0 &amp;&amp; min % *result == 0)]
+fn gcd(mut max: u8, mut min: u8) -&gt; u8 { ... }</code></pre>
+<p>Since <code>gcd</code> performs <code>max % min</code> (and perhaps swaps those values), passing zero as an argument could cause a division by zero.
+The <code>requires</code> contract tells Kani to restrict the range of nondeterministic inputs to nonzero ones so that we don’t run into this error.
+The <code>ensures</code> contract is what actually checks that the result is a correct divisor for the inputs.</p>
+<p>Then, we would write a harness to <em>verify</em> those contracts, like so:</p>
+<pre><code class="language-rust">#[kani::proof_for_contract(gcd)]
+fn check_gcd() {
+    let max: u8 = kani::any();
+    let min: u8 = kani::any();
+    gcd(max, min);
+}</code></pre>
+<p>and verify it by running <code>kani -Z function-contracts</code>.</p>
+<p>Once Kani verifies the contracts, we can use Kani’s <a href="stubbing.html">stubbing feature</a> to replace all invocations to <code>gcd</code> with its contracts, for instance:</p>
+<pre><code class="language-rust">// Assume foo() invokes gcd().
+// By using stub_verified, we tell Kani to replace 
+// invocations of gcd() with its verified contracts.
+#[kani::proof]
+#[kani::stub_verified(gcd)]
+fn check_foo() {
+    let x: u8 = kani::any();
+    foo(x);
+}</code></pre>
+<p>By leveraging the stubbing feature, we can replace the (expensive) <code>gcd</code> call with a <em>verified abstraction</em> of its behavior, greatly reducing verification time for <code>foo</code>.</p>
+<blockquote>
+<p><strong>Note:</strong> On the CBMC backend, a verified stub generates a nondeterministic
+pointer for a thin raw pointer return and one per field for a tuple of thin raw
+pointers. In other cases, the stub uses <code>kani::any()</code>.</p>
+<p>A postcondition with only <code>kani::mem::can_dereference(*r)</code> or
+<code>kani::mem::can_write(*r)</code> is insufficient because the generated pointer may
+point to unallocated memory, where these predicates fail verification
+(<a href="https://github.com/model-checking/kani/issues/2690">#2690</a>). Use
+<code>kani::mem::same_allocation(*r, p) &amp;&amp; kani::mem::can_dereference(*r)</code>, with
+<code>p</code> pointing into a live allocation. A verified stub cannot replace a function
+that returns a pointer to a fresh allocation.</p>
+<p>If the <code>kani::Arbitrary</code> implementation for the return type calls the stubbed
+function, the stub re-enters itself and the recursion never terminates. Kani
+reports this as a compile-time error naming the call path. To fix it, derive
+<code>Arbitrary</code> (which generates field-by-field values without calling user
+functions), or avoid calling the stubbed function from the <code>Arbitrary</code>
+implementation.</p>
+</blockquote>
+<p>Contracts can also state when a function is allowed to panic.
+For example, <code>#[kani::panics_if(max == 0 || min == 0)]</code> would say that <code>gcd</code> panics if and only if one of its arguments is zero, instead of excluding those inputs with <code>requires</code>.
+<code>#[kani::panics_only_if(cond)]</code> states the only condition under which a function may panic, without requiring it to.
+Kani still checks for undefined behavior on the panicking inputs, and callers of a verified stub have to account for the panic.
+See the <code>contracts</code> module documentation for details.</p>
+<p>There is far more to learn about contracts.
+We highly recommend reading our <a href="https://model-checking.github.io/kani-verifier-blog/2024/01/29/function-contracts.html">blog post about contracts</a> (from which this <code>gcd</code> example is taken). We also recommend looking at the <code>contracts</code> module in our <a href="../../crates/index.html">documentation</a>.</p>
+<h2 id="what-a-contract-clause-may-do"><a class="header" href="#what-a-contract-clause-may-do">What a contract clause may do</a></h2>
+<p>Kani evaluates the clauses of a contract while it checks the contract and while it uses the contract as a verified stub.
+A clause must therefore describe the state of the program without changing it.
+This applies to every clause: <code>requires</code>, <code>ensures</code> (including the expressions in <code>old</code>), the targets of <code>modifies</code>, <code>panics_if</code> and <code>panics_only_if</code>.
+It also applies to the code that a clause runs: the functions that it calls, the clauses and the replacements of the functions with contracts that it calls, and the drop glue of its temporaries.
+A clause that Kani evaluates while it evaluates another one, such as the precondition of a function replaced by its contract, or a loop contract expression in a function that a clause calls, follows the same rules on its own: it must leave the memory that existed when it started unchanged, including the memory that the other clause allocated.</p>
+<p>A clause may:</p>
+<ul>
+<li>read any memory;</li>
+<li>allocate memory, write it and free it;</li>
+<li>create and drop values, for example a <code>Vec</code> or a <code>String</code>;</li>
+<li>write memory that existed before the clause, if it restores the value before the clause ends.
+For example, <code>RefCell::borrow</code> and <code>Rc::clone</code> write a counter and restore it when their result is dropped.</li>
+<li>create nondeterministic values with <code>kani::any()</code>, for types whose <code>Arbitrary</code> implementation comes from Kani or is derived without <code>#[safety_constraint]</code>.</li>
+</ul>
+<p>Kani checks at run time that a clause does none of the following:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Effect of the clause</th><th>Failure</th></tr>
+</thead>
+<tbody>
+<tr><td>A write to memory that existed before the clause, without the original value at the end</td><td><code>contract clause changes memory that it did not allocate</code></td></tr>
+<tr><td>A deallocation of memory that the clause did not allocate</td><td><code>contract clause deallocates memory that it did not allocate</code></td></tr>
+<tr><td>A call to a foreign function, such as a C function</td><td><code>contract clause calls the foreign function `f` </code></td></tr>
+<tr><td>A call through a function pointer with a foreign ABI, such as <code>extern "C" fn</code></td><td><code>contract clause calls a function pointer with a foreign ABI, which may point to a foreign function</code></td></tr>
+<tr><td>Inline assembly</td><td><code>contract clause runs inline assembly</code></td></tr>
+<tr><td>A <code>kani::assume</code> whose condition does not always hold</td><td><code>contract clause assumes a condition that does not always hold</code></td></tr>
+<tr><td>A panic</td><td><code>contract clause panics: ...</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>These checks have the property class <code>contract_clause</code>.
+<code>kani::any_where</code> and a derived <code>Arbitrary</code> with <code>#[safety_constraint]</code> assume a user predicate, which may never hold, so they count as assumptions in a clause.
+Use <code>kani::any()</code> and handle the values that don’t satisfy the predicate instead.
+For example, to compare one element of a slice before and after the call, write <code>old({ let i: usize = kani::any(); (s.get(i).copied(), i) })</code> and check the element only if it is <code>Some</code>.
+Kani allows a few foreign functions that only read memory: <code>memcmp</code>, <code>bcmp</code>, <code>strlen</code> and <code>memchr</code>, and the allocator functions.</p>
+<p>A clause must also be defined on every input on which Kani evaluates it.
+A panic in a clause, such as an arithmetic overflow or an index out of bounds, fails verification.
+This also holds with <code>--prove-safety-only</code>, which otherwise assumes that the program does not panic.
+Such a panic is never the panic that <code>panics_if</code> or <code>panics_only_if</code> permit, and it is never the expected panic of a <code>#[kani::should_panic]</code> harness.
+For example, <code>#[kani::requires(100 / y &gt; 1)]</code> fails for <code>y == 0</code>.
+Write <code>#[kani::requires(y != 0 &amp;&amp; 100 / y &gt; 1)]</code> instead.</p>
+<p>A clause must produce its value.
+Kani rejects at compile time a <code>return</code>, a <code>?</code> or a <code>break</code> or <code>continue</code> that leaves the clause:</p>
+<pre><code class="language-text">error: the `?` operator cannot be used in a `requires` clause
+ --&gt; src/lib.rs:5:27
+  |
+5 | #[kani::requires(helper(x)? &gt; 0)]
+  |                           ^
+  |
+  = help: a contract clause must evaluate to a value. For a fallible helper, write e.g. `matches!(helper(x), Some(v) if v &gt; 0)` or `helper(x).is_some_and(|v| v &gt; 0)`
+</code></pre>
+<p>These expressions are allowed inside a closure of the clause, and a <code>break</code> or <code>continue</code> may target a loop or a labeled block inside the clause.</p>
+<p>Kani also rejects at compile time an effect in the predicate of a quantifier (<code>kani::forall!</code>, <code>kani::exists!</code>) in a clause, since it cannot check the code of a quantifier at run time.
+The predicate must also be defined, and must not assume, for every value of its range, whether or not the quantifier needs that value: for example, <code>kani::forall!(|i in (0, 2)| 10 / x &gt; i)</code> fails for <code>x == 0</code>.</p>
+<p>To rewrite a clause that Kani rejects:</p>
+<ul>
+<li>Replace <code>?</code> and <code>return</code> with a combinator or a pattern, such as <code>helper(x).is_some_and(|v| v &gt; 0)</code>, or move the logic into a helper function that returns a <code>bool</code>.</li>
+<li>Compute on a copy instead of the original value.
+For example, write <code>{ let mut c = v.clone(); c.sort(); c == *v }</code> instead of sorting <code>v</code>.</li>
+<li>Save plain values in <code>old</code>, not handles to shared state.
+<code>old(v.clone())</code> on an <code>Rc</code> keeps the reference count raised while the body runs, which the body can observe, so it fails.
+Write <code>old(**v)</code> or <code>old((**v).clone())</code> instead.</li>
+<li>Guard the operations that can panic, as in <code>y != 0 &amp;&amp; 100 / y &gt; 1</code>.</li>
+<li>Do not call foreign functions in a clause.
+Write the property in Rust instead.</li>
+</ul>
+<p>The values that <code>old</code> saves are never dropped, since the program does not have them.
+With <code>--cbmc-args --memory-leak-check</code>, a saved value that owns heap memory is reported as never freed.</p>
+<p>See the <a href="../../contract-clause-effects.html">developer documentation</a> for how the check works and what it assumes.</p>
+<h2 id="recursive-functions"><a class="header" href="#recursive-functions">Recursive functions</a></h2>
+<p><code>gcd</code> is recursive, and Kani verifies its contract by induction.
+Kani runs the body of <code>gcd</code> once, and the recursive call uses the contract instead of the body:
+Kani asserts the precondition of the call and assumes its postcondition.
+This proves the contract for all the inputs that the harness covers, without unwinding the recursion.
+Kani detects the recursion itself, including recursion through other functions (mutual recursion), closures, function pointers and trait objects.
+A call to another instance of a generic function, such as <code>f::&lt;u16&gt;</code> from <code>f::&lt;u8&gt;</code>, is not a recursive call:
+Kani asserts its contract around its body, as for a call to any other function with a contract, and checks its writes against the <code>modifies</code> clause of <code>f::&lt;u8&gt;</code>.
+A harness checks the contract of only one instance of a generic function (see <a href="#generic-functions">Generic functions</a>).</p>
+<p>Keep in mind that:</p>
+<ul>
+<li>The contract must be strong enough to be proved by induction, because Kani only knows what the postcondition states about the result of the recursive call.
+A contract that holds can still fail.
+For example, a function <code>count(n)</code> that returns <code>count(n - 1) + 1</code> and <code>0</code> for <code>n == 0</code> satisfies <code>#[kani::ensures(|r| *r &lt;= 10)]</code> for <code>n &lt;= 10</code>, but from <code>count(n - 1) &lt;= 10</code> Kani can only deduce <code>count(n) &lt;= 11</code>.
+Strengthen such a contract: <code>#[kani::ensures(|r| *r == n)]</code> can be proved by induction.
+Kani always checks the contract of a recursive function by induction: there is no option to unwind the recursion instead.</li>
+<li>Kani proves partial correctness: the contract holds whenever the function returns.
+Kani does not check that the recursion terminates, so the contract of a function that calls itself forever is verified.</li>
+<li>The harness must cover every input that the recursive calls can reach.
+Kani assumes the contract for every recursive call, whatever its arguments, but it checks the body only for the inputs that the harness gives.
+If the harness restricts its inputs, a false contract can verify.
+For example, if <code>f(false)</code> calls <code>f(true)</code>, a harness that only calls <code>f(false)</code> never checks the body of <code>f(true)</code>, and it uses the contract for the result of <code>f(true)</code>.
+Use <code>kani::any()</code> for the arguments, and for the statics and the memory that the function reads, and state the restrictions in the precondition.</li>
+<li>Only the first call runs the body of the function.
+The recursive calls are replaced by the contract, so a panic or a <code>kani::cover!</code> that only a recursive call reaches is not reached.
+For such a call, only what the contract says about panics applies (see <code>panics_if</code> and <code>panics_only_if</code> above).
+For example, a <code>#[kani::should_panic]</code> harness fails if the function only panics in a recursive call and its contract does not allow that panic.</li>
+<li>The converse also holds: a satisfied <code>kani::cover!</code> or a panic that a <code>#[kani::should_panic]</code> harness observes may come from the replacement of a recursive call, not from a real execution.
+The replacement returns any value that the contract allows, including values that the function never returns.
+So under induction, such a result shows what the contract allows, not what the function does.</li>
+<li>The contract replacement generates the return value and the <code>modifies</code> targets with <code>kani::any()</code>, so their types must implement <code>kani::Arbitrary</code> when the function is recursive.
+Otherwise, Kani reports a compile-time error at the contract.
+Contracts of functions that are not recursive do not need it.</li>
+<li>The <code>kani::Arbitrary</code> implementations that the replacement uses must produce every value that the function can produce.
+Kani trusts them: an implementation that produces fewer values hides the results that it leaves out, and a false contract can verify.
+This also applies to verified stubs (<code>stub_verified</code>).
+The implementations that Kani provides, and the derived ones, produce every value of the type.</li>
+</ul>
+<p>Kani detects the recursion at compile time, from the calls, function pointers and trait objects in the code that the function reaches.
+If the function re-enters itself in another way, for example through a function pointer that the harness passes to it, Kani cannot check the contract by induction.
+Verification then fails with a check that says that Kani could not detect this recursion at compile time, which is not currently supported by Kani.
+This also holds for a re-entry while Kani evaluates a contract clause, such as the postcondition of a function that the body calls.</p>
+<p>A call to the function made while Kani evaluates a contract clause runs the body of the function: it does not check the contract.
+A <code>proof_for_contract</code> harness that never checks the contract, for example because it only calls the function in the contract clause of another function, fails as vacuous.
+So does a harness whose inputs never satisfy the precondition of the function, for example a harness that calls <code>f(0)</code> when <code>f</code> requires <code>x &gt; 0</code>.
+As a consequence, a contract whose precondition no input satisfies on purpose, such as <code>#[kani::requires(false)]</code> on a function that callers must never call, cannot have a passing <code>proof_for_contract</code> harness.
+Neither can a <code>#[kani::should_panic]</code> harness whose precondition panics on every input.
+<code>stub_verified</code> still accepts such a contract, since it only needs a harness for it, but that harness fails.</p>
+<p>The <code>#[kani::recursion]</code> attribute is deprecated.
+Kani used to require it on recursive functions with a contract, but it now detects recursion, so the attribute has no effect, and Kani warns when it is used.</p>
+<h2 id="generic-functions"><a class="header" href="#generic-functions">Generic functions</a></h2>
+<p>A harness can check the contract of only one instance of a generic function, such as <code>f::&lt;u8&gt;</code> or <code>f::&lt;u16&gt;</code>: Kani enforces the <code>modifies</code> clause of one instance per harness.
+Kani picks that instance when it compiles the harness, on the call graph of the harness, before it knows which instance the harness checks.
+It enforces the nearest instance on that graph, the first by name if there is a tie.
+It warns if the whole call graph reaches more than one instance.
+The call graph counts every call and every reference to a function, such as a function pointer or a trait object, also in code that does not run: a branch that the assumptions of the harness rule out, an entry of a table of function pointers that the harness never calls, or a call in a contract clause.
+For the pick, Kani leaves out most of the code of the functions that the harness replaces with <code>stub_verified</code>: their original body never runs, and a call in their contract clauses cannot start a check.
+This rule is approximate.
+In the code of such a function, which includes every closure, function and type defined inside it, Kani counts the calls to Kani functions, such as the <code>kani::any</code> that generates its return value and its <code>modifies</code> targets, and to drop glue, wherever they are, also in its clauses and in its original body.
+It leaves out its other calls, and what they call in turn.
+It counts the function pointers and trait objects that this code creates, but the same rule applies to the calls of a function defined inside the verified stub, even when the harness calls it later through a pointer.
+So a <code>kani::any</code> or a drop in the original body counts, although it never runs, and a closure written in a clause, which the harness calls later through a function pointer, does not count, although it runs.
+Either can make Kani pick another instance than the one that the harness checks, so that the harness fails, but neither can make a harness pass (<a href="https://github.com/model-checking/kani/issues/5350">#5350</a>).
+The call graph can also miss a call, for example through a function pointer or a trait object that the first call returned, or through an <code>extern</code> declaration of a Rust function.
+So Kani checks at run time that a harness checks the contract of one call, to the instance whose <code>modifies</code> clause it enforces.
+A call outside a contract clause that would start a second check fails verification, whatever its instance, and so does a first check of another instance.
+This includes a call from the <code>Drop</code> implementation of an argument that the function takes by value but does not consume.
+The check ends before the function drops such an argument, so Kani reports the call as a second check, although in the program it is a recursive call.
+A call made while Kani evaluates a contract clause does not start a check.
+This run-time check never lets a harness pass, but if Kani picked another instance than the one that the harness checks, the harness fails, even if that instance respects its frame (<a href="https://github.com/model-checking/kani/issues/5350">#5350</a>).
+For example, a harness that calls <code>f::&lt;u16&gt;</code>, and also <code>f::&lt;u8&gt;</code> on a branch that its assumptions rule out, fails if Kani picks <code>f::&lt;u8&gt;</code>.
+So check each instance in a harness that does not mention any other instance of the function, even in code that does not run.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../reference/experimental/stubbing.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../reference/experimental/loop-contracts.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../reference/experimental/stubbing.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../reference/experimental/loop-contracts.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-c2a407aa.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-a0b12cfe.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

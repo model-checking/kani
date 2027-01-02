@@ -1,0 +1,434 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>The contract clause effect check - The Kani Rust Verifier</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Documentation for the Kani Rust Verifier">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="favicon-8114d1fc.png">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-2459343d.css">
+        <link rel="stylesheet" href="css/chrome-ae938929.css">
+        <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-3df821da.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-1939e3c5.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">The Kani Rust Verifier</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/model-checking/kani" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/model-checking/kani/edit/main/docs/src/contract-clause-effects.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="the-contract-clause-effect-check"><a class="header" href="#the-contract-clause-effect-check">The contract clause effect check</a></h1>
+<p>Kani evaluates the clauses of function contracts and the expressions of loop contracts as part of the program that it verifies.
+A clause that changes the state of the program can make verification unsound: the caller of a verified stub sees a state that the real function never produces, and an invariant with an effect changes the loop that it describes (<a href="https://github.com/model-checking/kani/issues/3213">#3213</a>).
+This page describes how Kani checks that clauses have no effects, and what the check assumes.
+For the rules that users see, see <a href="./reference/experimental/contracts.html#what-a-contract-clause-may-do">What a contract clause may do</a>.</p>
+<h2 id="what-the-check-enforces"><a class="header" href="#what-the-check-enforces">What the check enforces</a></h2>
+<p>A clause evaluation must:</p>
+<ul>
+<li>leave every byte of every object that existed when it started with the value that it had then;</li>
+<li>not deallocate an object that existed when it started;</li>
+<li>not call foreign code or run inline assembly, whose effects Kani cannot see;</li>
+<li>not assume a condition that may not hold;</li>
+<li>not panic.</li>
+</ul>
+<p>The first rule is observational: a clause may write an object that existed before it, if the object has its original value when the clause ends.
+So <code>RefCell::borrow</code>, <code>Rc::clone</code> and <code>Cell</code> writes that the clause undoes are allowed.</p>
+<p>The check applies to every evaluation:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Clause</th><th>Where Kani evaluates it</th></tr>
+</thead>
+<tbody>
+<tr><td><code>requires</code></td><td>Before the body in a check, before the replacement in a stub</td></tr>
+<tr><td><code>ensures</code>, <code>old</code></td><td>After the body, or after the replacement. <code>old</code> before the body</td></tr>
+<tr><td><code>modifies</code> targets</td><td>Before the body, or before the replacement</td></tr>
+<tr><td><code>panics_if</code>, <code>panics_only_if</code></td><td>Before the body</td></tr>
+<tr><td><code>loop_invariant</code></td><td>By the loop contract instrumentation, and in the first iteration of a loop with <code>prev</code></td></tr>
+<tr><td><code>on_entry</code>, <code>prev</code></td><td>Before the loop, and for <code>prev</code> at the start of each iteration</td></tr>
+<tr><td><code>loop_modifies</code>, <code>loop_decreases</code></td><td>Where the loop contract binds them, before the loop</td></tr>
+</tbody>
+</table>
+</div>
+<p>The code that a clause runs is part of the evaluation: the functions that it calls, the contracts and the replacements of the functions with contracts that it calls, including the havoc of their <code>modifies</code> targets (<code>kani::internal::write_any</code>), and the drop glue of its temporaries.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<h3 id="the-brackets"><a class="header" href="#the-brackets">The brackets</a></h3>
+<p>The contract macros evaluate every clause between <code>kani::internal::enter_contract_clause</code> and <code>kani::internal::exit_contract_clause</code>, which keep <code>CONTRACT_CLAUSE_DEPTH</code> (<code>__CPROVER_kani_contract_clause_depth</code>).
+The depth is nonzero during an evaluation, and an evaluation inside another one is nested.
+At the end of the clause, after its temporaries are dropped, the macros call <code>kani::internal::clause_effects_check(value)</code>, which checks the evaluation and returns the value of the clause.</p>
+<p>Function contracts use a guard, <code>ContractClauseGuard</code>, whose drop calls <code>exit_contract_clause</code>.
+The macros mark the guard as done once the clause has produced its value, and a guard dropped before that fails verification.
+The locals that the brackets declare around the tokens of a clause, such as the guard and the value of the clause, have mixed-site hygiene (<code>clause_local</code>): the clause, and the macros that it calls, cannot name them, so a clause cannot mark its own guard as done.
+Loop contracts call <code>enter_contract_clause</code> and <code>exit_contract_clause</code> directly.
+Their expressions are often in the body of a loop with a contract, where a value with drop glue makes the loop contract instrumentation of CBMC very costly.
+The loop invariant is evaluated in a closure, which ends with the check. <code>run_loop_contract_fn</code> calls the closure and checks again, so that a <code>return</code> from the closure also ends at a check.</p>
+<p>The macros also reject at compile time a <code>return</code>, a <code>?</code> or a <code>break</code> or <code>continue</code> that leaves a clause (<code>library/kani_macros/src/sysroot/early_exit.rs</code>).
+Such an exit would skip the end of the evaluation (<a href="https://github.com/model-checking/kani/issues/5364">#5364</a>).
+The check is syntactic, so it cannot see an exit that a user macro produces.
+For a macro call, it parses the arguments as expressions, with the syntax of <code>matches!</code> (an expression and a pattern with a guard), or with the syntax of <code>vec![value; count]</code>.
+It leaves the arguments of other macro calls to the backstops, since a scan of their tokens cannot tell a <code>return</code> or a <code>?</code> in a closure from one that leaves the clause.
+There are two backstops:</p>
+<ul>
+<li>
+<p>For function contracts, the guard: dropping it before the clause produced its value fails verification.</p>
+</li>
+<li>
+<p>For the brackets without a guard, two checks:</p>
+<ul>
+<li>The loop contract macros type-check each expression of <code>on_entry</code>, <code>prev</code> and <code>loop_decreases</code> as the body of an <code>Fn</code> closure, and the targets of <code>loop_modifies</code> as the body of an <code>FnMut</code> closure, since a target may borrow mutably, in a branch that never runs (<code>reject_moves</code>, <code>reject_moves_mut</code>). A <code>break</code> or <code>continue</code>, also one that a macro hides, cannot leave a closure, so it fails to compile. The invariant itself is a closure.</li>
+<li><code>ClauseEffectPass</code> rejects at compile time a region that contains a <code>Return</code>, jumps back to the block that starts it, or reaches a block with other nested evaluations open than on another path (<code>reject_early_exit</code>). The contract macros nest brackets inline when a clause contains a loop with a loop contract: e.g. the loop contract macros evaluate the <code>loop_decreases</code> and <code>on_entry</code> of a loop in a <code>requires</code> clause in the body that contains the loop. The region of the outer evaluation goes through the nested brackets, matching each with its end, up to its own end (<code>region_from</code>), so that the code after a nested bracket is part of it. Nested evaluations through calls are in other bodies. This check does not depend on the shape of the expressions, but it cannot see an exit that leads to code that never returns, such as an infinite loop.
+Without these, an exit would skip the check, and it would leave the depth raised, so that every later evaluation of the harness would be nested and check nothing.</li>
+</ul>
+</li>
+</ul>
+<p>The closures also make the borrow checker reject a move out of a variable of the program, such as <code>on_entry({ core::mem::forget(d); 0 })</code> or a target <code>{ core::mem::forget(d); &amp;x }</code>, which changes no byte but removes the drop of <code>d</code>. Optimized MIR may not show such a move, and the clauses of function contracts are closures already.</p>
+<h3 id="saved-values"><a class="header" href="#saved-values">Saved values</a></h3>
+<p><code>old</code>, <code>on_entry</code> and <code>prev</code> save values that the program does not have. The evaluation that creates a value is checked, but its destructor would run later, outside of any evaluation. So these values are never dropped: they leak, as they never exist when the program runs. The contract macros keep the values of <code>old</code> in a <code>ManuallyDrop</code> (<code>kani::internal::keep_saved_value</code>), so that a <code>move</code> postcondition closure cannot drop them either, and the pass removes the drops of the variables of <code>on_entry</code> and <code>prev</code> (<code>leak_saved_values</code>). Running the destructor in an evaluation of its own would not work: that evaluation did not allocate the memory that the value owns, so freeing it would be reported.</p>
+<p>A side effect: with <code>--cbmc-args --memory-leak-check</code>, a saved value that owns heap memory, such as <code>old(v.clone())</code> of a <code>Vec</code>, is reported as memory that is never freed.</p>
+<p>The pass recognizes the variables of saved values (<code>remember_kani_internal_*</code>, <code>__kani_onentry_var*</code>, <code>__kani_prev_var*</code>) by the expansion of a Kani attribute macro that declares them (<code>saved_values</code>), not by the name alone, which user code can spell. The pass also treats direct writes to them in a region as writes to memory that the evaluation created.</p>
+<p>The other values that an evaluation creates must be dropped in it, so that their destructors are checked: a value or a temporary that outlives the bracket would be dropped later, outside of any evaluation.
+A <code>let</code> keeps alive the temporaries that its initializer borrows in an extending position (e.g. <code>let b = (&amp;i, &amp;Noisy);</code>), so the loop contract macros do not bind the values that the loop contract pass and codegen use in that way:</p>
+<ul>
+<li>The saved value of <code>on_entry(e)</code> and <code>prev(e)</code> is <code>(e).clone()</code>, not <code>e.clone()</code>, so that <code>on_entry(&amp;n)</code> saves a copy of the reference rather than a clone of <code>n</code> that the <code>let</code> keeps alive.</li>
+<li>The binding of <code>loop_modifies</code> (<code>kani_loop_modifies</code>) is assigned in the bracket, not initialized: an assignment keeps no temporary alive, so a temporary that a target creates is dropped in the evaluation. A target that borrows such a temporary would not exist during the loop, so the macros use the binding after the assignment, and the borrow checker rejects the target (E0716).</li>
+<li>The binding of <code>loop_decreases</code> (<code>kani_loop_decreases</code>) is in a block of the bracket, so that it and the temporaries that it keeps alive are dropped in the evaluation. Codegen uses the right-hand side of its assignment, not the binding.</li>
+</ul>
+<h3 id="the-state"><a class="header" href="#the-state">The state</a></h3>
+<p>The check keeps a few scalar globals, which codegen creates (see <code>ClauseHook</code> in <code>kani-compiler/src/codegen_cprover_gotoc/overrides/hooks.rs</code>):</p>
+<ul>
+<li><code>__CPROVER_kani_clause_tracked_depth</code>: the depth of the evaluation that the check tracks, or 0 if it tracks none;</li>
+<li><code>__CPROVER_kani_clause_target</code>: the object that the tracked evaluation tracks;</li>
+<li><code>__CPROVER_kani_clause_target_owned</code>: whether the evaluation created that object;</li>
+<li><code>__CPROVER_kani_clause_tracking</code>, <code>__CPROVER_kani_clause_tracked</code> and <code>__CPROVER_kani_clause_tracked_value</code>: whether the evaluation saved a byte of the object, its address and its value.</li>
+</ul>
+<p>The check tracks one evaluation at a time.
+When an evaluation starts and the check tracks none, it chooses nondeterministically whether to track this one, at any depth, and then the object, also nondeterministically.
+The first write to that object, if the evaluation did not create it, saves one byte of the object, also chosen nondeterministically, before the write changes it.
+At the end of the tracked evaluation, <code>clause_effects_check</code> asserts that this byte has its saved value.
+A deallocation during the tracked evaluation asserts that the object is not the tracked object, or that the evaluation created it.
+The evaluations nested in the tracked one are part of it: their writes and deallocations count against its object, and the objects that they create are its own.</p>
+<p>An evaluation nested in another one is checked against the objects and bytes that existed when it started, including the objects that the outer evaluation created before it.
+Nested evaluations happen whenever a clause calls code that evaluates clauses: a function with a loop contract (its <code>on_entry</code>, <code>prev</code>, <code>loop_modifies</code>, <code>loop_decreases</code> and invariant), or a function replaced by its contract (its <code>requires</code>, <code>ensures</code> and <code>modifies</code>).
+Checking only the outermost evaluation would miss the effect of a nested one on an object that the outer evaluation created, such as a local of a function that the outer clause calls, and on an object that the outer evaluation restores afterwards.
+Both change the value that the outer clause computes, since the program without contracts never runs the nested clause.</p>
+<p>This is demonic non-determinism (see <a href="./demonic-nondet.html">Demonic non-determinism</a>).
+The solver considers every choice of evaluation, object and byte.
+If some evaluation leaves some byte of some object that existed when it started changed, some choice tracks that evaluation and that byte, and the assertion fails for it.
+A per-object or per-byte table would be more direct, but CBMC encodes a table indexed by object as an array of <code>2^object-bits</code> entries, which is far more costly.</p>
+<p>The state is written only in functions whose names start with <code>__VERIFIER_</code> (<code>__VERIFIER_kani_enter_contract_clause</code>, <code>__VERIFIER_kani_clause_mark_owned</code>, …), which the contract instrumentation of CBMC (DFCC) does not instrument.
+So these writes are not checked against the frame of the function under contract.
+The <code>__CPROVER_</code> prefix keeps <code>--nondet-static</code> from havocking the state.</p>
+<h3 id="the-check-only-asserts"><a class="header" href="#the-check-only-asserts">The check only asserts</a></h3>
+<p>The check never assumes anything about the program.
+Its only assumption bounds the offset of the saved byte, a fresh value, by the size of the object, which always leaves a choice.
+Every choice that it makes is demonic, so an assumption that mentions the chosen object would restrict the executions to those where the solver chose a particular object, and hide the other failures (see “Assumptions do not work as expected” in <a href="./demonic-nondet.html">Demonic non-determinism</a>).
+For the same reason, Kani does not assume that a clause is defined or pure.
+In particular, the clauses of a verified stub are checked in the caller, and a failure there is a failure of the caller’s harness.
+A <code>kani::assume</code> that a clause runs becomes an assertion of class <code>contract_clause</code>, since an assumption there would remove executions of the program.
+This includes the assumptions of the Kani library that check a user predicate: <code>kani::any_where</code>, <code>kani::assume_safe</code>, and the assumptions of a derived <code>Arbitrary</code> with <code>#[safety_constraint]</code>, which is in the user’s crate. A predicate may never hold, or depend on the state, and then remove executions. Only the <code>Arbitrary</code> and <code>BoundedArbitrary</code> implementations of the Kani library and its value generators are exempt (<code>fresh_value_assumption</code> in <code>hooks.rs</code>): they constrain a fresh value with a fixed condition that some value satisfies. Some of them assume through <code>kani::any_where</code>: a call of <code>any_where</code> is exempt when its predicate is a closure that one of these functions defines.
+The contract macros assume the preconditions and postconditions themselves with <code>kani::internal::contract_assume</code>, which is not checked.</p>
+<h3 id="the-instrumentation"><a class="header" href="#the-instrumentation">The instrumentation</a></h3>
+<p><code>ClauseEffectPass</code> (<code>kani-compiler/src/kani_middle/transform/clause_effects.rs</code>) is a global pass.
+It runs after the passes that add instrumentation, so that their code is checked too.
+It runs with or without <code>-Z function-contracts</code> and <code>-Z loop-contracts</code>, since Kani evaluates clauses without them: it asserts the contracts of the functions that a harness calls by default, and the loop contract macros evaluate the expressions of <code>on_entry</code>, <code>prev</code>, <code>loop_modifies</code> and <code>loop_decreases</code> in the function.
+A harness that does not reach <code>enter_contract_clause</code> evaluates no clause, so the pass returns before it looks at the bodies, unless an earlier harness of the codegen unit found clause regions in a body that this harness reaches (the fast path may have removed their bracket).</p>
+<ol>
+<li>
+<p>It finds the <em>clause regions</em> of each body: the blocks from the call that starts an evaluation to the end of the evaluation.</p>
+</li>
+<li>
+<p>It computes the <em>clause code</em>: the functions that the regions reach in the call graph.
+If any of them makes an indirect call, through a function pointer or a trait object, including the drop of a trait object, the clause code also includes every function that some code can call indirectly (<code>CallGraph::indirect_targets</code>).</p>
+</li>
+<li>
+<p>It instruments the clause code, and the regions of the other bodies:</p>
+<ul>
+<li><code>clause_mark_owned</code> on the objects that the evaluation creates: the address-taken locals when their storage starts, the address-taken arguments and the locals without storage markers at function entry, and the result of every allocation;</li>
+<li><code>clause_write</code> before every write through a pointer, every intrinsic that writes memory, and, in a region, every write to a local that may exist before the region starts;</li>
+<li><code>clause_dealloc</code> before every deallocation;</li>
+<li><code>clause_forbid</code> before inline assembly, calls to foreign functions, except the allocator functions and <code>memcmp</code>, <code>bcmp</code>, <code>strlen</code> and <code>memchr</code>, and calls through a function pointer with a foreign ABI, which may point to a foreign function. A foreign function is classified by the symbol that it links to, not by its Rust name, which <code>#[link_name]</code> can change, and a symbol that a Rust function of the crate defines is never allowed: the call runs that body, which the pass does not see from the call. A function pointer to a foreign declaration of the Rust ABI, such as the hooks of <code>getrandom</code> or <code>critical-section</code>, runs the Rust body that defines its symbol: so when the clause code makes an indirect call, the Rust functions of the crate that give their symbol (<code>#[no_mangle]</code>, <code>#[export_name]</code>) are clause code too.</li>
+<li>Codegen also records every foreign function that the harness takes as a function pointer, with a cast or in a constant (<code>codegen_foreign_fn_pointer</code>), and every call through a function pointer of the Rust ABI in code that may run in an evaluation fails if the pointer is one of them (<code>codegen_clause_fn_ptr_check</code>). A foreign declaration of any ABI may link to a CBMC built-in (<code>memset</code>, <code>posix_memalign</code>) or to a function of <code>kani_lib.c</code> (<code>__rust_dealloc</code>), whose code the pass cannot instrument, and a call through a pointer of the Rust ABI escapes both the check of direct calls and the rule for foreign ABIs. The check compares addresses, so the pointer keeps the address of the function: it is equal to the same function taken by C code, or as the Rust function that defines its symbol, and a comparison of function pointers in the program takes the same branch as when the program runs. The check is a call to a function that codegen defines once all the code of the harness is generated, when all the recorded functions are known. A foreign declaration whose symbol a Rust function of the crate defines is not recorded, since its body is clause code. The rule for foreign ABIs stays, since C code may give a pointer to a C function that Rust never takes.
+A write to a local of a function of the clause code needs no check: such a function was called by the evaluation, so its frame is newer than the evaluation.
+All these calls do nothing outside of an evaluation, and codegen guards them with the depth.</li>
+</ul>
+</li>
+<li>
+<p>It tells codegen which blocks may run in an evaluation (<code>ClauseCode</code>).</p>
+</li>
+</ol>
+<p>Codegen inlines the code of a quantifier predicate (<code>kani::forall!</code>, <code>kani::exists!</code>) into the quantified expression, which cannot contain the calls of the instrumentation.
+So the pass inserts nothing in that code: it reports an effect there as a compile error, and omits the marks of the objects that the evaluation creates.
+The quantified expression keeps the value of the predicate, but not the checks of its code: a panic or an assumption (see the definedness below).
+So in code that may run in an evaluation, codegen also calls the predicate on a nondeterministic value of the range before the quantified expression (<code>codegen_quantifier_definedness</code>), where these checks apply, if the predicate has an assertion, an assumption or a call.
+The call changes no memory of the program, since the pass rejects the effects of that code.</p>
+<p>The harnesses of a codegen unit share the bodies, so the pass processes each body once and keeps what the next harnesses need (<code>ClauseState</code>).</p>
+<h3 id="the-fast-path"><a class="header" href="#the-fast-path">The fast path</a></h3>
+<p>A region is <em>trivial</em> if it calls only Kani hooks and functions with an empty body, such as the function to which the loop contract macros pass the binding of <code>loop_decreases</code>, and writes no memory that may exist before it.
+The test is syntactic, not an analysis.
+It looks through the closures that a region calls through <code>kani::internal::apply_closure</code> or <code>Fn::call</code>, to a depth of two.
+A trivial region cannot change the state of the program, so the pass removes its check.
+For a bracket of the loop contract macros, the pass also removes the calls to <code>enter_contract_clause</code> and <code>exit_contract_clause</code>, so that the code is the same as without the check.
+These calls in the body of a loop without <code>loop_modifies</code> make the loop assigns inference of CBMC imprecise.
+Codegen still knows that such a region only runs in an evaluation (<code>ClauseCode::always_contains</code>).</p>
+<h3 id="definedness"><a class="header" href="#definedness">Definedness</a></h3>
+<p>In code that may run in an evaluation, codegen generates two assertions for each panic check (<code>codegen_panic_in_clause_code</code> in <code>kani-compiler/src/codegen_cprover_gotoc/codegen/assert.rs</code>):</p>
+<ul>
+<li><code>cond || depth == 0</code>, of class <code>contract_clause</code>, with the message <code>contract clause panics: ...</code>;</li>
+<li><code>cond || depth != 0</code>, the usual panic check, which applies outside of an evaluation.</li>
+</ul>
+<p>So a panic in a clause is never assumed away by <code>--prove-safety-only</code>, never permitted by <code>panics_if</code> or <code>panics_only_if</code>, and never the expected panic of a <code>#[kani::should_panic]</code> harness, which only accepts failures of class <code>panic</code>.</p>
+<h2 id="what-the-check-trusts"><a class="header" href="#what-the-check-trusts">What the check trusts</a></h2>
+<ul>
+<li>The Kani library.
+The pass does not instrument the functions of Kani that keep the state of the verification: the hooks, the models of the contract state and of this check, and the models of the memory initialization and validity checks (<code>skip_body</code>).
+Their writes are not effects of the program.
+The pass recognizes these functions, and the brackets of the evaluations, by their definition in the crate of the Kani library (<code>KaniLibrary</code>), as codegen does for the hooks: a function of another crate with the <code>kanitool::fn_marker</code> or the path of a Kani function is an ordinary function, whose body the pass instruments.</li>
+<li>The classification of the intrinsics, the MIR statements and the MIR terminators in the pass.
+Each match is exhaustive, so a new variant does not compile until it is classified.</li>
+<li>The classification of the foreign functions: the allocator functions, and the four C functions above, which only read memory.
+An allocator function counts only if its declaration has the pointer types of its signature: the instrumentation tracks the object of a pointer, so a call of a declaration with other types, such as <code>fn free(ptr: usize)</code>, is forbidden in a clause like the call of any other foreign function.</li>
+<li>The Rust functions of the local crate that give their symbol. <strong>Known limit:</strong> a symbol that a Rust function of another crate defines with <code>#[no_mangle]</code> or <code>#[export_name]</code> is not detected, neither for a direct call of an allowlisted foreign function that links to it, nor for a call through a pointer to a foreign declaration of the Rust ABI that links to it. That body runs uninstrumented.</li>
+<li>The call graph of reachability.
+A function that a clause reaches but that the call graph misses is not instrumented.
+The pass adds every indirect call target as soon as the clause code makes one indirect call.</li>
+<li>That every allocation goes through <code>__rust_alloc</code>, <code>__rust_alloc_zeroed</code>, <code>__rust_realloc</code>, <code>exchange_malloc</code>, <code>malloc</code>, <code>calloc</code> or <code>realloc</code>.
+A missed allocation makes the check report a false failure, not miss one.</li>
+<li>The shape of the code that the contract macros generate, which the pass and the loop contract pass match.
+The loop contract pass does not move the locals of a bracket to the loop head, and the pass treats the saved values, which only the macros write, as part of the evaluation.</li>
+<li>That a move out of a variable of the program in a loop contract expression is rejected by the borrow checker (see the brackets above). A zero-sized value whose type has a destructor is the reason this check is not in MIR: its moves leave no trace there.</li>
+<li>That the brackets without a guard come from the contract macros, whose expressions are all type-checked in closures. <strong>Known limit:</strong> for brackets written by hand with <code>kani::internal</code> (<code>#[doc(hidden)]</code>), the MIR check misses an exit into code that never returns, such as an infinite loop: the region reaches neither a <code>Return</code> nor the start of the evaluation.</li>
+<li>That a pointer of the Rust ABI to C code points to a function that Rust code takes as a pointer, which codegen records. A pointer to another C function that C code gives and that Rust transmutes to the Rust ABI, which is undefined behavior, is not caught.</li>
+</ul>
+<h2 id="updating-kani"><a class="header" href="#updating-kani">Updating Kani</a></h2>
+<p>On a toolchain upgrade:</p>
+<ul>
+<li>A new variant of <code>Intrinsic</code> fails to compile in <code>terminator_ops</code>.
+Classify it with the indices of the pointer arguments that it writes through.
+If unsure, list the pointer arguments: a false failure is better than a missed effect.</li>
+<li>A new MIR statement, terminator or rvalue kind fails to compile in <code>statement_ops</code>, <code>terminator_ops</code>, <code>trivial_blocks</code> or <code>region_callees</code>.
+Classify a construct that writes memory as a write, and one whose effects Kani cannot see as forbidden.</li>
+<li>A new allocator shim or marker that the standard library calls makes every clause that allocates fail with <code>contract clause calls the foreign function</code>.
+Add it to the match of foreign functions in <code>terminator_ops</code>.</li>
+</ul>
+<p>On a change to the contract macros, keep the bracket shape that <code>find_regions</code> and <code>bracket_exit</code> match, and run the tests in <code>tests/expected/function-contract/side-effects</code>, <code>tests/expected/loop-contract/side-effects</code>, <code>tests/ui/function-contracts/early-exit</code>, <code>tests/ui/function-contracts/clause-effects</code>, <code>tests/ui/loop-contract-attributes/early-exit</code> and <code>tests/ui/loop-contract-attributes/clause-effects</code>.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="profiling.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="limitations.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="profiling.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="limitations.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-c2a407aa.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-a0b12cfe.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
