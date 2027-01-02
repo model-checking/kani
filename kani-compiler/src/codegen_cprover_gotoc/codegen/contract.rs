@@ -1,12 +1,8 @@
 // Copyright Kani Contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-use crate::codegen_cprover_gotoc::{
-    GotocCtx,
-    codegen::{ty_stable::pointee_type_stable, typ},
-};
+use crate::codegen_cprover_gotoc::{GotocCtx, codegen::ty_stable::pointee_type_stable};
 use crate::kani_middle::attributes::KaniAttributes;
-use cbmc::goto_program::FunctionContract;
-use cbmc::goto_program::{Expr, Lambda, Location};
+use cbmc::goto_program::{FunctionContract, Lambda, Location};
 use kani_metadata::AssignsContract;
 use rustc_public::CrateDef;
 use rustc_public::mir::mono::Instance;
@@ -116,53 +112,26 @@ impl GotocCtx<'_, '_> {
             unreachable!("found {:?}", modifies_ty.kind())
         };
 
-        for ty in &modifies_tys {
-            assert!(ty.kind().is_any_ptr(), "Expected pointer, but found {ty}");
-        }
-
         let assigns: Vec<_> = modifies_tys
             .into_iter()
             .enumerate()
-            // do not attempt to dereference (and assign) a ZST
-            .filter(|(_, ty)| !self.is_zst_stable(pointee_type_stable(*ty).unwrap()))
-            .map(|(idx, ty)| {
-                let ptr = modifies_args.clone().member(idx.to_string(), &self.symbol_table);
-                if self.is_fat_pointer_stable(ty) {
-                    let unref = match ty.kind() {
-                        TyKind::RigidTy(RigidTy::RawPtr(pointee_ty, _)) => pointee_ty,
-                        kind => unreachable!("Expected a raw pointer, but found {:?}", kind),
-                    };
-                    // The pointee spans `len` elements for slices and `str`, and the size the
-                    // vtable records for trait objects.
-                    let len = || ptr.clone().member("len", &self.symbol_table);
-                    let size = match unref.kind() {
-                        TyKind::RigidTy(RigidTy::Slice(elt_type)) => {
-                            let elt_size = elt_type.layout().unwrap().shape().size.bytes();
-                            len().mul(Expr::size_constant(
-                                elt_size.try_into().unwrap(),
-                                &self.symbol_table,
-                            ))
-                        }
-                        TyKind::RigidTy(RigidTy::Str) => len(),
-                        TyKind::RigidTy(RigidTy::Dynamic(..)) => ptr
-                            .clone()
-                            .member("vtable", &self.symbol_table)
-                            .dereference()
-                            .member(typ::VTABLE_SIZE_FIELD, &self.symbol_table),
-                        // For adt, see https://rust-lang.zulipchat.com/#narrow/stream/182449-t-compiler.2Fhelp
-                        TyKind::RigidTy(RigidTy::Adt(..)) => {
-                            todo!("Adt fat pointers not implemented")
-                        }
-                        kind => unreachable!("Generating a fat pointer to {:?}", kind),
-                    };
-                    Lambda::as_contract_for(
-                        &goto_annotated_fn_typ,
-                        None,
-                        self.codegen_object_upto(ptr.member("data", &self.symbol_table), size),
-                    )
-                } else {
-                    Lambda::as_contract_for(&goto_annotated_fn_typ, None, ptr.dereference())
+            .filter_map(|(idx, ty)| {
+                let pointee = pointee_type_stable(ty)
+                    .unwrap_or_else(|| panic!("Expected pointer, but found {ty}"));
+                // Do not attempt to dereference (and assign) a ZST.
+                if self.is_zst_stable(pointee) {
+                    return None;
                 }
+
+                let ptr = modifies_args.clone().member(idx.to_string(), &self.symbol_table);
+                let target = if self.use_fat_pointer_stable(pointee) {
+                    // A struct with an unsized tail also includes its prefix and padding.
+                    let size = self.size_and_align_of_dst(pointee, ptr.clone()).size;
+                    self.codegen_object_upto(ptr.member("data", &self.symbol_table), size)
+                } else {
+                    ptr.dereference()
+                };
+                Some(Lambda::as_contract_for(&goto_annotated_fn_typ, None, target))
             })
             .chain(shadow_memory_assign)
             .collect();
