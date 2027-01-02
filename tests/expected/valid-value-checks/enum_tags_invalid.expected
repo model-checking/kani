@@ -1,0 +1,90 @@
+Checking harness gap_between_discriminants...
+Failed Checks: Undefined Behavior: Invalid value of type `GapU8`
+
+Checking harness gap_at_end...
+Failed Checks: Undefined Behavior: Invalid value of type `GapAtEnd`
+
+Checking harness below_first_discriminant...
+Failed Checks: Undefined Behavior: Invalid value of type `OutsideRange`
+
+Checking harness negative_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `NegativeGap`
+
+Checking harness wide_tag_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `WideGap`
+
+Checking harness i64_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `I64Gap`
+
+Checking harness option_array_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `std::option::Option<[u8; 2]>`
+
+Checking harness repr_u8_data_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `DataPair`
+
+Checking harness repr_c_data_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `CTagged`
+
+Checking harness untyped_write_of_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `Untyped`
+
+Checking harness scalar_pair_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `ScalarPairGap`
+
+Checking harness aggregate_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `AggregateGap`
+
+Checking harness uninhabited_variant_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `UninhabitedVariant`
+
+Checking harness all_variants_uninhabited...
+Failed Checks: Undefined Behavior: Invalid value of type `AllUninhabited`
+
+Checking harness niche_untagged_slot...
+Failed Checks: Undefined Behavior: Invalid value of type `NicheSlots`
+
+Checking harness niche_uninhabited_variant...
+Failed Checks: Undefined Behavior: Invalid value of type `NicheUninhabited`
+
+Checking harness option_of_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `std::option::Option<Inner>`
+
+Checking harness option_char_surrogate...
+Failed Checks: Undefined Behavior: Invalid value of type `std::option::Option<char>`
+
+Checking harness struct_field_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `Holder`
+
+Checking harness array_element_tag...
+Failed Checks: Undefined Behavior: Invalid value of type `[Element; 3]`
+
+Checking harness transparent_wrapper_gap...
+Failed Checks: Undefined Behavior: Invalid value of type `Wrapper`
+
+Checking harness option_option_array_unsupported...
+Failed Checks: Kani currently doesn't support checking validity of `raw pointer dereference` for `std::option::Option<std::option::Option<[u8; 2]>>`
+
+Manual Harness Summary:
+Verification failed for - gap_between_discriminants
+Verification failed for - gap_at_end
+Verification failed for - below_first_discriminant
+Verification failed for - negative_gap
+Verification failed for - wide_tag_gap
+Verification failed for - i64_gap
+Verification failed for - option_array_tag
+Verification failed for - repr_u8_data_tag
+Verification failed for - repr_c_data_tag
+Verification failed for - untyped_write_of_tag
+Verification failed for - scalar_pair_gap
+Verification failed for - aggregate_gap
+Verification failed for - uninhabited_variant_tag
+Verification failed for - all_variants_uninhabited
+Verification failed for - niche_untagged_slot
+Verification failed for - niche_uninhabited_variant
+Verification failed for - option_of_gap
+Verification failed for - option_char_surrogate
+Verification failed for - struct_field_tag
+Verification failed for - array_element_tag
+Verification failed for - transparent_wrapper_gap
+Verification failed for - option_option_array_unsupported
+Complete - 0 successfully verified harnesses, 22 failures, 22 total.
