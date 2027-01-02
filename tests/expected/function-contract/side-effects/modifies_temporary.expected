@@ -1,0 +1,11 @@
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+modifies_temporary.rs:70:1 in function requires_temporary_effect::
+
+- Status: FAILURE\
+- Description: "contract clause changes memory that it did not allocate"\
+modifies_temporary.rs:39:1 in function modifies_temporary_effect::
+
+Verification failed for - check_requires_temporary_effect
+Verification failed for - check_modifies_temporary_effect
+Complete - 4 successfully verified harnesses, 2 failures, 6 total.

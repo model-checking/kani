@@ -10,7 +10,7 @@ f::<B>.safety_check\
 - Status: FAILURE\
 - Description: "`f::<B>` is not the instance of `f` whose `modifies` clause Kani enforces in this harness; see https://model-checking.github.io/kani/reference/experimental/contracts.html#generic-functions"
 
-f::<B>::{closure#1}::{closure#1}.assigns\
+f::<B>::{closure#1}::{closure#2}.assigns\
 - Status: FAILURE\
 - Description: "Check that *var_7 is assignable"
 

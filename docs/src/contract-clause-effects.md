@@ -61,7 +61,7 @@ There are two backstops:
 
   Without these, an exit would skip the check, and it would leave the depth raised, so that every later evaluation of the harness would be nested and check nothing.
 
-The closures also make the borrow checker reject a move out of a variable of the program, such as `on_entry({ core::mem::forget(d); 0 })` or a target `{ core::mem::forget(d); &x }`, which changes no byte but removes the drop of `d`. Optimized MIR may not show such a move, and the clauses of function contracts are closures already.
+The closures also make the borrow checker reject a move out of a variable of the program, such as `on_entry({ core::mem::forget(d); 0 })`, a target `{ core::mem::forget(d); &x }`, or a function contract clause `requires(self.into_raw() != 0)`, which changes no byte but removes the drop of the variable. Optimized MIR may not show such a move. The clauses of function contracts are wrapped in `FnOnce` closures (not `Fn`), so the function contract macros also type-check each clause expression (`requires`, `panics_if`, `panics_only_if`, `old` arguments, and `modifies` targets) in a dead `FnMut` closure (`reject_moves`).
 
 ### Saved values
 

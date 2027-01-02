@@ -64,8 +64,10 @@ impl<'a> ContractConditionsHandler<'a> {
         let Self { attr_copy, .. } = self;
         match &self.condition_type {
             ContractConditionsData::Requires { attr } => {
-                let assert_bracketed =
-                    bracket_clause_stmt(quote!(kani::assert(#attr, stringify!(#attr_copy));));
+                let assert_bracketed = bracket_clause_stmt(
+                    quote!(#attr),
+                    quote!(kani::assert(#attr, stringify!(#attr_copy));),
+                );
                 quote!({
                     #assert_bracketed
                     #(#body_stmts)*
@@ -79,12 +81,14 @@ impl<'a> ContractConditionsHandler<'a> {
             // A `panics_if` condition is checked like a postcondition: the function may only
             // return if it did not hold on entry.
             ContractConditionsData::PanicsIf { attr } => {
+                let reject_moves = reject_moves(quote!(#attr));
                 let cond = bracket_clause_expr(quote!(#attr));
                 let return_expr = body_stmts.pop();
                 let (asserts, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::Assert);
                 quote!({
                     #(#asserts)*
+                    #reject_moves
                     let __kani_panics_if_cond: bool = #cond;
                     #(#rest_of_body)*
                     kani::assert(

@@ -29,15 +29,19 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::Requires { attr } => {
                 // Evaluate the clause in its bracket, and assume its value after the bracket: an
                 // assumption inside a clause evaluation is checked (see `contract_assume`). The
-                // type annotation keeps the span of a non-`bool` clause on the clause.
+                // type annotation keeps the span of a non-`bool` clause on the clause, and the
+                // assignment ensures temporaries drop before `clause_effects_check`.
                 let guard = clause_local("__kani_clause_guard");
                 let value = clause_local("__kani_clause_value");
                 let requires = clause_local("__kani_requires");
+                let reject_moves = reject_moves(quote!(#attr));
                 quote!({
                     {
+                        #reject_moves
                         let #requires: bool = {
                             let mut #guard = kani::internal::enter_contract_clause_guard();
-                            let #value: bool = #attr;
+                            let #value: bool;
+                            #value = #attr;
                             let #value = kani::internal::clause_effects_check(#value);
                             #guard.done = true;
                             #value
@@ -51,12 +55,14 @@ impl<'a> ContractConditionsHandler<'a> {
                 // Record on entry, after the preconditions are assumed, whether a panic is
                 // permitted, so that Kani checks every panic of the body against it. The
                 // permission is restored when the function returns.
+                let reject_moves = reject_moves(quote!(#attr));
                 let cond = bracket_clause_expr(quote!(#attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
                 quote!({
                     #(#assumes)*
+                    #reject_moves
                     let __kani_panics_only_if_prev = kani::internal::set_panics_only_if(#cond);
                     #(#rest_of_body)*
                     kani::internal::restore_panic_permission(__kani_panics_only_if_prev);
@@ -66,12 +72,14 @@ impl<'a> ContractConditionsHandler<'a> {
             ContractConditionsData::PanicsIf { attr } => {
                 // As for `panics_only_if`, and additionally check on return that the condition
                 // did not hold: if it held, the function must have panicked.
+                let reject_moves = reject_moves(quote!(#attr));
                 let cond = bracket_clause_expr(quote!(#attr));
                 let return_expr = body_stmts.pop();
                 let (assumes, rest_of_body) =
                     split_for_remembers(&body_stmts[..], ContractMode::SimpleCheck);
                 quote!({
                     #(#assumes)*
+                    #reject_moves
                     let __kani_panics_if_cond: bool = #cond;
                     let __kani_panics_if_prev =
                         kani::internal::set_panics_if(__kani_panics_if_cond);
@@ -123,8 +131,12 @@ impl<'a> ContractConditionsHandler<'a> {
                 });
                 if let Some(Expr::Tuple(values)) = wrapper_tuple {
                     values.elems.extend(attr.iter().map(|attr| {
+                        let reject_moves = reject_moves(quote!(#attr as *const _));
                         let bracketed = bracket_clause_expr(quote!(#attr as *const _));
-                        let expr: Expr = parse_quote!(#bracketed);
+                        let expr: Expr = parse_quote!({
+                            #reject_moves
+                            #bracketed
+                        });
                         expr
                     }));
                 } else {
