@@ -1,0 +1,6 @@
+error: the `?` operator cannot be used in a `loop_invariant` clause
+callee_loop_clauses.rs:18:44
+error: the `?` operator cannot be used in a `loop_invariant` clause
+callee_loop_clauses.rs:28:57
+error: a `break` that leaves the clause cannot be used in a `loop_modifies` clause
+callee_loop_clauses.rs:38:17

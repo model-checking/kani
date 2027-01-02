@@ -1,0 +1,1 @@
+error: nested call-site `#[kani::loop_invariant]` inside an annotated callee is not supported

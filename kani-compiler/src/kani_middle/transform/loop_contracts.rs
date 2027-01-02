@@ -6,7 +6,7 @@
 
 use super::TransformPass;
 use crate::kani_middle::KaniAttributes;
-use crate::kani_middle::codegen_units::CodegenUnit;
+use crate::kani_middle::codegen_units::{CodegenUnit, Stubs};
 use crate::kani_middle::kani_functions::KaniModel;
 use crate::kani_middle::transform::TransformationType;
 use crate::kani_middle::transform::body::{
@@ -33,6 +33,10 @@ use std::fmt::Debug;
 pub struct LoopContractPass {
     /// Cache KaniRunContract function used to implement contracts.
     run_contract_fn: Option<FnDef>,
+    /// Cache callee loop contract evaluator functions (arity 0, 1, 2) for `kani#4893`.
+    pub(super) run_callee_contract_0: Option<FnDef>,
+    pub(super) run_callee_contract_1: Option<FnDef>,
+    pub(super) run_callee_contract_2: Option<FnDef>,
     /// The map from original loop head to the new loop latch.
     /// We use this map to redirect all original loop latches to a new single loop latch.
     new_loop_latches: HashMap<usize, usize>,
@@ -47,12 +51,15 @@ pub struct LoopContractPass {
     /// by the instance of the register function that the loop latch calls. Taken by
     /// [BodyTransformation](super::BodyTransformation) after each transformation, which keys
     /// them by the instance of the body as well.
-    generated_loop_modifies: Vec<(Instance, Vec<Local>)>,
+    pub(super) generated_loop_modifies: Vec<(Instance, Vec<Local>)>,
     /// The `kani_loop_modifies` binding of the loop modifies clause of each loop of the last
     /// transformed body, with the instance of the register function of that loop. Taken by
     /// [BodyTransformation](super::BodyTransformation) after each transformation, which keys
     /// them by the instance of the body as well. See [LoopContractPass::find_loop_modifies_bindings].
-    loop_modifies_bindings: Vec<(Local, Instance)>,
+    pub(super) loop_modifies_bindings: Vec<(Local, Instance)>,
+    /// Stubs active in this codegen unit, so call-site loop-contract inlining does not bypass
+    /// stub replacements.
+    pub(super) stubs: Stubs,
 }
 
 impl TransformPass for LoopContractPass {
@@ -199,12 +206,22 @@ impl LoopContractPass {
             let run_contract_fn =
                 queries.kani_functions().get(&KaniModel::RunLoopContract.into()).copied();
             assert!(run_contract_fn.is_some(), "Failed to find Kani run contract function");
+            let run_callee_contract_0 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract0.into()).copied();
+            let run_callee_contract_1 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract1.into()).copied();
+            let run_callee_contract_2 =
+                queries.kani_functions().get(&KaniModel::RunCalleeLoopContract2.into()).copied();
             LoopContractPass {
                 run_contract_fn,
+                run_callee_contract_0,
+                run_callee_contract_1,
+                run_callee_contract_2,
                 new_loop_latches: HashMap::new(),
                 generated_loop_locals: HashMap::new(),
                 generated_loop_modifies: Vec::new(),
                 loop_modifies_bindings: Vec::new(),
+                stubs: unit.stubs.clone(),
             }
         } else {
             // If reachability mode is PubFns or Tests, we just remove any contract logic.
@@ -317,7 +334,9 @@ impl LoopContractPass {
         body.var_debug_info()
             .iter()
             .filter(|info| {
-                info.name == "kani_loop_modifies" || info.name == "__kani_empty_loop_clause"
+                info.name == "kani_loop_modifies"
+                    || info.name == "kani_callee_loop_modifies"
+                    || info.name == "__kani_empty_loop_clause"
             })
             .filter_map(|info| info.local())
             .collect()
@@ -1231,7 +1250,8 @@ impl LoopContractPass {
         }
         self.move_storagelive_call_to_loophead(&mut new_body, &loop_head_map, found_local_list);
         self.add_generated_loop_modifies(&new_body, tcx, &loop_positions);
-        (contain_loop_contracts, new_body.into())
+        let callee_changed = self.transform_callee_loop_contracts(tcx, &mut new_body);
+        (contain_loop_contracts || callee_changed, new_body.into())
     }
 
     /// Find the `kani_loop_modifies` binding of the loop modifies clause of each loop (see
@@ -1264,7 +1284,7 @@ impl LoopContractPass {
         if binding_locals.is_empty() {
             return Vec::new();
         }
-        let (immediate_dominators, rpo_number) = Self::immediate_dominators(body);
+        let (immediate_dominators, rpo_number) = Self::immediate_dominators(body.blocks());
         let mut loop_heads: Vec<usize> = loop_positions.iter().map(|(head, _)| *head).collect();
         loop_heads.sort_by_key(|head| rpo_number[*head]);
 
@@ -1303,15 +1323,18 @@ impl LoopContractPass {
     /// the entry block and the unreachable blocks), computed with the algorithm of Cooper, Harvey
     /// and Kennedy, "A Simple, Fast Dominance Algorithm", and the reverse postorder number of each
     /// block (`usize::MAX` for the unreachable blocks).
-    fn immediate_dominators(body: &MutableBody) -> (Vec<Option<usize>>, Vec<usize>) {
-        let num_blocks = body.blocks().len();
+    pub(super) fn immediate_dominators(blocks: &[BasicBlock]) -> (Vec<Option<usize>>, Vec<usize>) {
+        let num_blocks = blocks.len();
+        if num_blocks == 0 {
+            return (Vec::new(), Vec::new());
+        }
         // The postorder of the blocks that are reachable from the entry block.
         let mut postorder = Vec::with_capacity(num_blocks);
         let mut visited = vec![false; num_blocks];
         let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
         visited[0] = true;
         while let Some((block, next_successor)) = stack.pop() {
-            let successors = body.blocks()[block].terminator.successors();
+            let successors = blocks[block].terminator.successors();
             if let Some(&successor) = successors.get(next_successor) {
                 stack.push((block, next_successor + 1));
                 if !visited[successor] {
@@ -1328,7 +1351,7 @@ impl LoopContractPass {
         }
         let mut predecessors = vec![Vec::new(); num_blocks];
         for &block in &postorder {
-            for successor in body.blocks()[block].terminator.successors() {
+            for successor in blocks[block].terminator.successors() {
                 predecessors[successor].push(block);
             }
         }
@@ -1493,7 +1516,10 @@ impl LoopContractPass {
                 name.contains(loop_id)
                     || matches!(
                         *name,
-                        "kani_loop_modifies" | "kani_loop_decreases" | "__kani_empty_loop_clause"
+                        "kani_loop_modifies"
+                            | "kani_callee_loop_modifies"
+                            | "kani_loop_decreases"
+                            | "__kani_empty_loop_clause"
                     )
             }
         };
