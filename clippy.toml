@@ -1,0 +1,6 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+disallowed-methods = [
+    { path = "rustc_public::mir::Rvalue::ty", reason = "it returns the type of the static for a `ThreadLocalRef`, use `kani_middle::rvalue_ty` instead" },
+]
