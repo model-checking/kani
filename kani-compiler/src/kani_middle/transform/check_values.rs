@@ -1014,10 +1014,15 @@ impl MirVisitor for CheckValueVisitor<'_, '_> {
                         }
                     }
                 }
-                ProjectionElem::Field(idx, target_ty) => {
-                    // Pattern fields are not unions; avoid converting their stable kind.
-                    if !is_pattern_type(self.tcx, *target_ty)
-                        && target_ty.kind().is_union()
+                ProjectionElem::Field(_, target_ty) => {
+                    // Reading (or projecting further into) a union field can reinterpret invalid
+                    // bytes as `target_ty`. Check `parent_ty.kind().is_union()` rather than
+                    // `target_ty` (a field's own type is not a union), while guarding pattern
+                    // types to avoid converting their stable kind.
+                    let parent_ty = place_ref.ty(self.locals).unwrap();
+                    if !is_pattern_type(self.tcx, parent_ty)
+                        && !is_pattern_type(self.tcx, *target_ty)
+                        && parent_ty.kind().is_union()
                         && (!ptx.is_mutating() || place.projection.len() > idx + 1)
                     {
                         let validity =
