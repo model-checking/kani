@@ -1,0 +1,12 @@
+Checking harness use_after_loop...
+Failed Checks: dereference failure: deallocated dynamic object
+VERIFICATION:- FAILED
+
+Checking harness drop_item_then_read...
+Failed Checks: dereference failure: deallocated dynamic object
+VERIFICATION:- FAILED
+
+Checking harness items_are_valid_in_loop...
+VERIFICATION:- SUCCESSFUL
+
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

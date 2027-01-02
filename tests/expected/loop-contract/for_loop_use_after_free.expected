@@ -1,0 +1,12 @@
+Checking harness free_in_last_iteration...
+VERIFICATION:- SUCCESSFUL
+
+Checking harness free_in_first_iteration_zip...
+Failed Checks: dereference failure: deallocated dynamic object
+VERIFICATION:- FAILED
+
+Checking harness free_in_first_iteration...
+Failed Checks: dereference failure: deallocated dynamic object
+VERIFICATION:- FAILED
+
+Complete - 1 successfully verified harnesses, 2 failures, 3 total.

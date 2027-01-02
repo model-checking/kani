@@ -518,10 +518,8 @@ let kaniiter = kani::KaniIntoIter::kani_into_iter(expr); \\ init_iter_stmt
 let kani_iter_len = kani::KaniIter::len(&kaniiter); \\ init_len_stmt
 if kani_iter_len > 0 {
     let mut kani_index = 0; \\ init_index_stmt
-    kani::assume (kani::KaniIter::assumption(&kaniiter)); \\ iter_assume_stmt
     let pat = kani::KaniIter::first(&kaniiter); \\ init_pat_stmt
     while kani_index < kani_iter_len {
-        kani::assume (kani::KaniIter::assumption(&kaniiter)); \\ iter_assume_stmt
         let pat = kani::KaniIter::nth(&kaniiter, kani_index); \\ pat_assign_stmt
         kani_index = kani_index + 1; \\ increase_iter_stmt
         body
@@ -536,17 +534,14 @@ Reasons:
     b) There is no generic way to handle Rust's into_iter().
 
 2. The init_index_stmt and init_pat_stmt statements supports writing the loop-invariant properties that involve pat and kani_index
-
-3. The iter_assume_stmt assumes some truths about allocation, so that the user does not neet to specify them in the loop invariant
 */
 
-//The group of 5 extra stmts (mentioned above) that are outside of the loop
+//The group of 4 extra stmts (mentioned above) that are outside of the loop
 pub struct ForLoopExtraStmts {
     init_iter_stmt: Stmt,
     init_len_stmt: Stmt,
     init_index_stmt: Stmt,
     init_pat_stmt: Stmt,
-    iter_assume_stmt: Stmt,
     kani_index: Ident,
     kani_iter_len: Ident,
 }
@@ -601,10 +596,6 @@ pub fn transform_for_to_loop(
     // Create the new loop body with iterator advancement
     let mut new_body_stmts = Vec::new();
 
-    let iter_assume_stmt: Stmt = parse_quote! {
-        kani::assume (kani::KaniIter::assumption(&#iter_ident));
-    };
-
     // Increase the iter
     let increase_iter_stmt: Stmt = parse_quote! {
         #kani_index = #kani_index + 1;
@@ -615,7 +606,6 @@ pub fn transform_for_to_loop(
         let #pat = kani::KaniIter::nth(&#iter_ident, #kani_index);
     };
 
-    new_body_stmts.push(iter_assume_stmt.clone());
     new_body_stmts.push(pat_assign_stmt);
     new_body_stmts.push(increase_iter_stmt);
 
@@ -636,7 +626,6 @@ pub fn transform_for_to_loop(
         init_len_stmt,
         init_index_stmt,
         init_pat_stmt,
-        iter_assume_stmt,
         kani_index,
         kani_iter_len,
     };
@@ -1032,7 +1021,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         init_len_stmt,
         init_index_stmt,
         init_pat_stmt,
-        iter_assume_stmt,
         kani_index: _,
         kani_iter_len,
     }) = for_loop_extras
@@ -1045,7 +1033,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             assert!(#kani_iter_len > 0, "undefined prev when iter's length is zero");
             {
             #init_index_stmt
-            #iter_assume_stmt
             #init_pat_stmt
             #(#onentry_decl_stms)*
             #(#prev_decl_stms)*
@@ -1084,7 +1071,6 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
             if #kani_iter_len > 0
             {
                 #init_index_stmt
-                #iter_assume_stmt
                 #init_pat_stmt
                 #(#onentry_decl_stms)*
                 // Dummy function used to force the compiler to capture the environment.

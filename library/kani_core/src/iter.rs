@@ -64,7 +64,6 @@ macro_rules! generate_iter {
             type Item;
             fn nth(&self, i: usize) -> Self::Item;
             fn first(&self) -> Self::Item;
-            fn assumption(&self) -> bool;
             fn len(&self) -> usize;
         }
 
@@ -86,10 +85,6 @@ macro_rules! generate_iter {
             }
             fn first(&self) -> Self::Item {
                 unsafe { (&*self.ptr).clone() }
-            }
-            fn assumption(&self) -> bool {
-                //SAFETY: this call is safe as Rust compiler will complain if we write a for-loop for initnitialized object
-                unsafe { mem::is_allocated(self.ptr as *const (), self.len) }
             }
             fn len(&self) -> usize {
                 self.len
@@ -116,10 +111,6 @@ macro_rules! generate_iter {
             fn first(&self) -> Self::Item {
                 unsafe { &*self.ptr }
             }
-            fn assumption(&self) -> bool {
-                //SAFETY: this call is safe as Rust compiler will complain if we write a for-loop for uninitialized object
-                unsafe { mem::is_allocated(self.ptr as *const (), self.len) }
-            }
             fn len(&self) -> usize {
                 self.len
             }
@@ -137,9 +128,6 @@ macro_rules! generate_iter {
                     }
                     fn first(&self) -> Self::Item {
                         self.start
-                    }
-                    fn assumption(&self) -> bool {
-                        true
                     }
                     fn len(&self) -> usize {
                         // A `Range` with `start >= end` is empty (zero iterations). Otherwise use
@@ -204,9 +192,6 @@ macro_rules! generate_iter {
                 self.iter.first()
             }
 
-            fn assumption(&self) -> bool {
-                self.iter.assumption()
-            }
             fn len(&self) -> usize {
                 self.iter.len().div_ceil(self.step)
             }
@@ -235,9 +220,6 @@ macro_rules! generate_iter {
             fn first(&self) -> Self::Item {
                 if self.iter1.len() > 0 { self.iter1.first() } else { self.iter2.first() }
             }
-            fn assumption(&self) -> bool {
-                self.iter1.assumption() || self.iter2.assumption()
-            }
             fn len(&self) -> usize {
                 self.iter1.len() + self.iter2.len()
             }
@@ -261,9 +243,6 @@ macro_rules! generate_iter {
             }
             fn first(&self) -> Self::Item {
                 (self.iter1.first(), self.iter2.first())
-            }
-            fn assumption(&self) -> bool {
-                self.iter1.assumption() && self.iter2.assumption()
             }
             fn len(&self) -> usize {
                 min(self.iter1.len(), self.iter2.len())
@@ -296,9 +275,6 @@ macro_rules! generate_iter {
                 let map_ptr = &self.map as *const F as *mut F;
                 unsafe { (*map_ptr)(item) }
             }
-            fn assumption(&self) -> bool {
-                self.iter.assumption()
-            }
             fn len(&self) -> usize {
                 self.iter.len()
             }
@@ -324,9 +300,6 @@ macro_rules! generate_iter {
                 let item = self.iter.first();
                 (0, item)
             }
-            fn assumption(&self) -> bool {
-                self.iter.assumption()
-            }
             fn len(&self) -> usize {
                 self.iter.len()
             }
@@ -351,9 +324,6 @@ macro_rules! generate_iter {
             fn first(&self) -> Self::Item {
                 self.iter.first()
             }
-            fn assumption(&self) -> bool {
-                self.iter.assumption()
-            }
             fn len(&self) -> usize {
                 min(self.iter.len(), self.n)
             }
@@ -376,9 +346,6 @@ macro_rules! generate_iter {
             }
             fn first(&self) -> Self::Item {
                 self.iter.nth(self.iter.len() - 1)
-            }
-            fn assumption(&self) -> bool {
-                self.iter.assumption()
             }
             fn len(&self) -> usize {
                 self.iter.len()
