@@ -52,7 +52,7 @@ use rustc_structures::CrateType;
 use rustc_target::spec::{Arch, Os, PanicStrategy};
 use std::any::Any;
 use std::cmp::min;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs::File;
 use std::io::BufWriter;
@@ -901,6 +901,7 @@ impl GotoCodegenResults {
             // which is the only ReachabilityType under which the compiler calls this function.
             contracted_functions: vec![],
             autoharness_md: None,
+            source_files: BTreeSet::new(),
         }
     }
 

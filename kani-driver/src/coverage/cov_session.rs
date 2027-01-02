@@ -45,16 +45,7 @@ impl KaniSession {
         }
 
         // Collect paths to source files in the project
-        let mut source_targets = Vec::new();
-        if let Some(metadata) = &project.cargo_metadata {
-            for package in &metadata.packages {
-                for target in &package.targets {
-                    source_targets.push(target.src_path.clone());
-                }
-            }
-        } else {
-            bail!("could not find project metadata required for coverage metadata");
-        }
+        let source_targets: std::collections::BTreeSet<_> = project.metadata.iter().flat_map(|m| &m.source_files).collect();
 
         let kanimap_name = format!("kanicov_{stamp}_kanimap");
         let file_name = outdir.join(kanimap_name).with_extension("json");

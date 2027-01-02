@@ -114,12 +114,16 @@ pub struct ReportArgs {
     // The format of the report
     #[arg(long, short, value_parser = clap::value_parser!(ReportFormat), default_value = "terminal")]
     pub format: ReportFormat,
+
+    #[arg(long, default_value = "coverage.info")]
+    pub coverage_file: PathBuf
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum ReportFormat {
     Terminal,
     Escapes,
+    Lcov,
 }
 
 /// Validate general arguments and delegate validation of command-specific
