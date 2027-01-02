@@ -360,7 +360,10 @@ impl Expr {
     /// Note: Does NOT recurse into `StatementExpression` nodes. These must be
     /// flattened first via `inline_as_pure_expr` before substitution.
     pub fn substitute_symbol(self, old_id: &InternedString, replacement: &Expr) -> (Expr, bool) {
-        self.substitute_symbol_inner(old_id, replacement, None)
+        self.substitute_symbol_inner(
+            &|identifier| (identifier == old_id).then(|| replacement.clone()),
+            None,
+        )
     }
 
     /// Substitute a captured environment without taking addresses of struct rvalues.
@@ -371,15 +374,32 @@ impl Expr {
         replacement: &Expr,
         symbol_table: &SymbolTable,
     ) -> (Expr, bool) {
-        self.substitute_symbol_inner(old_id, replacement, Some(symbol_table))
+        self.substitute_symbol_inner(
+            &|identifier| (identifier == old_id).then(|| replacement.clone()),
+            Some(symbol_table),
+        )
     }
 
-    fn substitute_symbol_inner(
+    /// Apply `lookup` simultaneously to every symbol in `self`: replacements are inserted as-is
+    /// and are not visited again. As with `substitute_quantifier_capture`, struct projections
+    /// with safely elidable fields are reduced.
+    pub fn substitute_quantifier_captures<F>(
         self,
-        old_id: &InternedString,
-        replacement: &Expr,
-        projection: Option<&SymbolTable>,
-    ) -> (Expr, bool) {
+        lookup: F,
+        symbol_table: &SymbolTable,
+    ) -> (Expr, bool)
+    where
+        F: Fn(&InternedString) -> Option<Expr>,
+    {
+        self.substitute_symbol_inner(&lookup, Some(symbol_table))
+    }
+
+    /// Apply `f` to each immediate child expression, rebuilding `self` with the results.
+    /// `StatementExpression` nodes are left alone because their statements are not expressions.
+    pub fn try_map_children<F>(self, f: &mut F) -> Option<Expr>
+    where
+        F: FnMut(Expr) -> Option<Expr>,
+    {
         let loc = self.location;
         let typ = self.typ.clone();
         let ann = self.size_of_annotation.clone();
@@ -389,7 +409,81 @@ impl Expr {
             location: loc,
             size_of_annotation: ann.clone(),
         };
-        let sub = |e: Expr| e.substitute_symbol_inner(old_id, replacement, projection);
+        fn map_vec<F: FnMut(Expr) -> Option<Expr>>(
+            f: &mut F,
+            values: Vec<Expr>,
+        ) -> Option<Vec<Expr>> {
+            values.into_iter().map(f).collect()
+        }
+
+        let value = match *self.value {
+            ExprValue::AddressOf(e) => AddressOf(f(e)?),
+            ExprValue::Array { elems } => Array { elems: map_vec(f, elems)? },
+            ExprValue::ArrayOf { elem } => ArrayOf { elem: f(elem)? },
+            ExprValue::Assign { left, right } => Assign { left: f(left)?, right: f(right)? },
+            ExprValue::BinOp { op, lhs, rhs } => BinOp { op, lhs: f(lhs)?, rhs: f(rhs)? },
+            ExprValue::ByteExtract { e, offset } => ByteExtract { e: f(e)?, offset },
+            ExprValue::Dereference(e) => Dereference(f(e)?),
+            ExprValue::Forall { variable, domain } => {
+                Forall { variable: f(variable)?, domain: f(domain)? }
+            }
+            ExprValue::Exists { variable, domain } => {
+                Exists { variable: f(variable)?, domain: f(domain)? }
+            }
+            ExprValue::FunctionCall { function, arguments } => {
+                FunctionCall { function: f(function)?, arguments: map_vec(f, arguments)? }
+            }
+            ExprValue::If { c, t, e } => If { c: f(c)?, t: f(t)?, e: f(e)? },
+            ExprValue::Index { array, index } => Index { array: f(array)?, index: f(index)? },
+            ExprValue::Member { lhs, field } => Member { lhs: f(lhs)?, field },
+            ExprValue::ReadOk { ptr, size } => ReadOk { ptr: f(ptr)?, size: f(size)? },
+            ExprValue::SelfOp { op, e } => SelfOp { op, e: f(e)? },
+            ExprValue::ShuffleVector { vector1, vector2, indexes } => ShuffleVector {
+                vector1: f(vector1)?,
+                vector2: f(vector2)?,
+                indexes: map_vec(f, indexes)?,
+            },
+            ExprValue::Struct { values } => Struct { values: map_vec(f, values)? },
+            ExprValue::Typecast(e) => Typecast(f(e)?),
+            ExprValue::Union { value, field } => Union { value: f(value)?, field },
+            ExprValue::UnOp { op, e } => UnOp { op, e: f(e)? },
+            ExprValue::Vector { elems } => Vector { elems: map_vec(f, elems)? },
+            // Leaves, and statement expressions whose statements `f` handles.
+            value @ (ExprValue::BoolConstant(_)
+            | ExprValue::CBoolConstant(_)
+            | ExprValue::DoubleConstant(_)
+            | ExprValue::EmptyUnion
+            | ExprValue::FloatConstant(_)
+            | ExprValue::Float16Constant(_)
+            | ExprValue::Float128Constant(_)
+            | ExprValue::IntConstant(_)
+            | ExprValue::Nondet
+            | ExprValue::PointerConstant(_)
+            | ExprValue::StatementExpression { .. }
+            | ExprValue::StringConstant { .. }
+            | ExprValue::Symbol { .. }) => value,
+        };
+        Some(mk(value))
+    }
+
+    fn substitute_symbol_inner<F>(
+        self,
+        lookup: &F,
+        projection: Option<&SymbolTable>,
+    ) -> (Expr, bool)
+    where
+        F: Fn(&InternedString) -> Option<Expr>,
+    {
+        let loc = self.location;
+        let typ = self.typ.clone();
+        let ann = self.size_of_annotation.clone();
+        let mk = |value: ExprValue| Expr {
+            value: Box::new(value),
+            typ: typ.clone(),
+            location: loc,
+            size_of_annotation: ann.clone(),
+        };
+        let sub = |e: Expr| e.substitute_symbol_inner(lookup, projection);
         let sub_vec = |v: Vec<Expr>| -> (Vec<Expr>, bool) {
             let mut changed = false;
             let v: Vec<_> = v
@@ -404,9 +498,10 @@ impl Expr {
         };
 
         match *self.value {
-            ExprValue::Symbol { identifier } if identifier == *old_id => {
-                (replacement.clone().with_location(loc), true)
-            }
+            ExprValue::Symbol { identifier } => match lookup(&identifier) {
+                Some(replacement) => (replacement.with_location(loc), true),
+                None => (mk(ExprValue::Symbol { identifier }), false),
+            },
             ExprValue::AddressOf(e) => {
                 let (e, c) = sub(e);
                 (mk(AddressOf(e)), c)
@@ -524,8 +619,7 @@ impl Expr {
                 (mk(ShuffleVector { vector1: v1, vector2: v2, indexes: ix }), c1 || c2 || c3)
             }
             // Leaf nodes — no substitution possible
-            ExprValue::Symbol { .. }
-            | ExprValue::IntConstant(_)
+            ExprValue::IntConstant(_)
             | ExprValue::BoolConstant(_)
             | ExprValue::CBoolConstant(_)
             | ExprValue::DoubleConstant(_)
@@ -2064,6 +2158,34 @@ mod tests {
         } else {
             panic!("Expected Typecast");
         }
+    }
+
+    #[test]
+    fn substitute_quantifier_captures_is_simultaneous() {
+        let (table, _) = capture_table();
+        let a: InternedString = "a".into();
+        let b: InternedString = "b".into();
+        let a_sym = Expr::symbol_expression("a", Type::signed_int(32));
+        let b_sym = Expr::symbol_expression("b", Type::signed_int(32));
+        let expr = a_sym.clone().plus(b_sym.clone());
+        let (swapped, changed) = expr.substitute_quantifier_captures(
+            |id| {
+                if id == &a {
+                    Some(b_sym.clone())
+                } else if id == &b {
+                    Some(a_sym.clone())
+                } else {
+                    None
+                }
+            },
+            &table,
+        );
+        assert!(changed);
+        let ExprValue::BinOp { lhs, rhs, .. } = swapped.value() else {
+            panic!("expected BinOp, got {swapped:?}");
+        };
+        assert!(matches!(lhs.value(), ExprValue::Symbol { identifier } if *identifier == b));
+        assert!(matches!(rhs.value(), ExprValue::Symbol { identifier } if *identifier == a));
     }
 
     #[test]
