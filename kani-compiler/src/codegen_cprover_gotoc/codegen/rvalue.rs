@@ -1376,6 +1376,9 @@ impl GotocCtx<'_, '_> {
                         // target of the cast pointer.
                         fn_ptr.cast_to(self.codegen_ty_stable(t))
                     } else {
+                        // A method of `dyn Trait` needs a shim that does the virtual call.
+                        // Reachability collects the shim, not the method.
+                        let instance = Instance::resolve_for_fn_ptr(def, &args).unwrap();
                         self.codegen_func_expr(instance, loc).address_of()
                     }
                 }
