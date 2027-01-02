@@ -165,6 +165,88 @@ With `--cbmc-args --memory-leak-check`, a saved value that owns heap memory is r
 
 See the [developer documentation](../../contract-clause-effects.md) for how the check works and what it assumes.
 
+## Shaping arithmetic specifications
+
+Consider a duration represented by a pair `(c, n)` of `i16` centuries and `u64` nanoseconds.
+Let `K` be the number of nanoseconds in a century. For normalized inputs (`na, nb < K`),
+these two postconditions on the result of a lexicographic comparison are equivalent:
+
+| Compare two totals with `ta.cmp(&tb)` | Compare their difference with `delta.cmp(&0)` |
+| --- | --- |
+| `ta = i128::from(ca) * K + i128::from(na)`<br>`tb = i128::from(cb) * K + i128::from(nb)` | `delta = (i128::from(ca) - i128::from(cb)) * K + (i128::from(na) - i128::from(nb))` |
+
+In the measurements reported in [issue #5447](https://github.com/model-checking/kani/issues/5447),
+the comparison with two products timed out with CaDiCaL, while the comparison with one product verified.
+The following harness checks all three orderings:
+
+```rust
+const K: i128 = 36_525 * 86_400 * 1_000_000_000;
+
+#[kani::proof]
+fn order_one_product() {
+    let (ca, na): (i16, u64) = kani::any();
+    let (cb, nb): (i16, u64) = kani::any();
+    kani::assume(i128::from(na) < K && i128::from(nb) < K);
+
+    let delta = (i128::from(ca) - i128::from(cb)) * K + (i128::from(na) - i128::from(nb));
+    assert_eq!((ca, na).cmp(&(cb, nb)), delta.cmp(&0));
+}
+```
+
+Normalization makes the nanosecond difference smaller than one century in magnitude, so it decides the
+order only when the centuries agree. Widen each operand before subtracting. Two `i16` centuries can
+differ by 65,535, and subtracting two `u64` nanosecond fields can give a negative value.
+Every intermediate fits in `i128`, since even the final difference has magnitude below `65_536 * K`.
+
+### Specify saturating addition by fields
+
+For normalized inputs, let `s = na + nb` (at most `2 * (K - 1)`, which fits in `u64`).
+Carry one century if `s >= K`. Add the two century fields and this carry in `i32` to obtain `c`.
+The postcondition specifies the returned pair in three cases:
+
+| Condition | Returned centuries | Returned nanoseconds |
+| --- | --- | --- |
+| `c < i16::MIN as i32` | `i16::MIN` | `0` |
+| `c > i16::MAX as i32` | `i16::MAX` | `K - 1` |
+| Otherwise | `c as i16` | `s - K` if there was a carry, otherwise `s` |
+
+A caller chaining addition and subtraction can use the returned fields directly. For example, in the
+unsaturated carry case, adding `K` to the returned nanoseconds recovers `s`. The caller can reason
+with comparisons and additions without rebuilding totals or multiplying two symbolic results returned
+by verified callees. Issue #5447 reports that the field-based addition contract verified where the
+total-nanosecond contract timed out.
+
+### Isolate a quotient/remainder identity
+
+Reconstructing a duration from its total can still be expensive. Its contract may need to establish
+that the Euclidean quotient (centuries) times `K`, plus the remainder (nanoseconds), recovers the input.
+One technique to try is to isolate the identity in a helper. This smaller example uses an unsigned
+byte and a divisor of ten:
+
+```rust
+#[kani::ensures(|r| r.1 < 10 && u16::from(r.0) * 10 + u16::from(r.1) == u16::from(x))]
+fn split(x: u8) -> (u8, u8) {
+    (x / 10, x % 10)
+}
+
+#[kani::proof_for_contract(split)]
+fn check_split() {
+    split(kani::any());
+}
+
+#[kani::proof]
+#[kani::stub_verified(split)]
+fn check_reconstruction() {
+    let x: u8 = kani::any();
+    let (q, r) = split(x);
+    assert_eq!(u16::from(q) * 10 + u16::from(r), u16::from(x));
+}
+```
+
+The first harness checks the helper's contract. The second uses that guarantee without expanding the
+division and remainder in the caller. Decomposition still requires proving the helper for the intended
+input range. Issue #5447 reports no successful proof of the full `i128` division harness.
+
 ## Recursive functions
 
 `gcd` is recursive, and Kani verifies its contract by induction.
