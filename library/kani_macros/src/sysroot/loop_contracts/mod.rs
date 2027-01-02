@@ -644,6 +644,14 @@ pub fn transform_for_to_loop(
     (loop_loop, Some(for_loop_extras))
 }
 
+fn conjoin_for_loop_bounds(mut inv_expr: Expr, kani_index: &Ident, kani_iter_len: &Ident) -> Expr {
+    let mut index_replacer = KaniIndexReplacer { kani_index: kani_index.clone() };
+    index_replacer.visit_expr_mut(&mut inv_expr);
+    let mut len_replacer = KaniIterLenReplacer { kani_iter_len: kani_iter_len.clone() };
+    len_replacer.visit_expr_mut(&mut inv_expr);
+    parse_quote! { #kani_index <= #kani_iter_len && (#inv_expr) }
+}
+
 struct KaniIndexReplacer {
     pub kani_index: Ident,
 }
@@ -891,11 +899,7 @@ pub fn loop_invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
         inv_expr = parse_quote! { (#inv_expr) && (#other_invariant) };
     }
     if let Some(ForLoopExtraStmts { ref kani_index, ref kani_iter_len, .. }) = for_loop_extras {
-        let mut index_replacer = KaniIndexReplacer { kani_index: kani_index.clone() };
-        index_replacer.visit_expr_mut(&mut inv_expr);
-        let mut len_replacer = KaniIterLenReplacer { kani_iter_len: kani_iter_len.clone() };
-        len_replacer.visit_expr_mut(&mut inv_expr);
-        inv_expr = parse_quote! { #kani_index <= #kani_iter_len && #inv_expr};
+        inv_expr = conjoin_for_loop_bounds(inv_expr, kani_index, kani_iter_len);
     }
 
     // adding on_entry variables
@@ -1403,5 +1407,22 @@ mod tests {
         let expected: Stmt = parse_quote! { kani_loop_modifies = (p,); };
         // The binding is assigned in the evaluation of the clause.
         assert!(stmts.contains(&expected));
+    }
+
+    /// The index bound conjoined with a `for` loop invariant parenthesizes the invariant so
+    /// lower-precedence operators like `||` do not escape the `kani::index <= kani::iter_len` guard.
+    #[test]
+    fn for_loop_bounds_parenthesize_invariant() {
+        let kani_index = format_ident!("kani_index_1");
+        let kani_iter_len = format_ident!("kani_iter_len_1");
+        let result = conjoin_for_loop_bounds(
+            parse_quote! { kani::index == 0 || last == a[kani::index - 1] },
+            &kani_index,
+            &kani_iter_len,
+        );
+        let expected: Expr = parse_quote! {
+            kani_index_1 <= kani_iter_len_1 && (kani_index_1 == 0 || last == a[kani_index_1 - 1])
+        };
+        assert_eq!(quote!(#result).to_string(), quote!(#expected).to_string());
     }
 }
