@@ -151,48 +151,96 @@ pub fn check_compatibility(tcx: TyCtxt, old_def: FnDef, new_def: FnDef) -> Resul
     // We compare types up to renaming of generic parameters (fixes #1953).
     // Build a substitution from new generic params to old generic params by position.
     // We need to handle both the function's own params AND parent type params.
-    let old_generics = tcx.generics_of(old_def_id);
-    let new_generics = tcx.generics_of(new_def_id);
-
-    let old_all_params: Vec<_> = old_generics.own_params.iter().collect();
-    let new_all_params: Vec<_> = new_generics.own_params.iter().collect();
+    // Collect all generic parameters in declaration order (sorted by `GenericParamDef::index`),
+    // including both parent params (e.g., `T` from `impl<T> Foo<T>` or trait params) and the
+    // function's own params.
+    let collect_all_params = |mut def_id: DefId| {
+        let mut params = Vec::new();
+        loop {
+            let generics = tcx.generics_of(def_id);
+            params.extend(generics.own_params.iter());
+            match generics.parent {
+                Some(parent) => def_id = parent,
+                None => {
+                    params.sort_by_key(|p| p.index);
+                    break params;
+                }
+            }
+        }
+    };
+    let old_all_params = collect_all_params(old_def_id);
+    let new_all_params = collect_all_params(new_def_id);
 
     // Build identity substitution for the new function, then override with
-    // old param names where positions match. Using identity_for_item ensures
+    // old generic arguments/params where positions match. Using identity_for_item ensures
     // parent type params (e.g., T in `impl<T> MyStruct<T>`) are included.
     let new_identity = ty::GenericArgs::identity_for_item(tcx, new_def_id);
     let mut rename_args: Vec<ty::GenericArg<'_>> = new_identity.iter().collect();
 
+    // Filter out the trait `Self` parameter from `old_all_params` when the stub is a free
+    // function or non-trait item without a `Self` parameter, so remaining parameters align
+    // positionally with `new_all_params`.
+    let old_has_self_param = old_all_params.iter().any(|p| p.name.as_str() == "Self");
+    let new_has_self_param = new_all_params.iter().any(|p| p.name.as_str() == "Self");
+    let old_effective_params: Vec<_> = if old_has_self_param && !new_has_self_param {
+        old_all_params.iter().copied().filter(|p| p.name.as_str() != "Self").collect()
+    } else {
+        old_all_params.clone()
+    };
+
+    let old_identity = ty::GenericArgs::identity_for_item(tcx, old_def_id);
+    // For inherent impls on a concrete type (e.g. `impl Foo<i32>`), `old_ty`'s args may be
+    // instantiated with concrete types rather than the parent `Param(T)`. Extract the actual
+    // args from `tcx.type_of(old_def_id)` so concrete parent args map to themselves rather than
+    // an uninstantiated type parameter.
+    let old_fn_args: Vec<ty::GenericArg<'_>> = match tcx.type_of(old_def_id).skip_binder().kind() {
+        ty::FnDef(_, args) => args.skip_binder().iter().collect(),
+        _ => old_identity.iter().collect(),
+    };
+
     for (i, new_param) in new_all_params.iter().enumerate() {
-        if i < old_all_params.len() {
-            let old_param = old_all_params[i];
+        if i < old_effective_params.len() {
+            let old_param = old_effective_params[i];
             let idx = new_param.index as usize;
             if idx < rename_args.len() {
+                let old_arg = old_fn_args.get(old_param.index as usize).copied();
                 match (&old_param.kind, &new_param.kind) {
                     (
                         ty::GenericParamDefKind::Type { .. },
                         ty::GenericParamDefKind::Type { .. },
                     ) => {
-                        rename_args[idx] = ty::GenericArg::from(ty::Ty::new_param(
-                            tcx,
-                            old_param.index,
-                            old_param.name,
-                        ));
+                        rename_args[idx] = match old_arg.and_then(|arg| arg.as_type()) {
+                            Some(t) => ty::GenericArg::from(t),
+                            None => ty::GenericArg::from(ty::Ty::new_param(
+                                tcx,
+                                old_param.index,
+                                old_param.name,
+                            )),
+                        };
                     }
                     (ty::GenericParamDefKind::Lifetime, ty::GenericParamDefKind::Lifetime) => {
-                        rename_args[idx] = ty::GenericArg::from(ty::Region::new_early_param(
-                            tcx,
-                            ty::EarlyParamRegion { index: old_param.index, name: old_param.name },
-                        ));
+                        rename_args[idx] = match old_arg.and_then(|arg| arg.as_region()) {
+                            Some(r) => ty::GenericArg::from(r),
+                            None => ty::GenericArg::from(ty::Region::new_early_param(
+                                tcx,
+                                ty::EarlyParamRegion {
+                                    index: old_param.index,
+                                    name: old_param.name,
+                                },
+                            )),
+                        };
                     }
                     (
                         ty::GenericParamDefKind::Const { .. },
                         ty::GenericParamDefKind::Const { .. },
                     ) => {
-                        rename_args[idx] = ty::GenericArg::from(ty::Const::new_param(
-                            tcx,
-                            ty::ParamConst { index: old_param.index, name: old_param.name },
-                        ));
+                        rename_args[idx] = match old_arg.and_then(|arg| arg.as_const()) {
+                            Some(c) => ty::GenericArg::from(c),
+                            None => ty::GenericArg::from(ty::Const::new_param(
+                                tcx,
+                                ty::ParamConst { index: old_param.index, name: old_param.name },
+                            )),
+                        };
                     }
                     _ => {} // Keep identity for mismatched kinds; type comparison will catch it
                 }
@@ -207,6 +255,17 @@ pub fn check_compatibility(tcx: TyCtxt, old_def: FnDef, new_def: FnDef) -> Resul
     // (e.g., T vs S) don't cause false mismatches either (fixes #1953).
     // Note: Lifetime mismatches may still cause verification failures (#2007).
     let rename_args = tcx.mk_args(&rename_args);
+    debug!(
+        old = %old_def.name(),
+        new = %new_def.name(),
+        ?old_args,
+        ?new_args,
+        ?old_all_params,
+        ?new_all_params,
+        ?old_fn_args,
+        ?rename_args,
+        "check_compatibility rename"
+    );
 
     let old_ret_ty = old_body.ret_local().ty;
     let new_ret_ty = new_body.ret_local().ty;
