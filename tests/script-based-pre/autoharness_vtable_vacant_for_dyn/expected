@@ -1,0 +1,3 @@
+| vacant_for_dyn | <() as TechnicallyDynCompatible>::f          | #[kani::proof]            | Success             |
+| vacant_for_dyn | technically_dyn_compatible_is_dyn_compatible | #[kani::proof]            | Success             |
+Complete - 2 successfully verified functions, 0 failures, 2 total.

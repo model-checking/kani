@@ -186,10 +186,18 @@ impl BodyTransformation {
                 let mut body = instance_body(tcx, instance).unwrap_or_else(|| {
                     panic!("expected a body for instance `{}`", instance.name())
                 });
+                crate::kani_middle::check_locals_fit_target(tcx, &body);
 
                 let mut modified = false;
                 let mut body_source = instance;
-                for pass in self.stub_passes.iter_mut().chain(self.inst_passes.iter_mut()) {
+                let num_stub_passes = self.stub_passes.len();
+                for (idx, pass) in
+                    self.stub_passes.iter_mut().chain(self.inst_passes.iter_mut()).enumerate()
+                {
+                    // A stub replaces the body, so check the new one before instrumenting it.
+                    if idx == num_stub_passes && modified {
+                        crate::kani_middle::check_locals_fit_target(tcx, &body);
+                    }
                     let transform_instance = pass.transform_instance(instance, body_source);
                     let result = pass.transform(tcx, body, transform_instance);
                     if let Some(source) = pass.take_body_source() {

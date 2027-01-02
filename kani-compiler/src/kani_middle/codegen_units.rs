@@ -1234,6 +1234,17 @@ fn automatic_harness_partition(
             return Err(AutoHarnessSkipReason::NoBody);
         }
 
+        // A function whose where clauses can never hold, e.g. `str: Sized` under
+        // `#![feature(trivial_bounds)]`, can never be called, so there is nothing to verify. Its
+        // body is just `unreachable`, and a harness that calls it would refer to trait
+        // implementations that do not apply, such as the derived `Debug` of a type with such a
+        // bound (https://github.com/model-checking/kani/issues/5432).
+        let internal_def_id = rustc_internal::internal(tcx, instance.def.def_id());
+        let internal_args = rustc_internal::internal(tcx, instance.args());
+        if tcx.instantiate_and_check_impossible_clauses((internal_def_id, internal_args)) {
+            return Err(AutoHarnessSkipReason::ImpossibleBounds);
+        }
+
         // Preprend the crate name so that users can filter out entire crates using the existing function filter flags.
         // `instance.name()` is already crate-qualified for local items (rust-lang/rust#149401),
         // so strip that prefix first to avoid double-qualifying (`crate::crate::fn`).

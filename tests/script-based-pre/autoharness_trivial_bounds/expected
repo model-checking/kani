@@ -1,0 +1,4 @@
+| trivial_bounds | <T as std::fmt::Debug>::fmt | The function's trait bounds can never be satisfied |
+| trivial_bounds | never_callable              | The function's trait bounds can never be satisfied |
+| trivial_bounds | ok_fn             | #[kani::proof]            | Success             |
+Complete - 1 successfully verified functions, 0 failures, 1 total.

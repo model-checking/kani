@@ -1,0 +1,4 @@
+| unit_struct_method | cat::play         | #[kani::proof]            | Success             |
+Complete - 1 successfully verified functions, 0 failures, 1 total.
+| parse_float | main              | #[kani::proof]            | Success             |
+Complete - 1 successfully verified functions, 0 failures, 1 total.

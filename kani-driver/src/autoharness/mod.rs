@@ -189,6 +189,7 @@ fn print_autoharness_metadata(metadata: Vec<KaniMetadata>) {
                     Some(vec![md.crate_name.clone(), func, format!("{reason}: {detail}")])
                 }
                 AutoHarnessSkipReason::Comptime
+                | AutoHarnessSkipReason::ImpossibleBounds
                 | AutoHarnessSkipReason::NoBody
                 | AutoHarnessSkipReason::UnsupportedTailCall
                 | AutoHarnessSkipReason::UnsupportedVariadic

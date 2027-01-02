@@ -1,0 +1,2 @@
+| static_type_id | main              | #[kani::proof]            | Success             |
+Complete - 1 successfully verified functions, 0 failures, 1 total.
