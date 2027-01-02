@@ -1535,6 +1535,59 @@ impl GotocCtx<'_, '_> {
         }
     }
 
+    /// The number of bytes that Kani's model of a value of type `ty` occupies, where `arg` points
+    /// to the value (with the metadata of an unsized `ty`), or `None` if Kani cannot compute it.
+    ///
+    /// It is the size of the value in its layout (see [Self::size_and_align_of_dst]), except
+    /// where Kani's model of a type takes fewer bytes than its layout: a SIMD vector whose layout
+    /// is padded, such as 10 lanes of `u8` in 16 bytes, is modeled by a CBMC vector of its lanes
+    /// (see `codegen_vector`), and so is every value that holds one. An allocation of a value
+    /// holds the modeled bytes. For a value with an unsized tail other than a slice, this returns
+    /// `None` unless the model takes the layout's size for every value of the type.
+    pub fn modeled_size_of_val(&mut self, ty: Ty, arg: Expr) -> Option<Expr> {
+        let layout = self.layout_of_stable(ty);
+        if !layout.is_unsized() {
+            return Some(Expr::int_constant(self.modeled_size_of(ty), Type::size_t()));
+        }
+        match ty.kind() {
+            TyKind::RigidTy(RigidTy::Slice(elem_ty)) => {
+                let elem_size = Expr::int_constant(self.modeled_size_of(elem_ty), Type::size_t());
+                Some(elem_size.mul(arg.member("len", &self.symbol_table)))
+            }
+            // A trait object (Kani checks that the size in a vtable is the size of the model of
+            // its type, see `check_vtable_size`), `str`, an extern type, or a value with such a
+            // tail or a slice tail, whose model takes the size of its layout.
+            _ if self.model_takes_layout_size(ty) => Some(self.size_and_align_of_dst(ty, arg).size),
+            _ => None,
+        }
+    }
+
+    /// The size of the model of the sized type `ty`: the smaller of the sizes of its CBMC type and
+    /// of its layout, which differ only for a type that holds a padded SIMD vector.
+    fn modeled_size_of(&mut self, ty: Ty) -> u64 {
+        let layout_size = self.layout_of_stable(ty).size.bytes();
+        self.codegen_ty_stable(ty).sizeof(&self.symbol_table).min(layout_size)
+    }
+
+    /// Whether Kani's model of every value of type `ty` takes the size of the value in its layout:
+    /// for an unsized `ty`, whether its fields before the unsized tail do, and the tail does.
+    fn model_takes_layout_size(&mut self, ty: Ty) -> bool {
+        let layout = self.layout_of_stable(ty);
+        if !layout.is_unsized() {
+            return self.codegen_ty_stable(ty).sizeof(&self.symbol_table) == layout.size.bytes();
+        }
+        match ty.kind() {
+            TyKind::RigidTy(RigidTy::Dynamic(..) | RigidTy::Foreign(_) | RigidTy::Str) => true,
+            TyKind::RigidTy(RigidTy::Slice(elem_ty)) => self.model_takes_layout_size(elem_ty),
+            _ => {
+                let field_tys: Vec<Ty> = (0..layout.fields.count())
+                    .map(|idx| rustc_internal::stable(layout.field(self, idx).ty))
+                    .collect();
+                field_tys.into_iter().all(|field_ty| self.model_takes_layout_size(field_ty))
+            }
+        }
+    }
+
     /// `simd_extract(vector, n)` returns the `n`-th element of `vector`
     ///
     /// We check that both the vector's base type and the return type are the

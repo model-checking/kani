@@ -169,6 +169,8 @@ pub enum KaniModel {
     ExitContractClause,
     #[strum(serialize = "InContractClauseModel")]
     InContractClause,
+    #[strum(serialize = "IsDereferenceableRefModel")]
+    IsDereferenceableRef,
     #[strum(serialize = "IsPtrInitializedModel")]
     IsPtrInitialized,
     #[strum(serialize = "IsStrPtrInitializedModel")]
@@ -280,6 +282,8 @@ pub enum KaniHook {
     IsAllocated,
     #[strum(serialize = "IsEnforcedContractInstanceHook")]
     IsEnforcedContractInstance,
+    #[strum(serialize = "ModeledSizeOfValHook")]
+    ModeledSizeOfVal,
     #[strum(serialize = "PanicHook")]
     Panic,
     #[strum(serialize = "PanicAssertHook")]
