@@ -211,7 +211,9 @@ impl<'a> UninitInstrumenter<'a> {
             if let MemoryInitOp::CheckMasked { mask, .. } | MemoryInitOp::SetMasked { mask, .. } =
                 &operation
             {
-                PointeeInfo::with_mask(pointee_ty, mask.clone())
+                PointeeInfo::with_mask(pointee_ty, mask.clone(), vec![])
+            } else if let MemoryInitOp::ResetExcept { keep, .. } = &operation {
+                PointeeInfo::with_mask(pointee_ty, vec![false; keep.len()], keep.clone())
             } else {
                 match PointeeInfo::from_ty(pointee_ty) {
                     Ok(type_info) => type_info,
@@ -240,6 +242,7 @@ impl<'a> UninitInstrumenter<'a> {
             | MemoryInitOp::SetVtable { .. }
             | MemoryInitOp::SetAs { .. }
             | MemoryInitOp::SetMasked { .. }
+            | MemoryInitOp::ResetExcept { .. }
             | MemoryInitOp::CreateUnion { .. } => {
                 self.build_set(body, source, operation, pointee_info)
             }
@@ -436,7 +439,8 @@ impl<'a> UninitInstrumenter<'a> {
                     | MemoryInitOp::SetRef { .. }
                     | MemoryInitOp::SetVtable { .. }
                     | MemoryInitOp::SetAs { .. }
-                    | MemoryInitOp::SetMasked { .. } => match keep_operand {
+                    | MemoryInitOp::SetMasked { .. }
+                    | MemoryInitOp::ResetExcept { .. } => match keep_operand {
                         Some(keep_operand) => (
                             KANI_SET_PTR_INITIALIZED_KEEP,
                             vec![ptr_operand, layout_operand, keep_operand, value_operand],

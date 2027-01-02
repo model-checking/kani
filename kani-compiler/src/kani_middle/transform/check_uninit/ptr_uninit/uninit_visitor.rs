@@ -11,7 +11,7 @@ use crate::{
             PointeeInfo, TargetFinder,
             relevant_instruction::{InitRelevantInstruction, MemoryInitOp},
             ty_layout::{
-                PointeeLayout, TransmuteRequirement, transmute_requirement,
+                PointeeLayout, TransmuteRequirement, kept_bytes, transmute_requirement,
                 tys_layout_compatible_to_size,
             },
         },
@@ -756,6 +756,17 @@ impl MirVisitor for CheckUninitVisitor<'_> {
                             Intrinsic::TypedSwap => {
                                 self.push_target(MemoryInitOp::Check { operand: args[0].clone() });
                                 self.push_target(MemoryInitOp::Check { operand: args[1].clone() });
+                                // The fallback body is an untyped swap. A typed swap does not
+                                // preserve padding, so reset its state after the call.
+                                let keep = kept_bytes(self.tcx, *instance.args().0[0].expect_ty());
+                                if keep.contains(&false) {
+                                    for arg in args {
+                                        self.push_target(MemoryInitOp::ResetExcept {
+                                            operand: arg.clone(),
+                                            keep: keep.clone(),
+                                        });
+                                    }
+                                }
                             }
                             Intrinsic::VolatileLoad | Intrinsic::UnalignedVolatileLoad => {
                                 self.push_target(MemoryInitOp::Check { operand: args[0].clone() });
