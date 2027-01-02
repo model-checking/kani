@@ -71,8 +71,9 @@ fn vec_assert_forall_harness() {
 
 #### Types of Quantified Variables
 
-We now assume that all quantified variables are of type `usize`. This means that the range specified in the quantifier must be compatible with `usize`.
- We plan to support other types in the future, but for now, ensure that your quantifiers use `usize` ranges.
+A quantified variable without a type is a `usize`, and its bounds must be `usize` values too.
+
+A variable can have an explicit integer type if it also has bounds, for example `|i: u64 in (lo, hi)|`. Both bounds must then have that type. The type must be a single token, such as `u64` or `i32`; a path such as `std::primitive::u64` is not accepted.
 
 #### Solver Backend Support
 

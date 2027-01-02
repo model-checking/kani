@@ -236,11 +236,11 @@ macro_rules! kani_intrinsics {
             (|$i:ident in ($lower_bound:expr, $upper_bound:expr)| $predicate:expr) => {{
                 let lower_bound: usize = $lower_bound;
                 let upper_bound: usize = $upper_bound;
-                let predicate = |$i| $predicate;
+                let predicate = |$i: usize| $predicate;
                 kani::internal::kani_forall(lower_bound, upper_bound, predicate)
             }};
             (|$i:ident | $predicate:expr) => {{
-                let predicate = |$i| $predicate;
+                let predicate = |$i: usize| $predicate;
                 kani::internal::kani_forall(usize::MIN, usize::MAX, predicate)
             }};
         }
@@ -256,11 +256,11 @@ macro_rules! kani_intrinsics {
             (|$i:ident in ($lower_bound:expr, $upper_bound:expr)| $predicate:expr) => {{
                 let lower_bound: usize = $lower_bound;
                 let upper_bound: usize = $upper_bound;
-                let predicate = |$i| $predicate;
+                let predicate = |$i: usize| $predicate;
                 kani::internal::kani_exists(lower_bound, upper_bound, predicate)
             }};
             (|$i:ident | $predicate:expr) => {{
-                let predicate = |$i| $predicate;
+                let predicate = |$i: usize| $predicate;
                 kani::internal::kani_exists(usize::MIN, usize::MAX, predicate)
             }};
         }
