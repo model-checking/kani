@@ -62,7 +62,9 @@ macro_rules! generate_iter {
             Self: Sized,
         {
             type Item;
+            #[kanitool::fn_marker = "KaniIterNth"]
             fn nth(&self, i: usize) -> Self::Item;
+            #[kanitool::fn_marker = "KaniIterFirst"]
             fn first(&self) -> Self::Item;
             fn assumption(&self) -> bool;
             fn len(&self) -> usize;

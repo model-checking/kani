@@ -266,9 +266,31 @@ impl LoopContractPass {
         user_vars
     }
 
+    /// Whether `fn_def` is the `KaniIter` method marked with `marker` (`KaniIterFirst` or
+    /// `KaniIterNth`), whether called through the trait method itself or through a concrete
+    /// trait implementation (including under `verify-std`, where the trait is
+    /// `core::kani::KaniIter`).
+    fn is_kani_iter_method(tcx: TyCtxt, fn_def: FnDef, marker: &str) -> bool {
+        let target = Some(Symbol::intern(marker));
+        if KaniAttributes::for_def_id(tcx, fn_def.def_id()).fn_marker() == target {
+            return true;
+        }
+        let internal_def_id = rustc_internal::internal(tcx, fn_def.def_id());
+        tcx.opt_associated_item(internal_def_id)
+            .and_then(|assoc| assoc.trait_item_def_id())
+            .is_some_and(|trait_item| {
+                KaniAttributes::for_def_id(tcx, rustc_internal::stable(trait_item)).fn_marker()
+                    == target
+            })
+    }
+
     // Get the list of tuples:
     // (firstpat, the block_id where firstpat get assigned, the corresponding nthpat, the block_id where nthpat get assigned)
-    fn get_first_pats_and_nth_pats(&self, body: &MutableBody) -> Vec<(usize, usize, usize, usize)> {
+    fn get_first_pats_and_nth_pats(
+        &self,
+        tcx: TyCtxt,
+        body: &MutableBody,
+    ) -> Vec<(usize, usize, usize, usize)> {
         let mut first_pats_and_nth_pats: Vec<(usize, usize, usize, usize)> = Vec::new();
         let mut current_firstpat = 0;
         let mut current_firstpat_pos = 0;
@@ -289,11 +311,11 @@ impl LoopContractPass {
                 else {
                     continue;
                 };
-                if fn_def.name() == "kani::KaniIter::first" {
+                if Self::is_kani_iter_method(tcx, fn_def, "KaniIterFirst") {
                     current_firstpat = dest.local;
                     current_firstpat_pos = blockid;
                 }
-                if fn_def.name() == "kani::KaniIter::nth" && current_firstpat != 0 {
+                if Self::is_kani_iter_method(tcx, fn_def, "KaniIterNth") && current_firstpat != 0 {
                     first_pats_and_nth_pats.push((
                         current_firstpat,
                         dest.local,
@@ -335,9 +357,9 @@ impl LoopContractPass {
     }
 
     // This Vec includes the user defined variables together with the tuple-typed variable
-    // thst store the return of "kani::KaniIter::first" function
-    fn get_storage_moving_variables(&self, body: &MutableBody) -> Vec<usize> {
-        let first_nth_list = self.get_first_pats_and_nth_pats(body);
+    // that store the return of `KaniIter::first`.
+    fn get_storage_moving_variables(&self, tcx: TyCtxt, body: &MutableBody) -> Vec<usize> {
+        let first_nth_list = self.get_first_pats_and_nth_pats(tcx, body);
         let modifies_bindings = self.get_loop_modifies_bindings(body);
         let decreases_bindings = self.get_loop_decreases_bindings(body);
         let clause_locals = Self::get_clause_bracket_locals(body);
@@ -395,7 +417,7 @@ impl LoopContractPass {
     // Return `false` if the loop head of one of these `for` loops could not be found. An error
     // has been emitted in that case, and the body must not be transformed further.
     fn replace_first_pat_by_nth_pat(&mut self, tcx: TyCtxt, body: &mut MutableBody) -> bool {
-        let first_nth_list = self.get_first_pats_and_nth_pats(body);
+        let first_nth_list = self.get_first_pats_and_nth_pats(tcx, body);
         for (firstvar, nthvar, first_blockid, nth_blockid) in first_nth_list {
             let span = body.blocks()[first_blockid].terminator.source_info.span;
             // The blocks that the calls to "kani::KaniIter::first" and "kani::KaniIter::nth" return
@@ -989,12 +1011,13 @@ impl LoopContractPass {
     //Move all variables initiation using function-call inside the loop body to the loop-head
     fn move_storagelive_call_to_loophead(
         &mut self,
+        tcx: TyCtxt,
         body: &mut MutableBody,
         loop_head_map: &HashMap<usize, usize>,
         found_local_list: Vec<usize>,
     ) {
         let mut found_local_list = found_local_list;
-        let localvars = self.get_storage_moving_variables(body);
+        let localvars = self.get_storage_moving_variables(tcx, body);
         let forloopvars = self.get_kaniiter_variables(body);
         let mut current_user_local = 0;
         // The loop head of the block that declares `current_user_local`.
@@ -1229,7 +1252,12 @@ impl LoopContractPass {
                 }
             }
         }
-        self.move_storagelive_call_to_loophead(&mut new_body, &loop_head_map, found_local_list);
+        self.move_storagelive_call_to_loophead(
+            tcx,
+            &mut new_body,
+            &loop_head_map,
+            found_local_list,
+        );
         self.add_generated_loop_modifies(&new_body, tcx, &loop_positions);
         (contain_loop_contracts, new_body.into())
     }
