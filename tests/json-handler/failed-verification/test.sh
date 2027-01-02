@@ -82,6 +82,14 @@ if not harness['failed_properties']:
 
 print("failed_properties is non-empty")
 
+# The export is written once every harness has run. The driver drops the traces of finished
+# harnesses unless a report written at the end reads them, as this one does.
+if not any(p['trace_available'] for p in harness['failed_properties']):
+    print("ERROR: no failed property reports an available trace")
+    sys.exit(1)
+
+print("failed_properties report their traces")
+
 EOF
 
 echo "All failure validation checks passed!"
