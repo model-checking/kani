@@ -1,0 +1,17 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in unused_masked_read
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in unused_compared_read
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in unused_field_read
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in zero_sized_read
+
+Verification failed for - unused_masked_read
+Verification failed for - unused_compared_read
+Verification failed for - unused_field_read
+Verification failed for - zero_sized_read
+Complete - 1 successfully verified harnesses, 4 failures, 5 total.

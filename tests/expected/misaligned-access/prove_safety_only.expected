@@ -1,0 +1,9 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in safety_only_read
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in safety_only_write
+
+Verification failed for - safety_only_read
+Verification failed for - safety_only_write
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.

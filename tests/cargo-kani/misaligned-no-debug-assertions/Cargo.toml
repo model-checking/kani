@@ -1,0 +1,13 @@
+# Copyright Kani Contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+[package]
+name = "misaligned-no-debug-assertions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+# Without debug assertions UB checks are off, and rustc does not check the alignment of
+# raw-pointer accesses: Kani's own check must still catch them.
+[profile.dev]
+debug-assertions = false

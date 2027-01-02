@@ -1,0 +1,69 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<u32>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<char>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<*const u8>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<std::cell::Cell<u16>>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<U>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<[u32; 0]>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<i64>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::read::<u16>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<u32>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<u64>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<char>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<*const u8>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<&u32>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<std::cell::Cell<u32>>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<U>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<i32>
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in std::ptr::write::<u16>
+
+Verification failed for - ptr_read_u32
+Verification failed for - ptr_read_char
+Verification failed for - ptr_read_pointer
+Verification failed for - ptr_read_cell
+Verification failed for - ptr_read_union
+Verification failed for - ptr_read_zero_sized
+Verification failed for - nonnull_read
+Verification failed for - method_read
+Verification failed for - ptr_write_u32
+Verification failed for - ptr_write_u64
+Verification failed for - ptr_write_char
+Verification failed for - ptr_write_pointer
+Verification failed for - ptr_write_reference
+Verification failed for - ptr_write_cell
+Verification failed for - ptr_write_union
+Verification failed for - method_write
+Verification failed for - packed_field_write
+Complete - 0 successfully verified harnesses, 17 failures, 17 total.

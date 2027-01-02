@@ -1,0 +1,9 @@
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in no_debug_assertions_read
+
+Failed Checks: misaligned pointer dereference: address must be a multiple of its type's alignment\
+in no_debug_assertions_write
+
+Verification failed for - no_debug_assertions_read
+Verification failed for - no_debug_assertions_write
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.
