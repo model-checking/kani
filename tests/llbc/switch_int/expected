@@ -32,7 +32,6 @@ pub fn main()\
 \
     storage_live(_0)\
     storage_live(_1)\
-    _0 = ()\
     _1 = classify(const 1u8)\
     ↳⚡ undefined_behavior\
     storage_dead(_1)\

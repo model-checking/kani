@@ -88,7 +88,6 @@ pub fn main()\
     storage_live(_1)\
     storage_live(_2)\
     storage_live(_3)\
-    _0 = ()\
     _1 = add(const 1u8, const 2u8)\
     ↳⚡ undefined_behavior\
     storage_dead(_1)\

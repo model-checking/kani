@@ -4,9 +4,7 @@
 //! This file contains the code necessary to interface with the compiler backend
 
 use crate::args::ReachabilityType;
-use crate::codegen_aeneas_llbc::mir_to_ullbc::{
-    Context, prepare_translated_crate, record_item_names,
-};
+use crate::codegen_aeneas_llbc::mir_to_ullbc::{Context, prepare_translated_crate};
 use crate::kani_middle::attributes::KaniAttributes;
 use crate::kani_middle::check_reachable_items;
 use crate::kani_middle::codegen_units::{CodegenUnit, CodegenUnits};
@@ -128,8 +126,6 @@ impl LlbcCodegenBackend {
                 MonoItem::GlobalAsm(_) => {} // We have already warned above
             }
         }
-
-        record_item_names(&mut ccx.translated);
 
         // Everything after translation is Charon's own pipeline, run exactly as `charon` runs it,
         // so that the LLBC we emit is what Aeneas expects and a Charon bump does not require

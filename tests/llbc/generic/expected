@@ -72,7 +72,6 @@ pub fn main()\
     storage_live(e)\
     storage_live(_2)\
     storage_live(_3)\
-    _0 = ()\
     _2 = Option::Some { _0: const 1i32 }\
     _3 = Option::Some { _0: const 2i32 }\
     e = add_opt(move _2, move _3)\

@@ -27,7 +27,6 @@ pub fn main()\
     storage_live(c)\
     storage_live(_2)\
     storage_live(_3)\
-    _0 = ()\
     c = Counter { n: const 1u32 }\
     _3 = &c\
     _2 = get<'_>(move _3)\

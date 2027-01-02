@@ -34,7 +34,7 @@ where\
 }
 
 // Full name: test::{impl Tr<u8> for &'a u32}::m\
-pub fn {impl Tr<u8> for &'a u32}::m<'a, '_1>(self: &'_1 &'a u32, u: u8) -> u8\
+pub fn impl_Tr_u8_for_ref::m<'a, '_1>(self: &'_1 &'a u32, u: u8) -> u8\
 where\
     Outlives0: ('a: '_1),\
 {\
@@ -50,6 +50,6 @@ where\
 }
 
 // Full name: test::{impl Tr<u8> for &'a u32}\
-impl<'a> Tr<u8> for &'a u32 {\
+impl<'a> "impl_Tr_u8_for_ref" Tr<u8> for &'a u32 {\
     vtable: unknown // Kani does not translate vtables\
 }

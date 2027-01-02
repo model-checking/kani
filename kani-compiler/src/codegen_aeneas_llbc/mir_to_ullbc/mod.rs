@@ -8,47 +8,50 @@
 
 use crate::kani_middle::resolve::resolve_item;
 use crate::kani_middle::{rvalue_ty, stable_fn_def};
+use charon_lib::ast::from_rustc::ExternAbi as CharonExternAbi;
 use charon_lib::ast::meta::{
     AttrInfo as CharonAttrInfo, Loc as CharonLoc, SpanData as CharonRawSpan,
 };
 use charon_lib::ast::types::{Ty as CharonTy, TyKind as CharonTyKind};
 use charon_lib::ast::{
-    Abi as CharonAbi, AggregateKind as CharonAggregateKind, Assert as CharonAssert,
-    BinOp as CharonBinOp, Binder as CharonBinder, BinderKind as CharonBinderKind,
-    Body as CharonBody, BorrowKind as CharonBorrowKind,
-    BorrowckStatement as CharonBorrowckStatement, BuiltinAdt as CharonBuiltinAdt,
-    BuiltinAssertKind as CharonBuiltinAssertKind, BuiltinImplData as CharonBuiltinImplData,
-    BuiltinPathElem as CharonBuiltinPathElem, Call as CharonCall, CallSafety as CharonCallSafety,
-    CastKind as CharonCastKind, ConstGenericParam as CharonConstGenericVar,
-    ConstGenericVarId as CharonConstGenericVarId, ConstantExpr as CharonConstantExpr,
-    ConstantExprKind as CharonRawConstantExpr, DeBruijnId as CharonDeBruijnId,
-    DeBruijnVar as CharonDeBruijnVar, Disambiguator as CharonDisambiguator,
-    DropKind as CharonDropKind, Field as CharonField, FieldId as CharonFieldId, File as CharonFile,
-    FileId as CharonFileId, FileName as CharonFileName, FloatTy as CharonFloatTy,
-    FnOperand as CharonFnOperand, FnPtr as CharonFnPtr, FnPtrKind as CharonFunIdOrTraitMethodRef,
-    FunDecl as CharonFunDecl, FunDeclId as CharonFunDeclId, FunSig as CharonFunSig,
-    FunSource as CharonFunSource, GenericArgs as CharonGenericArgs,
-    GenericParams as CharonGenericParams, GlobalDeclId as CharonGlobalDeclId,
-    GlobalDeclRef as CharonGlobalDeclRef, ImplElem as CharonImplElem, IntTy as CharonIntTy,
+    AggregateKind as CharonAggregateKind, Assert as CharonAssert, BinOp as CharonBinOp,
+    Binder as CharonBinder, BinderKind as CharonBinderKind, Body as CharonBody,
+    BorrowKind as CharonBorrowKind, BorrowckStatement as CharonBorrowckStatement,
+    BuiltinAdt as CharonBuiltinAdt, BuiltinAssertKind as CharonBuiltinAssertKind,
+    BuiltinImplData as CharonBuiltinImplData, BuiltinPathElem as CharonBuiltinPathElem,
+    Call as CharonCall, CallSafety as CharonCallSafety, CastKind as CharonCastKind,
+    ConstGenericParam as CharonConstGenericVar, ConstGenericVarId as CharonConstGenericVarId,
+    ConstantExpr as CharonConstantExpr, ConstantExprKind as CharonRawConstantExpr,
+    DeBruijnId as CharonDeBruijnId, DeBruijnVar as CharonDeBruijnVar,
+    Disambiguator as CharonDisambiguator, DropKind as CharonDropKind, Field as CharonField,
+    FieldId as CharonFieldId, File as CharonFile, FileId as CharonFileId,
+    FileName as CharonFileName, FloatTy as CharonFloatTy, FnOperand as CharonFnOperand,
+    FnPtr as CharonFnPtr, FnPtrKind as CharonFunIdOrTraitMethodRef, FunDecl as CharonFunDecl,
+    FunDeclId as CharonFunDeclId, FunSig as CharonFunSig, FunSource as CharonFunSource,
+    GenericArgs as CharonGenericArgs, GenericParams as CharonGenericParams,
+    GlobalDeclId as CharonGlobalDeclId, GlobalDeclRef as CharonGlobalDeclRef,
+    HasItemMeta as CharonHasItemMeta, HashConsed as CharonHashConsed, Idx as CharonIdx,
+    ImplElem as CharonImplElem, ImplRestriction as CharonImplRestriction, IntTy as CharonIntTy,
     IntegerTy as CharonIntegerTy, IntegerValue as CharonScalarValue, ItemId as CharonAnyTransId,
-    ItemMeta as CharonItemMeta, ItemOpacity as CharonItemOpacity,
+    ItemMap as CharonItemMap, ItemMeta as CharonItemMeta, ItemOpacity as CharonItemOpacity,
     LifetimeMutability as CharonLifetimeMutability, Local as CharonVar, LocalId as CharonVarId,
-    Locals as CharonLocals, Name as CharonName, Operand as CharonOperand,
-    OverflowMode as CharonOverflowMode, PathElem as CharonPathElem, Place as CharonPlace,
-    PolyTraitDeclRef as CharonPolyTraitDeclRef, PolyTraitRef as CharonPolyTraitRef,
-    PredicateOrigin as CharonPredicateOrigin, ProjectionElem as CharonProjectionElem,
-    PtrMetadata as CharonPtrMetadata, RefKind as CharonRefKind, Region as CharonRegion,
-    RegionArgs as CharonRegionArgs, RegionBinder as CharonRegionBinder, RegionId as CharonRegionId,
-    RegionParam as CharonRegionVar, Rvalue as CharonRvalue, ScalarTy as CharonLiteralTy,
-    Span as CharonSpan, SwitchData as CharonSwitchData, SwitchScrutinee as CharonSwitchScrutinee,
+    Locals as CharonLocals, Name as CharonName, NotTranslatedReason as CharonNotTranslatedReason,
+    Operand as CharonOperand, OverflowMode as CharonOverflowMode, PathElem as CharonPathElem,
+    Place as CharonPlace, PolyTraitDeclRef as CharonPolyTraitDeclRef,
+    PolyTraitRef as CharonPolyTraitRef, PredicateOrigin as CharonPredicateOrigin,
+    ProjectionElem as CharonProjectionElem, PtrMetadata as CharonPtrMetadata,
+    RefKind as CharonRefKind, Region as CharonRegion, RegionArgs as CharonRegionArgs,
+    RegionBinder as CharonRegionBinder, RegionId as CharonRegionId, RegionParam as CharonRegionVar,
+    Rvalue as CharonRvalue, ScalarTy as CharonLiteralTy, Span as CharonSpan,
+    SwitchData as CharonSwitchData, SwitchScrutinee as CharonSwitchScrutinee,
     TargetInfo as CharonTargetInfo, TraitClauseId as CharonTraitClauseId,
     TraitDecl as CharonTraitDecl, TraitDeclId as CharonTraitDeclId,
     TraitDeclRef as CharonTraitDeclRef, TraitDeclSource as CharonTraitDeclSource,
-    TraitImpl as CharonTraitImpl, TraitImplId as CharonTraitImplId,
-    TraitImplSource as CharonTraitImplSource, TraitParam as CharonTraitClause,
-    TraitRef as CharonTraitRef, TraitRefKind as CharonTraitRefKind,
-    TranslatedCrate as CharonTranslatedCrate, TypeDecl as CharonTypeDecl,
-    TypeDeclId as CharonTypeDeclId, TypeDeclKind as CharonTypeDeclKind,
+    TraitImpl as CharonTraitImpl, TraitImplHeader as CharonTraitImplHeader,
+    TraitImplId as CharonTraitImplId, TraitImplSource as CharonTraitImplSource,
+    TraitParam as CharonTraitClause, TraitRef as CharonTraitRef,
+    TraitRefKind as CharonTraitRefKind, TranslatedCrate as CharonTranslatedCrate,
+    TypeDecl as CharonTypeDecl, TypeDeclId as CharonTypeDeclId, TypeDeclKind as CharonTypeDeclKind,
     TypeDeclRef as CharonTypeDeclRef, TypeParam as CharonTypeVar, TypeSource as CharonTypeSource,
     TypeVarId as CharonTypeVarId, UIntTy as CharonUIntTy, UnOp as CharonUnOp,
     VTableDecl as CharonVTableDecl, Variance as CharonVariance, Variant as CharonVariant,
@@ -241,17 +244,28 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
         match self.translated.trait_decls.get(trait_decl_id) {
             None => {
                 let trait_decl = TraitDef::declaration(&trait_def);
+                let internal_def_id = rustc_internal::internal(self.tcx, trait_def_id);
+                let rustc_trait_def = self.tcx.trait_def(internal_def_id);
+                // As in Charon: the module that impls of the trait are restricted to, if any
+                // (`impl(crate) trait Trait {}`).
+                let impl_restriction = match rustc_trait_def.impl_restriction {
+                    rustc_middle::ty::RestrictionKind::Unrestricted => {
+                        CharonImplRestriction::Unrestricted
+                    }
+                    rustc_middle::ty::RestrictionKind::Restricted(module, _) => {
+                        let module = rustc_internal::stable(module);
+                        CharonImplRestriction::Restricted(self.defid_to_name(module).unwrap())
+                    }
+                };
                 // As before, Kani declares the trait with its generics only: no implied
                 // clauses, associated items or methods.
                 let c_traitdecl = CharonTraitDecl {
                     def_id: trait_decl_id,
                     item_meta: self.translate_item_meta_from_defid(trait_def_id),
                     src: CharonTraitDeclSource::Normal,
-                    is_unsafe: self
-                        .tcx
-                        .trait_def(rustc_internal::internal(self.tcx, trait_def_id))
-                        .safety
-                        .is_unsafe(),
+                    is_unsafe: rustc_trait_def.safety.is_unsafe(),
+                    is_auto: self.tcx.trait_is_auto(internal_def_id),
+                    impl_restriction,
                     generics: self.generic_params_from_traitdecl(trait_decl),
                     implied_clauses: CharonVector::new(),
                     consts: Default::default(),
@@ -406,7 +420,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             Some(tid) => *tid,
             None => {
                 debug!("***Not found fun_decl_id!");
-                let tid = CharonAnyTransId::Fun(self.translated.fun_decls.reserve_slot());
+                let tid = CharonAnyTransId::Fun(reserve_id(&mut self.translated.fun_decls));
                 self.id_map.insert(def_id, tid);
                 tid
             }
@@ -421,7 +435,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             Some(tid) => *tid,
             None => {
                 debug!("***Not found type_decl_id!");
-                let tid = CharonAnyTransId::Type(self.translated.type_decls.reserve_slot());
+                let tid = CharonAnyTransId::Type(reserve_id(&mut self.translated.type_decls));
                 self.id_map.insert(def_id, tid);
                 tid
             }
@@ -436,7 +450,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             Some(tid) => *tid,
             None => {
                 debug!("***Not found trait_decl_id!");
-                let tid = CharonAnyTransId::TraitDecl(self.translated.trait_decls.reserve_slot());
+                let tid = CharonAnyTransId::TraitDecl(reserve_id(&mut self.translated.trait_decls));
                 self.id_map.insert(def_id, tid);
                 tid
             }
@@ -451,7 +465,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             Some(tid) => *tid,
             None => {
                 debug!("***Not found trait_impl_id!");
-                let tid = CharonAnyTransId::TraitImpl(self.translated.trait_impls.reserve_slot());
+                let tid = CharonAnyTransId::TraitImpl(reserve_id(&mut self.translated.trait_impls));
                 self.id_map.insert(def_id, tid);
                 tid
             }
@@ -466,7 +480,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             Some(tid) => *tid,
             None => {
                 debug!("***Not found global_decl_id!");
-                let tid = CharonAnyTransId::Global(self.translated.global_decls.reserve_slot());
+                let tid = CharonAnyTransId::Global(reserve_id(&mut self.translated.global_decls));
                 self.id_map.insert(def_id, tid);
                 tid
             }
@@ -815,14 +829,9 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
         let id = match existing {
             Some(id) => id,
             None => {
-                let id = self.translated.type_decls.reserve_slot();
+                let id = reserve_id(&mut self.translated.type_decls);
                 let span = CharonSpan::dummy();
-                let name = CharonName {
-                    name: vec![CharonPathElem::Builtin(
-                        CharonBuiltinPathElem::Str,
-                        CharonDisambiguator::ZERO,
-                    )],
-                };
+                let name = builtin_name(CharonBuiltinPathElem::Str);
                 let u8_ty = CharonTy::new(CharonTyKind::Scalar(CharonLiteralTy::Integer(
                     CharonIntegerTy::Unsigned(CharonUIntTy::U8),
                 )));
@@ -895,7 +904,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
 
     fn is_builtin_fun(&mut self, func_def: InstanceDef) -> bool {
         let name = self.def_to_name(func_def).unwrap();
-        let crate_name = match name.name.first().unwrap() {
+        let crate_name = match name.first().unwrap() {
             CharonPathElem::Ident(cn, _) => cn,
             _ => panic!("Expected function name"),
         };
@@ -906,11 +915,11 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
 
     fn is_marker_trait(&mut self, traitdef: TraitDef) -> bool {
         let name = self.defid_to_name(traitdef.def_id()).unwrap();
-        let crate_name = match name.name.first().unwrap() {
+        let crate_name = match name.first().unwrap() {
             CharonPathElem::Ident(cn, _) => cn,
             _ => panic!("Expected crate name"),
         };
-        let marker = match name.name.get(1).unwrap() {
+        let marker = match name.elems().nth(1).unwrap() {
             CharonPathElem::Ident(cn, _) => cn,
             _ => panic!("Expected trait name"),
         };
@@ -999,12 +1008,12 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             match &data.data {
                 DefPathData::TypeNs(symbol) => {
                     error_assert!(self, span, data.disambiguator == 0); // Sanity check
-                    name.push(CharonPathElem::Ident(symbol.to_string(), disambiguator));
+                    name.push(CharonPathElem::Ident(symbol.as_str().into(), disambiguator));
                 }
                 DefPathData::ValueNs(symbol) => {
                     // I think `disambiguator != 0` only with names introduced by macros (though
                     // not sure).
-                    name.push(CharonPathElem::Ident(symbol.to_string(), disambiguator));
+                    name.push(CharonPathElem::Ident(symbol.as_str().into(), disambiguator));
                 }
                 DefPathData::CrateRoot => {
                     // Sanity check
@@ -1013,7 +1022,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     // This should be the beginning of the path
                     error_assert!(self, span, name.is_empty());
                     found_crate_name = true;
-                    name.push(CharonPathElem::Ident(crate_name.clone(), disambiguator));
+                    name.push(CharonPathElem::Ident(crate_name.as_str().into(), disambiguator));
                 }
                 DefPathData::Impl => {
                     let impl_elem = self.impl_path_elem(cur_id);
@@ -1030,13 +1039,13 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     // of an issue here, because for now we don't expose macros
                     // in the AST, and only use macro names in [register], for
                     // instance to filter opaque modules.
-                    name.push(CharonPathElem::Ident(symbol.to_string(), disambiguator));
+                    name.push(CharonPathElem::Ident(symbol.as_str().into(), disambiguator));
                 }
                 DefPathData::Closure => {
                     // TODO: this is not very satisfactory, but on the other hand
                     // we should be able to extract closures in local let-bindings
                     // (i.e., we shouldn't have to introduce top-level let-bindings).
-                    name.push(CharonPathElem::Ident("closure".to_string(), disambiguator))
+                    name.push(CharonPathElem::Ident("closure".into(), disambiguator))
                 }
                 DefPathData::ForeignMod => {
                     // Do nothing, functions in `extern` blocks are in the same namespace as the
@@ -1050,11 +1059,14 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
 
         // We always add the crate name
         if !found_crate_name {
-            name.push(CharonPathElem::Ident(crate_name, CharonDisambiguator::new(0)));
+            name.push(CharonPathElem::Ident(
+                crate_name.as_str().into(),
+                CharonDisambiguator::new(0),
+            ));
         }
 
         trace!("{:?}", name);
-        Ok(CharonName { name })
+        Ok(name.into_iter().collect())
     }
 
     /// The name of a function instance: its path, in which a method's `impl` block appears as
@@ -1066,12 +1078,24 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
     }
 
     /// The path element of an `impl` block, built as in Charon's translation: an inherent impl is
-    /// identified by its self type (bound by the impl's generics), a trait impl by its declaration,
-    /// which is created the first time the impl is named.
+    /// identified by its self type, a trait impl by its declaration (created the first time the
+    /// impl is named) and the trait it implements, both bound by the impl's generics.
     fn impl_path_elem(&mut self, impl_id: rustc_span::def_id::DefId) -> CharonImplElem {
         let impl_def: DefId = rustc_internal::stable(impl_id);
         if self.tcx.impl_is_of_trait(impl_id) {
-            return CharonImplElem::Trait(self.translate_trait_impl(impl_def));
+            let trait_impl_id = self.translate_trait_impl(impl_def);
+            // The impl is not declared yet while its own name is computed (see
+            // `translate_trait_impl`); its header is the same either way.
+            let (params, impl_trait) = match self.translated.trait_impls.get(trait_impl_id) {
+                Some(trait_impl) => (trait_impl.generics.clone(), trait_impl.impl_trait.clone()),
+                None => self.trait_impl_header(impl_def),
+            };
+            let binder = CharonBinder::new(CharonBinderKind::TraitImplBlock, params, impl_trait);
+            return CharonImplElem::Trait {
+                impl_id: trait_impl_id,
+                impl_trait: CharonTraitImplHeader(CharonHashConsed::new(binder)),
+                is_negative: self.trait_impl_is_negative(impl_id),
+            };
         }
         let (params, self_ty) = self.with_item_generics(impl_def, false, |this| {
             let params = this.generic_params_from_impl(impl_def);
@@ -1095,15 +1119,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
         let trait_impl_id = self.register_trait_impl_id(impl_def);
         if first_time {
             let impl_id = rustc_internal::internal(self.tcx, impl_def);
-            let (generics, impl_trait) = self.with_item_generics(impl_def, false, |this| {
-                let generics = this.generic_params_from_impl(impl_def);
-                let trait_ref = this.tcx.impl_trait_ref(impl_id).instantiate_identity();
-                let trait_ref: rustc_public::ty::TraitRef =
-                    rustc_internal::stable(trait_ref.skip_normalization());
-                let trait_decl_id = this.translate_traitdecl(trait_ref.def_id);
-                let args = this.translate_generic_args_without_trait(trait_ref.args().clone());
-                (generics, CharonTraitDeclRef { id: trait_decl_id, generics: Box::new(args) })
-            });
+            let (generics, impl_trait) = self.trait_impl_header(impl_def);
             let item_meta = self.translate_item_meta_from_defid(impl_def);
             let header = self.tcx.impl_trait_header(impl_id);
             let trait_impl = CharonTraitImpl {
@@ -1111,7 +1127,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                 item_meta,
                 src: CharonTraitImplSource::Normal,
                 impl_trait,
-                is_negative: matches!(header.polarity, rustc_middle::ty::ImplPolarity::Negative),
+                is_negative: self.trait_impl_is_negative(impl_id),
                 is_unsafe: header.safety.is_unsafe(),
                 generics,
                 implied_trait_refs: CharonVector::new(),
@@ -1123,6 +1139,28 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             self.translated.trait_impls.set_slot(trait_impl_id, trait_impl);
         }
         trait_impl_id
+    }
+
+    /// The generics of the trait impl `impl_def` and the trait it implements, which refers to them.
+    fn trait_impl_header(&mut self, impl_def: DefId) -> (CharonGenericParams, CharonTraitDeclRef) {
+        let impl_id = rustc_internal::internal(self.tcx, impl_def);
+        self.with_item_generics(impl_def, false, |this| {
+            let generics = this.generic_params_from_impl(impl_def);
+            let trait_ref = this.tcx.impl_trait_ref(impl_id).instantiate_identity();
+            let trait_ref: rustc_public::ty::TraitRef =
+                rustc_internal::stable(trait_ref.skip_normalization());
+            let trait_decl_id = this.translate_traitdecl(trait_ref.def_id);
+            let args = this.translate_generic_args_without_trait(trait_ref.args().clone());
+            (generics, CharonTraitDeclRef { id: trait_decl_id, generics: Box::new(args) })
+        })
+    }
+
+    /// Whether the trait impl `impl_id` is a negative impl (`impl !Trait for T`).
+    fn trait_impl_is_negative(&self, impl_id: rustc_span::def_id::DefId) -> bool {
+        matches!(
+            self.tcx.impl_trait_header(impl_id).polarity,
+            rustc_middle::ty::ImplPolarity::Negative
+        )
     }
 
     /// The generic parameters of the `impl` block `impl_def`, in Charon's numbering. Must run in
@@ -1235,7 +1273,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
         // TODO: populate the rest of the information (`is_unsafe`, `abi`, etc.)
         let sig = CharonFunSig {
             is_unsafe: false,
-            abi: CharonAbi::Rust,
+            abi: CharonExternAbi::Rust,
             is_variadic: false,
             inputs: c_inputs,
             output: c_output,
@@ -1535,7 +1573,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                 self.binder_depth -= 1;
                 let sig = CharonFunSig {
                     is_unsafe: value.safety == rustc_public::mir::Safety::Unsafe,
-                    abi: CharonAbi::Rust,
+                    abi: CharonExternAbi::Rust,
                     is_variadic: value.c_variadic,
                     inputs,
                     output,
@@ -2376,7 +2414,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
             RegionKind::ReErased => CharonRegion::Erased,
             RegionKind::ReEarlyParam(epr) => {
                 let debr = CharonDeBruijnVar::bound(
-                    CharonDeBruijnId { index: self.binder_depth },
+                    CharonDeBruijnId::new(self.binder_depth),
                     CharonRegionId::from_usize(self.param_position(epr.index)),
                 );
                 CharonRegion::Var(debr)
@@ -2394,7 +2432,7 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
                     _ => 0,
                 };
                 let debr = CharonDeBruijnVar::bound(
-                    CharonDeBruijnId { index: var as usize },
+                    CharonDeBruijnId::new(var as usize),
                     CharonRegionId::from_usize(offset + boundregion.var as usize),
                 );
                 CharonRegion::Var(debr)
@@ -2413,14 +2451,9 @@ impl<'a, 'tcx> Context<'a, 'tcx> {
 /// `aeneas` preset), so it must be the declaration of `()`; otherwise every tuple would silently
 /// name whichever ADT happened to be registered first.
 pub fn prepare_translated_crate(tcx: TyCtxt, translated: &mut CharonTranslatedCrate) {
-    let unit_id = translated.type_decls.reserve_slot();
+    let unit_id = reserve_id(&mut translated.type_decls);
     assert_eq!(unit_id, CharonTypeDeclId::UNIT, "the unit type must come first");
-    let name = CharonName {
-        name: vec![CharonPathElem::Builtin(
-            CharonBuiltinPathElem::Tuple(0),
-            CharonDisambiguator::ZERO,
-        )],
-    };
+    let name = builtin_name(CharonBuiltinPathElem::Tuple(0));
     translated.type_decls.set_slot(
         unit_id,
         CharonTypeDecl {
@@ -2442,7 +2475,7 @@ pub fn prepare_translated_crate(tcx: TyCtxt, translated: &mut CharonTranslatedCr
     let target_data = &tcx.data_layout;
     // The alignment of `i8` is not part of the data layout (it is always 1).
     let i8_align = rustc_abi::Integer::I8.align(target_data).bytes();
-    let mut primitive_alignments = charon_lib::ast::SeqHashMap::new();
+    let mut primitive_alignments = charon_lib::ast::SeqHashMap::default();
     primitive_alignments.insert(CharonLiteralTy::Bool, i8_align);
     let int = |ty| CharonLiteralTy::Integer(ty);
     for (ty, alignment) in [
@@ -2487,6 +2520,8 @@ pub fn prepare_translated_crate(tcx: TyCtxt, translated: &mut CharonTranslatedCr
         cfg_abi: from_rustc_variant(&target.cfg_abi),
         families: target.families.iter().map(|family| family.to_string()).collect(),
         binary_format: from_rustc_variant(&target.binary_format),
+        // As in Charon: the session's strategy, i.e. the target's unless `-C panic` overrides it.
+        panic_strategy: from_rustc_variant(&tcx.sess.panic_strategy()),
         target_pointer_size: target_data.pointer_size().bytes(),
         is_little_endian: matches!(target_data.endian, rustc_abi::Endian::Little),
         c_enum_smallest_repr_ty,
@@ -2507,41 +2542,19 @@ fn from_rustc_variant<T: serde::de::DeserializeOwned>(value: &impl std::fmt::Deb
         .unwrap_or_else(|_| panic!("unknown target property `{name}`"))
 }
 
-/// Record every declaration's name in `item_names`, which Charon's passes and printer read and
-/// which Charon's own driver fills in as it registers items.
-pub fn record_item_names(translated: &mut CharonTranslatedCrate) {
-    let mut names = Vec::new();
-    names.extend(
-        translated
-            .type_decls
-            .iter()
-            .map(|d| (CharonAnyTransId::Type(d.def_id), d.item_meta.name.clone())),
-    );
-    names.extend(
-        translated
-            .fun_decls
-            .iter()
-            .map(|d| (CharonAnyTransId::Fun(d.def_id), d.item_meta.name.clone())),
-    );
-    names.extend(
-        translated
-            .global_decls
-            .iter()
-            .map(|d| (CharonAnyTransId::Global(d.def_id), d.item_meta.name.clone())),
-    );
-    names.extend(
-        translated
-            .trait_decls
-            .iter()
-            .map(|d| (CharonAnyTransId::TraitDecl(d.def_id), d.item_meta.name.clone())),
-    );
-    names.extend(
-        translated
-            .trait_impls
-            .iter()
-            .map(|d| (CharonAnyTransId::TraitImpl(d.def_id), d.item_meta.name.clone())),
-    );
-    translated.item_names.extend(names);
+/// Claim a new id in `map`, for an item that is translated later (`ItemMap::set_slot`).
+///
+/// Charon keeps each item's name in its slot: in the item's metadata once it is translated, and
+/// alongside the reason it was not translated otherwise. Kani's slots get the item, and so its
+/// name, when it is translated; until then they are registered the way Charon's driver registers
+/// an item before translating it (`register_no_enqueue`): with an empty name, as not used.
+fn reserve_id<I: CharonIdx, T: CharonHasItemMeta>(map: &mut CharonItemMap<I, T>) -> I {
+    map.push_not_translated(CharonName::default(), CharonNotTranslatedReason::NotUsed)
+}
+
+/// The name of a builtin item, which has no path in the source: just `elem`.
+fn builtin_name(elem: CharonBuiltinPathElem) -> CharonName {
+    std::iter::once(CharonPathElem::Builtin(elem, CharonDisambiguator::ZERO)).collect()
 }
 
 /// The placeholder metadata of a borrow, which Charon's `insert_ptr_metadata` pass replaces. This
@@ -2598,9 +2611,16 @@ fn item_meta(span: CharonSpan, name: CharonName) -> CharonItemMeta {
     }
 }
 
-// TODO: populate the attribute info
+// TODO: populate the attribute info. Until then, every item counts as visible from outside its
+// crate: `public` and `exported` (which Charon's passes and printer do not read) are both `true`.
 fn default_attr_info() -> CharonAttrInfo {
-    CharonAttrInfo { attributes: Vec::new(), inline: None, rename: None, public: true }
+    CharonAttrInfo {
+        attributes: Vec::new(),
+        inline: None,
+        rename: None,
+        public: true,
+        exported: true,
+    }
 }
 
 fn translate_int_ty(int_ty: IntTy) -> CharonIntegerTy {

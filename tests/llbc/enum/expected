@@ -41,7 +41,6 @@ pub fn main()\
     storage_live(e)\
     storage_live(i)\
     storage_live(_3)\
-    _0 = ()\
     e = MyEnum::A { _0: const 1i32 }\
     _3 = move e\
     i = enum_match(move _3)\

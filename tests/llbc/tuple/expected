@@ -32,7 +32,6 @@ pub fn main()\
     storage_live(_0)\
     storage_live(s)\
     storage_live(_2)\
-    _0 = ()\
     _2 = (const 1i32, const 2i32)\
     s = tuple_add(move _2)\
     ↳⚡ undefined_behavior\

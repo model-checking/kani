@@ -129,7 +129,6 @@ pub fn main()\
     storage_live(_6)\
     storage_live(i)\
     storage_live(_8)\
-    _0 = ()\
     s = MyStruct { a: const 1i32, b: const 2i32 }\
     s0 = MyStruct { a: const 1i32, b: const 2i32 }\
     _4 = move s\
