@@ -1,0 +1,9 @@
+Checking harness solver_runs_out_of_memory...
+Solver ran out of memory during propositional reduction.
+CBMC failed
+VERIFICATION:- FAILED
+CBMC appears to have run out of memory.
+Checking harness verifies...
+VERIFICATION:- SUCCESSFUL
+Verification failed for - solver_runs_out_of_memory
+Complete - 1 successfully verified harnesses, 1 failures, 2 total.

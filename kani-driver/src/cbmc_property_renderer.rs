@@ -180,8 +180,12 @@ const PRECONDITION_COVER: ContractCover = ContractCover {
 
 impl ParserItem {
     /// Determines if an item must be skipped or not.
+    ///
+    /// A message without text, which CBMC prints when it runs out of memory while printing the
+    /// message (see [`ParserItem::Message`]), is skipped too: its text is printed with the next
+    /// message.
     fn must_be_skipped(&self) -> bool {
-        matches!(&self, ParserItem::Message { message_text, .. } if message_text.starts_with("Building error trace") || message_text.starts_with("VERIFICATION"))
+        matches!(&self, ParserItem::Message { message_text, .. } if message_text.is_empty() || message_text.starts_with("Building error trace") || message_text.starts_with("VERIFICATION"))
     }
 }
 
