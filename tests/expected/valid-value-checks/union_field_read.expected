@@ -1,0 +1,19 @@
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in direct_union_field_read_invalid_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in ref_union_field_read_invalid_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `bool`\
+in nested_union_field_read_invalid_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `char`\
+in union_field_read_invalid_char
+
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::ManuallyDrop<bool>`\
+in union_manually_drop_read_invalid_bool
+
+Failed Checks: Undefined Behavior: Invalid value of type `std::mem::ManuallyDrop<std::num::NonZero<u8>>`\
+in union_manually_drop_read_invalid_nonzero
+
+VERIFICATION:- FAILED
