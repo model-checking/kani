@@ -1,0 +1,5 @@
+Failed Checks: Check that *var_3 is assignable\
+in write_next
+
+Verification failed for - check_frame
+Complete - 2 successfully verified harnesses, 1 failures, 3 total.
