@@ -229,8 +229,9 @@ fn results_with_nonexisting_regions_in_line(
     let results_with_oob_regions = results.iter().filter(|m| {
         m.region.start.0 == idx
             && m.region.end.0 == idx
+            && m.region.end.1 >= m.region.start.1
             && (m.region.end.1 - m.region.start.1 == 1)
-            && (m.region.end.1) > line.len()
+            && m.region.end.1 > line.len() + 1
     });
     results_with_oob_regions.count() > 0
 }
@@ -265,4 +266,42 @@ fn insert_escapes(str: &str, markers: Vec<(ColumnNumber, bool)>, format: &Report
         offset += b.len();
     }
     escaped_str
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coverage::CoverageRegion;
+
+    fn single_line_region(
+        line: LineNumber,
+        start_col: ColumnNumber,
+        end_col: ColumnNumber,
+    ) -> CovResult {
+        CovResult {
+            function: "f".to_string(),
+            region: CoverageRegion {
+                file: "test.rs".to_string(),
+                start: (line, start_col),
+                end: (line, end_col),
+            },
+            times_covered: 1,
+            total_times: 1,
+        }
+    }
+
+    #[test]
+    fn nonexisting_regions_allows_single_column_region_at_line_end() {
+        let brace = single_line_region(16, 1, 2);
+        assert!(!results_with_nonexisting_regions_in_line(&[brace], "}", 16));
+
+        let indented_brace = single_line_region(13, 5, 6);
+        assert!(!results_with_nonexisting_regions_in_line(&[indented_brace], "    }", 13));
+    }
+
+    #[test]
+    fn nonexisting_regions_detects_region_past_line_end() {
+        let oob = single_line_region(16, 2, 3);
+        assert!(results_with_nonexisting_regions_in_line(&[oob], "}", 16));
+    }
 }

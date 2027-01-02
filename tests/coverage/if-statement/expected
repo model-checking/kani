@@ -10,11 +10,11 @@
   10|     |     } else {\
   11|    0|         ```"Zero"'''\
   12|     |     }\
-  13|     | }\
+  13|    1| }\
   14|     | \
   15|     | #[kani::proof]\
   16|    1| fn main() {\
   17|    1|     let number = 7;\
   18|    1|     let result = check_number(number);\
   19|    1|     assert_eq!(result, "Positive and Odd");\
-  20|     | }\
+  20|    1| }

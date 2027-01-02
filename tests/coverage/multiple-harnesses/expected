@@ -23,7 +23,7 @@
   23|    1|             return 9;\
   24|     |         }\
   25|     |     }\
-  26|     | }\
+  26|    2| }\
   27|     | \
   28|     | #[cfg(kani)]\
   29|     | #[kani::proof]\
@@ -32,7 +32,7 @@
   32|    1|     kani::assume(x < 2048);\
   33|    1|     let y = estimate_size(x);\
   34|    1|     assert!(y < 10);\
-  35|     | }\
+  35|    1| }\
   36|     | \
   37|     | #[cfg(kani)]\
   38|     | #[kani::proof]\
@@ -41,4 +41,4 @@
   41|    1|     kani::assume(x < 4096);\
   42|    1|     let y = estimate_size(x);\
   43|    1|     assert!(y < 10);\
-  44|     | }\
+  44|    1| }

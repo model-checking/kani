@@ -1,0 +1,25 @@
+   1|     | // Copyright Kani Contributors\
+   2|     | // SPDX-License-Identifier: Apache-2.0 OR MIT\
+   3|     | \
+   4|     | //! Checks that `kani-cov` includes the last line of functions with coverage\
+   5|     | //! results in both `summary` and `report` (including single-line functions and\
+   6|     | //! uncovered regions on the final line).\
+   7|     | \
+   8|     | #[rustfmt::skip]\
+   9|    1| fn sign(x: i8) -> i8 {\
+  10|    1|     if x < 0 { ```-1''' }\
+  11|    1|     else if x > 0 { 1 } else { ```0''' } }\
+  12|     | \
+  13|     | #[rustfmt::skip]\
+  14|    1| fn double(x: u8) -> u16 { x as u16 * 2 }\
+  15|     | \
+  16|     | #[kani::proof]\
+  17|    1| fn check_sign() {\
+  18|    1|     assert!(sign(5) == 1);\
+  19|    1| }\
+  20|     | \
+  21|     | #[kani::proof]\
+  22|    1| fn check_double() {\
+  23|    1|     let x: u8 = kani::any();\
+  24|    1|     assert!(double(x) <= 510);\
+  25|    1| }
