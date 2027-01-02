@@ -1,0 +1,6 @@
+Status: FAILURE\
+- Description: "Returning a value of type `usize` from a function whose signature returns `&u32` is not currently supported by Kani
+
+Verification failed for - builtin_dyn_impl_overlap::check
+Verification failed for - item_bounds_prove_themselves::check
+Complete - 0 successfully verified harnesses, 2 failures, 2 total.
